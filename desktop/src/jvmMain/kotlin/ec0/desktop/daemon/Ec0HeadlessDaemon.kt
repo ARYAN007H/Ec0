@@ -52,9 +52,35 @@ object Ec0HeadlessDaemon {
         }
     }
 
-    fun runDoctorCli() {
+    fun runDoctorCli(json: Boolean = false) {
         val runner = SystemHealthDiagnosticsRunner()
         val checks = runner.runAllChecks()
+        if (json) {
+            val obj = buildJsonObject {
+                put("version", "0.2.0")
+                put("protocol", 2)
+                put("ok_count", checks.count { it.severity == DiagnosticSeverity.OK })
+                put("total_count", checks.size)
+                put(
+                    "checks",
+                    kotlinx.serialization.json.buildJsonArray {
+                        for (c in checks) {
+                            add(
+                                buildJsonObject {
+                                    put("id", c.id)
+                                    put("title", c.title)
+                                    put("severity", c.severity.name)
+                                    put("summary", c.summary)
+                                    put("fix_hint", c.fixHint)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+            println(obj.toString())
+            return
+        }
         println("ec0 Continuity System Health Diagnostics:")
         for (c in checks) {
             val badge = when (c.severity) {

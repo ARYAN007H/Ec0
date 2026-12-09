@@ -659,11 +659,38 @@ class AndroidHonestPlatformCallbacks(
             }
         }
 
+        val (storageFreeMb, storageTotalMb) = runCatching {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val freeMb = (stat.availableBytes / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            val totalMb = (stat.totalBytes / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            freeMb to totalMb
+        }.getOrDefault(0 to 0)
+
+        val batteryTempDeciC = runCatching {
+            val intent = appContext.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.coerceAtLeast(0) ?: 0
+        }.getOrDefault(0)
+
+        val wifiSignalPct = runCatching {
+            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val rssi = wm?.connectionInfo?.rssi ?: -127
+            if (rssi <= -120 || rssi >= 0) {
+                -1
+            } else {
+                (((rssi + 95) * 100) / 50).coerceIn(0, 100)
+            }
+        }.getOrDefault(-1)
+
         return PresenceBeaconInfo(
             batteryPct = batteryPct,
             isCharging = isCharging,
             screenOn = screenOn,
             capabilities = liveCapabilities,
+            storageFreeMb = storageFreeMb,
+            storageTotalMb = storageTotalMb,
+            batteryTempDeciC = batteryTempDeciC,
+            wifiSignalPct = wifiSignalPct,
         )
     }
 }

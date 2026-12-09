@@ -11,6 +11,7 @@ import ec0.core.engine.EngineConnectionState
 import ec0.core.engine.protocol.CallActionCommand
 import ec0.core.engine.protocol.CamDroidControlCommand
 import ec0.core.engine.protocol.CameraStreamState
+import ec0.core.engine.protocol.ClipboardSmartDetector
 import ec0.core.engine.protocol.FileTransferState
 import ec0.core.engine.protocol.MediaPlaybackState
 import ec0.core.engine.protocol.OtpCodeExtractor
@@ -178,6 +179,15 @@ class DesktopBridge(
                     val beacon = presence[id] ?: presence[peer.deviceId]
                     val fp = ec0.core.kdeconnect.Sha256.digest(peer.publicKeyRaw)
                         .joinToString("") { "%02x".format(it) }.take(16)
+                    val storageLabel = beacon?.takeIf { it.storageTotalMb > 0 }?.let { b ->
+                        val freeGb = b.storageFreeMb / 1024.0
+                        val totalGb = b.storageTotalMb / 1024.0
+                        "%.1f/%.0f GB free".format(freeGb, totalGb)
+                    }
+                    val tempCelsius = beacon?.takeIf { it.batteryTempDeciC > 0 }?.let { b ->
+                        "%.1f°C".format(b.batteryTempDeciC / 10.0)
+                    }
+                    val wifiSignal = beacon?.wifiSignalPct?.takeIf { it in 0..100 }
                     ConnectedPeerSummary(
                         deviceId = peer.deviceId,
                         alias = peer.alias,
@@ -192,6 +202,9 @@ class DesktopBridge(
                         screenOn = beacon?.screenOn ?: true,
                         fingerprintPrefix = fp,
                         usbActive = tunnel != null,
+                        storageLabel = storageLabel,
+                        tempCelsius = tempCelsius,
+                        wifiSignalPct = wifiSignal,
                     )
                 }.sortedByDescending { it.connected }
             }.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList())
@@ -312,6 +325,7 @@ class DesktopBridge(
                     timestampMs = it.timestampMs,
                     appIconB64 = it.appIconB64,
                     actions = it.actions,
+                    appPackage = it.packageName,
                 )
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
@@ -368,7 +382,8 @@ class DesktopBridge(
                 hub.usbTunnelStatus,
                 hub.node.connectionStates,
                 hub.linkRttSamplesMs,
-            ) { tunnel, states, rtts ->
+                hub.linkQuality,
+            ) { tunnel, states, rtts, quality ->
                 val connected = states.values.any { it == EngineConnectionState.CONNECTED }
                 val label = when {
                     tunnel != null -> "USB-C Direct"
@@ -379,6 +394,9 @@ class DesktopBridge(
                     transportLabel = label,
                     rttSamplesMs = rtts.map { it.toInt() },
                     autoFailoverActive = tunnel != null && connected,
+                    gradeLabel = quality.grade.label,
+                    jitterMs = quality.jitterMs,
+                    recommendedBitrateMbps = (quality.recommendedMirrorBitrateKbps / 1000).coerceAtLeast(2),
                 )
             }.stateIn(bridgeScope, SharingStarted.Eagerly, LinkTelemetryUi())
         }
@@ -1177,6 +1195,10 @@ class DesktopBridge(
     override val clipboardShelf: StateFlow<List<ClipboardShelfItemUi>> =
         hub?.clipboardShelfEntries?.map { entries ->
             entries.map { e ->
+                val detected = ClipboardSmartDetector.detect(
+                    rawText = e.fullText ?: e.previewText,
+                    isSensitive = e.isSensitive,
+                )
                 ClipboardShelfItemUi(
                     id = e.id,
                     preview = e.previewText,
@@ -1186,6 +1208,8 @@ class DesktopBridge(
                     sensitive = e.isSensitive,
                     timestampMs = e.createdAtMs,
                     imageBytesB64 = e.imageBytesB64,
+                    smartKind = detected.kind.name,
+                    smartValue = detected.extractedValue.takeIf { it.isNotBlank() },
                 )
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
@@ -1286,5 +1310,24 @@ class DesktopBridge(
 
     override fun checkForUpdates() {
         hub?.checkForUpdates()
+    }
+
+    override val mutedNotificationApps: StateFlow<Set<String>> =
+        hub?.mutedNotificationPackages ?: MutableStateFlow(emptySet())
+
+    override fun muteNotificationApp(packageName: String) {
+        hub?.muteNotificationPackage(packageName)
+    }
+
+    override fun snoozeNotificationApp(packageName: String, minutes: Int) {
+        hub?.snoozeNotificationPackage(packageName, minutes)
+    }
+
+    override fun unmuteNotificationApp(packageName: String) {
+        hub?.unmuteNotificationPackage(packageName)
+    }
+
+    override fun clearUnpinnedClipboard() {
+        hub?.clearUnpinnedClipboard()
     }
 }

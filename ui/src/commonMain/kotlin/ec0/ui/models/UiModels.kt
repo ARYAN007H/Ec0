@@ -79,6 +79,9 @@ data class LinkTelemetryUi(
     val transportLabel: String = "Offline",
     val rttSamplesMs: List<Int> = emptyList(),
     val autoFailoverActive: Boolean = false,
+    val gradeLabel: String = "Offline",
+    val jitterMs: Int = 0,
+    val recommendedBitrateMbps: Int = 8,
 )
 
 /** Live summary of a paired peer for the M3 Expressive Hero Card. */
@@ -92,6 +95,9 @@ data class ConnectedPeerSummary(
     val screenOn: Boolean = true,
     val fingerprintPrefix: String = "",
     val usbActive: Boolean = false,
+    val storageLabel: String? = null,
+    val tempCelsius: String? = null,
+    val wifiSignalPct: Int? = null,
 )
 
 /** Live Now-Playing state mirrored from the paired device's media session. */
@@ -201,6 +207,8 @@ data class ClipboardShelfItemUi(
     val sensitive: Boolean,
     val timestampMs: Long,
     val imageBytesB64: String? = null,
+    val smartKind: String = "TEXT",
+    val smartValue: String? = null,
 )
 
 /** Feature #12: Non-intrusive clipboard arrival toast with 1-click Undo. */

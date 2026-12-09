@@ -49,7 +49,13 @@ sealed class Ec0CliCommand {
     ) : Ec0CliCommand()
 
     /** Run Linux system integration readiness diagnostics. */
-    data object Doctor : Ec0CliCommand()
+    data class Doctor(val json: Boolean = false) : Ec0CliCommand()
+
+    /** Print ec0 version and protocol info, then exit 0. */
+    data object Version : Ec0CliCommand()
+
+    /** Print CLI usage reference, then exit 0. */
+    data object Help : Ec0CliCommand()
 
     /** Feature #10: Run headless background continuity daemon (no Compose window). */
     data object RunDaemon : Ec0CliCommand()
@@ -248,7 +254,9 @@ sealed class Ec0CliCommand {
                     InstallDesktopIntegration(dataHomeDir = targetDir, binaryExecPath = binPath)
                 }
 
-                "--doctor" -> Doctor
+                "--doctor" -> Doctor(json = args.drop(1).any { it == "--json" || it == "-j" })
+                "--version", "-v", "-V" -> Version
+                "--help", "-h", "help" -> Help
                 "--daemon", "-d" -> RunDaemon
                 "--status" -> DaemonStatus
                 "--auto-type-otp" -> AutoTypeOtp

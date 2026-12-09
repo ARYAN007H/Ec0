@@ -365,6 +365,14 @@ class FileTransferService(
             incomingTransfers[transferId]?.let { inc ->
                 inc.cancelled.set(true)
                 inc.closeAllHandles()
+                if (reason == "cancelled_by_user" || reason == "declined_by_peer") {
+                    inc.filesById.values.forEach { f ->
+                        if (!f.completed) {
+                            runCatching { f.partFile.delete() }
+                            runCatching { f.metaFile.delete() }
+                        }
+                    }
+                }
             }
             updateSnapshotLocked(
                 current.copy(

@@ -39,13 +39,18 @@ import ec0.core.engine.linux.LinuxClipboardBridge
 import ec0.core.engine.linux.LinuxDesktopIntegrationGenerator
 import ec0.core.engine.linux.LinuxEnvironmentProbe
 import ec0.core.engine.linux.LinuxInputInjectionBridge
+import ec0.core.engine.linux.LinuxNetworkManagerBridge
 import ec0.core.engine.linux.LinuxNotificationBridge
 import ec0.core.engine.linux.LinuxScreenEdgeWatcher
 import ec0.core.engine.linux.LinuxSystemCapabilities
 import ec0.core.engine.linux.ProximityStatusSnapshot
 import ec0.core.engine.protocol.AndroidAppInfo
+import ec0.core.engine.protocol.BatteryAlertKind
+import ec0.core.engine.protocol.BatteryAlertTracker
 import ec0.core.engine.protocol.CallActionCommand
 import ec0.core.engine.protocol.CallStateInfo
+import ec0.core.engine.protocol.LinkQualityEngine
+import ec0.core.engine.protocol.LinkQualitySnapshot
 import ec0.core.engine.protocol.CamDroidConstants
 import ec0.core.engine.protocol.CamDroidControlCommand
 import ec0.core.engine.protocol.CameraBackend
@@ -366,6 +371,15 @@ class ContinuityHubController(
     private val _linkRttSamplesMs = MutableStateFlow(listOf(4L, 3L, 4L, 3L, 2L, 3L))
     val linkRttSamplesMs: StateFlow<List<Long>> = _linkRttSamplesMs.asStateFlow()
 
+    private val linkQualityEngine = LinkQualityEngine()
+    private val _linkQuality = MutableStateFlow(LinkQualitySnapshot())
+    val linkQuality: StateFlow<LinkQualitySnapshot> = _linkQuality.asStateFlow()
+
+    private val batteryAlertTracker = BatteryAlertTracker()
+    private var batteryAlertJob: Job? = null
+
+    val mutedNotificationPackages: StateFlow<Set<String>> get() = node.notificationRelayService.mutedPackages
+
     val continuityOutbox: ContinuityOutboxService = ContinuityOutboxService()
     val outboxPendingCount: StateFlow<Int> get() = continuityOutbox.pendingCount
 
@@ -502,19 +516,68 @@ class ContinuityHubController(
             while (isActive) {
                 broadcastPresenceBeacons()
                 val activePeerId = targetPeerDeviceIds().firstOrNull()
-                val measuredRtt = activePeerId?.let { node.activeSessionFor(it)?.lastMeasuredRttMs }
+                val activeSession = activePeerId?.let { node.activeSessionFor(it) }
+                val measuredRtt = activeSession?.lastMeasuredRttMs
                 if (measuredRtt != null) {
-                    _linkRttSamplesMs.value = (_linkRttSamplesMs.value + measuredRtt.coerceIn(1L, 999L)).takeLast(16)
+                    val clamped = measuredRtt.coerceIn(1L, 999L)
+                    _linkRttSamplesMs.value = (_linkRttSamplesMs.value + clamped).takeLast(16)
+                    linkQualityEngine.recordRtt(clamped.toInt())
                 }
+                _linkQuality.value = linkQualityEngine.evaluate(
+                    connected = activeSession != null || usbTunnelStatus.value != null,
+                    usbTunnelActive = usbTunnelStatus.value != null,
+                )
                 delay(15_000L)
             }
         }
         presenceAuthJob = scope.launch(Dispatchers.IO) {
             node.connectionStates.collect { states ->
+                var anyConnected = false
                 for ((deviceId, state) in states) {
                     if (state == EngineConnectionState.CONNECTED) {
+                        anyConnected = true
                         broadcastPresenceBeaconTo(deviceId)
                         drainContinuityOutbox(deviceId)
+                    }
+                }
+                _linkQuality.value = linkQualityEngine.evaluate(
+                    connected = anyConnected || usbTunnelStatus.value != null,
+                    usbTunnelActive = usbTunnelStatus.value != null,
+                )
+            }
+        }
+        batteryAlertJob?.cancel()
+        batteryAlertJob = scope.launch(Dispatchers.IO) {
+            node.peerPresence.collect { presenceMap ->
+                val pinnedAliases = node.pinnedPeers.value.associate { it.deviceId.lowercase() to it.alias }
+                for ((peerId, beacon) in presenceMap) {
+                    val alias = pinnedAliases[peerId.lowercase()] ?: "Paired Phone"
+                    val alert = batteryAlertTracker.onBeacon(
+                        peerId = peerId,
+                        peerAlias = alias,
+                        batteryPct = beacon.batteryPct,
+                        isCharging = beacon.isCharging,
+                    ) ?: continue
+                    val title = when (alert.kind) {
+                        BatteryAlertKind.LOW_BATTERY -> "${alert.peerAlias} battery low (${alert.batteryPct}%)"
+                        BatteryAlertKind.FULLY_CHARGED -> "${alert.peerAlias} fully charged (100%)"
+                    }
+                    val body = when (alert.kind) {
+                        BatteryAlertKind.LOW_BATTERY -> "Plug in your phone soon to keep Continuity active."
+                        BatteryAlertKind.FULLY_CHARGED -> "Safe to unplug your phone."
+                    }
+                    _statusBanner.value = title
+                    runCatching {
+                        notificationBridge.showDesktopNotification(
+                            NotificationPostInfo(
+                                notifId = "ec0-battery-${alert.kind.name.lowercase()}-${alert.peerId}",
+                                packageName = "ec0.system.battery",
+                                appName = "ec0 Continuity",
+                                title = title,
+                                body = body,
+                                timestampMs = System.currentTimeMillis(),
+                            ),
+                        )
                     }
                 }
             }
@@ -1186,12 +1249,8 @@ class ContinuityHubController(
 
     fun joinPhoneHotspotViaNmcli() {
         scope.launch(Dispatchers.IO) {
-            val joined = node.hotspotAndTelephonyService.joinHotspotOnLinux()
-            _statusBanner.value = if (joined) {
-                "Connected to phone hotspot '${hotspotStatus.value.ssid}'"
-            } else {
-                "Failed to connect to phone hotspot via NetworkManager"
-            }
+            val res = LinuxNetworkManagerBridge.joinHotspot(hotspotStatus.value)
+            _statusBanner.value = res.detail
         }
     }
 
@@ -1260,6 +1319,25 @@ class ContinuityHubController(
                 _statusBanner.value = "Triggered notification action '${actionLabel.ifBlank { "#$actionIndex" }}'"
             }
         }
+    }
+
+    fun muteNotificationPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        node.notificationRelayService.mutePackage(packageName)
+        _statusBanner.value = "Muted relayed notifications from $packageName"
+    }
+
+    fun snoozeNotificationPackage(packageName: String, minutes: Int = 60) {
+        if (packageName.isBlank()) return
+        val clamped = minutes.coerceIn(5, 1440)
+        node.notificationRelayService.snoozePackage(packageName, durationMs = clamped * 60_000L)
+        _statusBanner.value = "Snoozed $packageName notifications for ${clamped}m"
+    }
+
+    fun unmuteNotificationPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        node.notificationRelayService.unmutePackage(packageName)
+        _statusBanner.value = "Unmuted relayed notifications from $packageName"
     }
 
     fun launchPhoneApp(packageName: String) {
@@ -1973,6 +2051,11 @@ class ContinuityHubController(
         node.clipboardShelfManager.dismissToast()
     }
 
+    fun clearUnpinnedClipboard() {
+        node.clipboardShelfManager.clearUnpinned()
+        _statusBanner.value = "Cleared unpinned items from clipboard shelf"
+    }
+
     fun startWebDavPhoneMount(dataSource: VfsMountDataSource) {
         scope.launch(Dispatchers.IO) {
             startWebDavPhoneMountBlocking(dataSource)
@@ -2130,6 +2213,7 @@ class ContinuityHubController(
         reconnectJob?.cancel()
         presenceBeaconJob?.cancel()
         presenceAuthJob?.cancel()
+        batteryAlertJob?.cancel()
         mprisPollJob?.cancel()
         clipboardWatchJob?.cancel()
         notifForwardJob?.cancel()

@@ -34,16 +34,34 @@ data class PresenceBeaconInfo(
     val screenOn: Boolean,
     val capabilities: Set<EngineCapability> = EngineCapability.entries.toSet(),
     val wifiSsidHash: String? = null,
+    val storageFreeMb: Int = 0,
+    val storageTotalMb: Int = 0,
+    val batteryTempDeciC: Int = 0,
+    val wifiSignalPct: Int = -1,
 ) {
     init {
         require(batteryPct in 0..100) { "batteryPct must be in 0..100 (got $batteryPct)" }
+        require(storageFreeMb >= 0 && storageTotalMb >= 0) { "Storage MB values must be non-negative" }
+        require(wifiSignalPct in -1..100) { "wifiSignalPct must be in -1..100 (got $wifiSignalPct)" }
     }
 
     fun toJsonObject(): JsonObject = buildJsonObject {
         put("battery_pct", batteryPct)
+        if (batteryTempDeciC > 0) {
+            put("battery_temp_dc", batteryTempDeciC)
+        }
         put("caps", EngineCapability.encodeCsv(capabilities))
         put("charging", isCharging)
         put("screen_on", screenOn)
+        if (storageFreeMb > 0) {
+            put("storage_free_mb", storageFreeMb)
+        }
+        if (storageTotalMb > 0) {
+            put("storage_total_mb", storageTotalMb)
+        }
+        if (wifiSignalPct >= 0) {
+            put("wifi_signal_pct", wifiSignalPct)
+        }
         if (wifiSsidHash != null) {
             put("wifi_ssid_hash", wifiSsidHash)
         }
@@ -57,12 +75,20 @@ data class PresenceBeaconInfo(
             val screenOn = (obj["screen_on"] as? JsonPrimitive)?.booleanOrNull ?: true
             val capsCsv = (obj["caps"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
             val ssidHash = (obj["wifi_ssid_hash"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val storageFreeMb = ((obj["storage_free_mb"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val storageTotalMb = ((obj["storage_total_mb"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val batteryTempDeciC = ((obj["battery_temp_dc"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val wifiSignalPct = ((obj["wifi_signal_pct"] as? JsonPrimitive)?.intOrNull ?: -1).coerceIn(-1, 100)
             return PresenceBeaconInfo(
                 batteryPct = batteryPct,
                 isCharging = charging,
                 screenOn = screenOn,
                 capabilities = EngineCapability.parseCsv(capsCsv).ifEmpty { EngineCapability.entries.toSet() },
                 wifiSsidHash = ssidHash,
+                storageFreeMb = storageFreeMb,
+                storageTotalMb = storageTotalMb,
+                batteryTempDeciC = batteryTempDeciC,
+                wifiSignalPct = wifiSignalPct,
             )
         }
     }

@@ -26,10 +26,12 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.automirrored.filled.ScheduleSend
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -82,6 +84,8 @@ fun SyncPanel(bridge: UiBridge) {
     val universalControlBackend by bridge.universalControlBackend.collectAsState()
     val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
     val linkTelemetry by bridge.linkTelemetry.collectAsState()
+    val hotspotSsid by bridge.hotspotSsid.collectAsState()
+    val mutedNotificationApps by bridge.mutedNotificationApps.collectAsState()
 
     val remoteInputLocal = bridge.remoteInput
     val remoteInputAvailable: Boolean = if (remoteInputLocal != null) {
@@ -288,7 +292,7 @@ fun SyncPanel(bridge: UiBridge) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = ec0Colors().warning, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.ScheduleSend, contentDescription = null, tint = ec0Colors().warning, modifier = Modifier.size(18.dp))
                     Text(
                         "$outboxPendingCount item(s) queued in Continuity Outbox — will auto-deliver on reconnect",
                         style = MaterialTheme.typography.bodySmall,
@@ -315,6 +319,83 @@ fun SyncPanel(bridge: UiBridge) {
             )
         }
 
+        // Desktop-only: Instant Hotspot 1-click connect via NetworkManager / USB Tethering
+        if (bridge.hasDesktopIntegration) {
+            Card(
+                shape = Ec0Shapes.card,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.WifiTethering,
+                            contentDescription = null,
+                            tint = if (hotspotSsid != null) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Instant Hotspot", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            hotspotSsid?.let { "Phone hotspot '$it' advertised — 1-click join via NetworkManager" }
+                                ?: "Request phone hotspot or auto-detect USB tethering with one click",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FilledTonalButton(onClick = bridge::joinPhoneHotspot, shape = Ec0Shapes.pill) {
+                        Text(if (hotspotSsid != null) "Join" else "Activate", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        // Muted Notification Apps management card (only visible when at least one app is muted)
+        if (mutedNotificationApps.isNotEmpty()) {
+            Card(
+                shape = Ec0Shapes.card,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.NotificationsOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Muted Notification Apps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    mutedNotificationApps.sorted().forEach { pkg ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                pkg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            FilledTonalButton(
+                                onClick = { bridge.unmuteNotificationApp(pkg) },
+                                shape = Ec0Shapes.pill,
+                            ) {
+                                Text("Unmute", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Real-Time Link Telemetry Sparkline Card
         Card(
             shape = Ec0Shapes.card,
@@ -326,13 +407,19 @@ fun SyncPanel(bridge: UiBridge) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Filled.Speed, contentDescription = null, tint = ec0Colors().success, modifier = Modifier.size(18.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Link Telemetry", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Link Telemetry · ${linkTelemetry.gradeLabel}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         val latestRtt = linkTelemetry.rttSamplesMs.lastOrNull()
                         Text(
                             buildString {
                                 append(linkTelemetry.transportLabel)
                                 if (latestRtt != null) append(" · ${latestRtt} ms RTT")
-                                if (linkTelemetry.autoFailoverActive) append(" · auto-failover")
+                                if (linkTelemetry.jitterMs > 0) append(" · ±${linkTelemetry.jitterMs} ms jitter")
+                                append(" · ${linkTelemetry.recommendedBitrateMbps} Mbps rec")
+                                if (linkTelemetry.autoFailoverActive) append(" · failover")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

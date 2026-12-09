@@ -57,10 +57,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.HeadsetMic
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import ec0.ui.models.TransferState
@@ -111,6 +131,9 @@ fun Ec0App(
     val pairingQrAvailable = bridge.pairingQr.collectAsState().value != null
     val clipboardToast by bridge.clipboardToast.collectAsState()
     val embeddedMirrorFrame by bridge.embeddedMirrorFrame.collectAsState()
+    val mirrorRunning by bridge.mirrorRunning.collectAsState()
+    val activeCalls by bridge.activeCalls.collectAsState()
+    val callAudioOnPc by bridge.callAudioOnPc.collectAsState()
     val commandPaletteTrigger by bridge.commandPaletteTrigger.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
     var paletteOpen by remember { mutableStateOf(false) }
@@ -133,7 +156,53 @@ fun Ec0App(
     ) {
         var section by remember { mutableStateOf(Section.HOME) }
 
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val mod = event.isCtrlPressed || event.isMetaPressed
+                    when {
+                        mod && event.key == Key.K -> {
+                            paletteOpen = !paletteOpen
+                            true
+                        }
+                        event.key == Key.Escape && paletteOpen -> {
+                            paletteOpen = false
+                            true
+                        }
+                        event.key == Key.Escape && embeddedMirrorFrame != null -> {
+                            bridge.stopScreenMirror()
+                            true
+                        }
+                        mod && !event.isShiftPressed && event.key == Key.One -> {
+                            section = Section.HOME; true
+                        }
+                        mod && !event.isShiftPressed && event.key == Key.Two -> {
+                            section = Section.TRANSFERS; true
+                        }
+                        mod && !event.isShiftPressed && event.key == Key.Three -> {
+                            section = Section.SHARE; true
+                        }
+                        mod && !event.isShiftPressed && event.key == Key.Four -> {
+                            section = Section.SYNC; true
+                        }
+                        mod && !event.isShiftPressed && event.key == Key.Five -> {
+                            section = Section.SETTINGS; true
+                        }
+                        mod && event.isShiftPressed && event.key == Key.M -> {
+                            if (mirrorRunning || embeddedMirrorFrame != null) bridge.stopScreenMirror() else bridge.startScreenMirror()
+                            true
+                        }
+                        mod && event.isShiftPressed && event.key == Key.V -> {
+                            bridge.pushClipboardNow()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            color = MaterialTheme.colorScheme.surface,
+        ) {
             Box(Modifier.fillMaxSize()) {
                 if (compact) {
                     Column {
@@ -247,6 +316,118 @@ fun Ec0App(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Floating Apple-style Incoming / Active Call Banner Overlay
+                val topCall = activeCalls.firstOrNull {
+                    it.state.equals("ringing", ignoreCase = true) ||
+                        it.state.equals("offhook", ignoreCase = true) ||
+                        it.state.equals("active", ignoreCase = true)
+                }
+                if (topCall != null) {
+                    val isRinging = topCall.state.equals("ringing", ignoreCase = true)
+                    Surface(
+                        shape = Ec0Shapes.card,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        border = BorderStroke(1.dp, if (isRinging) ec0Colors().success else MaterialTheme.colorScheme.outline),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp, start = 16.dp, end = 16.dp)
+                            .widthIn(max = 540.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(ec0Colors().success.copy(alpha = 0.16f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Call,
+                                        contentDescription = null,
+                                        tint = ec0Colors().success,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        topCall.callerName.ifBlank { topCall.phoneNumber.ifBlank { "Incoming Call" } },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        buildString {
+                                            append(if (isRinging) "Incoming phone call" else "Call active on phone")
+                                            if (topCall.phoneNumber.isNotBlank()) append(" · ${topCall.phoneNumber}")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isRinging) {
+                                    Button(
+                                        onClick = { bridge.sendCallAction(topCall.callId, "answer_speaker") },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ec0Colors().success),
+                                        shape = Ec0Shapes.pill,
+                                    ) {
+                                        Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Answer", maxLines = 1, softWrap = false)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            bridge.sendCallAction(
+                                                topCall.callId,
+                                                "reply_sms",
+                                                "I'll call you right back.",
+                                            )
+                                        },
+                                        shape = Ec0Shapes.pill,
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Message, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("SMS Reply", maxLines = 1, softWrap = false)
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = bridge::toggleCallAudioHandoff,
+                                        shape = Ec0Shapes.pill,
+                                    ) {
+                                        Icon(Icons.Filled.HeadsetMic, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (callAudioOnPc) "Audio: PC" else "Route to PC", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                TextButton(
+                                    onClick = { bridge.sendCallAction(topCall.callId, if (isRinging) "decline" else "end") },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                ) {
+                                    Icon(Icons.Filled.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isRinging) "Decline" else "End", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }

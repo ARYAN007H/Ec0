@@ -48,6 +48,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
@@ -72,7 +75,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SensorDoor
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -83,8 +85,6 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -479,6 +479,9 @@ private fun ConnectedPeerHeroCard(
                             append(" · ")
                             append(peer.fingerprintPrefix.take(8))
                         }
+                        peer.storageLabel?.let { append(" · $it") }
+                        peer.tempCelsius?.let { append(" · $it") }
+                        peer.wifiSignalPct?.let { append(" · Wi-Fi $it%") }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -520,7 +523,7 @@ private fun ConnectedPeerHeroCard(
                     enabled = peer.connected,
                     shape = Ec0Shapes.pill,
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Send files")
                 }
@@ -1067,7 +1070,7 @@ private fun MediaTile(
                 },
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(Icons.Filled.VolumeDown, contentDescription = "Volume down", modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Volume down", modifier = Modifier.size(18.dp))
             }
             FilledTonalIconButton(
                 onClick = {
@@ -1076,7 +1079,7 @@ private fun MediaTile(
                 },
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(Icons.Filled.VolumeUp, contentDescription = "Volume up", modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volume up", modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1266,6 +1269,10 @@ private fun NotificationsTile(
                     }
                 }
                 TileButton("Dismiss", subtle = true) { bridge.dismissNotification(head.id) }
+                if (head.appPackage.isNotBlank()) {
+                    TileButton("Snooze 1h", subtle = true) { bridge.snoozeNotificationApp(head.appPackage, 60) }
+                    TileButton("Mute app", subtle = true) { bridge.muteNotificationApp(head.appPackage) }
+                }
             }
         }
         if (latestReplyable != null) {
@@ -1538,7 +1545,7 @@ fun DeviceCard(
                 shape = Ec0Shapes.pill,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Send files")
             }

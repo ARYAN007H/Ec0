@@ -334,6 +334,26 @@ internal class HardwareH264Encoder(
         }
     }
 
+    fun requestKeyFrame() {
+        val activeCodec = codec ?: return
+        runCatching {
+            val params = android.os.Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            activeCodec.setParameters(params)
+        }
+    }
+
+    fun updateBitrate(bitrateBps: Int) {
+        val activeCodec = codec ?: return
+        runCatching {
+            val params = android.os.Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps.coerceIn(500_000, 20_000_000))
+            }
+            activeCodec.setParameters(params)
+        }
+    }
+
     private fun releaseCodec() {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
@@ -375,6 +395,18 @@ class Ec0CameraStreamer(
 
     @Volatile
     private var frontCameraRequested: Boolean = false
+
+    @Volatile
+    private var flashEnabledState: Boolean = false
+
+    @Volatile
+    private var mirrorEnabledState: Boolean = false
+
+    @Volatile
+    private var zoomX100State: Long = 100L
+
+    @Volatile
+    private var exposureEvState: Int = 0
 
     @Volatile
     private var activeCodec: String = "h264"
@@ -426,16 +458,38 @@ class Ec0CameraStreamer(
             }
             is CamDroidControlCommand.SwitchCamera -> {
                 frontCameraRequested = !frontCameraRequested
+                if (frontCameraRequested) flashEnabledState = false
                 liveSource?.setFacing(back = !frontCameraRequested)
-                currentStatusLocked(reason = null)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
             }
             is CamDroidControlCommand.SetZoom -> {
+                zoomX100State = command.zoomX100
                 liveSource?.setZoom(command.zoomX100 / 100.0)
-                currentStatusLocked(reason = null).copy(zoomX100 = command.zoomX100)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
             }
             is CamDroidControlCommand.SetFlash -> {
+                flashEnabledState = command.enabled
                 liveSource?.setTorch(command.enabled)
-                currentStatusLocked(reason = null).copy(flashEnabled = command.enabled)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetExposure -> {
+                exposureEvState = command.compensation
+                liveSource?.setExposureCompensation(command.compensation)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetMirror -> {
+                mirrorEnabledState = command.enabled
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetBitrate -> {
+                if (command.value > 0L) {
+                    liveSource?.updateBitrate(command.value.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                }
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.RequestKeyframe -> {
+                liveSource?.requestKeyFrame()
+                currentStatusLocked(reason = null)
             }
             else -> null
         }
@@ -456,6 +510,10 @@ class Ec0CameraStreamer(
         fps = activeProfile.fps,
         audioEnabled = false,
         frontCamera = frontCameraRequested,
+        flashEnabled = flashEnabledState,
+        mirrorEnabled = mirrorEnabledState,
+        zoomX100 = zoomX100State,
+        exposureEv = exposureEvState,
         reason = reason,
     )
 
@@ -918,6 +976,23 @@ class CameraXFrameSource(
 
     fun setTorch(enabled: Boolean) {
         runCatching { cameraRef.get()?.cameraControl?.enableTorch(enabled) }
+    }
+
+    fun setExposureCompensation(evSteps: Int) {
+        runCatching {
+            val cam = cameraRef.get() ?: return
+            val range = cam.cameraInfo.exposureState.exposureCompensationRange
+            val target = (evSteps * 2).coerceIn(range.lower, range.upper)
+            cam.cameraControl.setExposureCompensationIndex(target)
+        }
+    }
+
+    fun requestKeyFrame() {
+        runCatching { h264Encoder?.requestKeyFrame() }
+    }
+
+    fun updateBitrate(bitrateBps: Int) {
+        runCatching { h264Encoder?.updateBitrate(bitrateBps) }
     }
 
     override fun close() {

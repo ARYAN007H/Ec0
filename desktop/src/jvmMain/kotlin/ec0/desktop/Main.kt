@@ -24,7 +24,33 @@ fun main(args: Array<String>) {
     when (cmd) {
         Ec0CliCommand.LaunchGui -> runApp()
         Ec0CliCommand.RunDaemon -> Ec0HeadlessDaemon.runHeadless()
-        Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli()
+        Ec0CliCommand.Version -> {
+            println("ec0 0.2.0 (protocol v2, Ed25519+X25519+ChaCha20-Poly1305)")
+            exitProcess(0)
+        }
+        Ec0CliCommand.Help -> {
+            println(
+                """
+                ec0 — Apple-grade Continuity Ecosystem for Android + Linux
+                Usage: ec0 [command]
+                  (no args)                     Launch desktop UI
+                  --daemon                      Run headless continuity daemon (ec0d)
+                  --status                      Print JSON status from running daemon
+                  --doctor [--json]             Run system health diagnostics
+                  --send <file...>              Send files via running ec0 daemon
+                  --focus <off|dnd|work|sleep>  Sync bidirectional Focus / Do Not Disturb mode
+                  --handoff-tab <url> [--title T] [--pos S]  Hand off browser tab to phone
+                  --auto-type-otp               Auto-type the latest extracted 2FA OTP code
+                  --mount-vfs [--unmount]       Mount/unmount phone storage via WebDAV
+                  --command-palette             Open the Quick Command Palette
+                  --install-desktop-integration Install Dolphin/Nautilus context menus
+                  --version, -v                 Show version and protocol details
+                  --help, -h                    Show this help message
+                """.trimIndent(),
+            )
+            exitProcess(0)
+        }
+        is Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli(json = cmd.json)
         Ec0CliCommand.DaemonStatus -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("status"))
         Ec0CliCommand.AutoTypeOtp -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("auto_type_otp"))
         Ec0CliCommand.OpenCommandPalette -> {

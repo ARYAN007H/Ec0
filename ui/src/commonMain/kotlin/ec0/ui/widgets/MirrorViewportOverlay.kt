@@ -31,14 +31,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -126,7 +131,7 @@ fun MirrorViewportOverlay(
                         Icon(Icons.Filled.CameraAlt, contentDescription = "Save screenshot", modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = { bridge.popOutMirrorWindow() }) {
-                        Icon(Icons.Filled.OpenInNew, contentDescription = "Pop out external window", modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Pop out external window", modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = onStop) {
                         Icon(Icons.Filled.Close, contentDescription = "Stop mirror", modifier = Modifier.size(18.dp))
@@ -189,6 +194,13 @@ fun MirrorViewportOverlay(
                 }
 
                 // Keyboard text commit input
+                val submitText = {
+                    val clean = textDraft
+                    if (clean.isNotEmpty()) {
+                        bridge.sendPhoneTouch("text", 500, 500, 500, 500, 50, clean)
+                        textDraft = ""
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -197,30 +209,27 @@ fun MirrorViewportOverlay(
                     OutlinedTextField(
                         value = textDraft,
                         onValueChange = { textDraft = it },
-                        placeholder = { Text("Type text to phone…") },
+                        placeholder = { Text("Type text to phone (Enter to send)…") },
                         singleLine = true,
                         shape = Ec0Shapes.chip,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitText() }),
                         modifier = Modifier.weight(1f),
                     )
-                    FilledTonalIconButton(
-                        onClick = {
-                            val clean = textDraft
-                            if (clean.isNotEmpty()) {
-                                bridge.sendPhoneTouch("text", 500, 500, 500, 500, 50, clean)
-                                textDraft = ""
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Filled.Send, contentDescription = "Send text", modifier = Modifier.size(18.dp))
+                    FilledTonalIconButton(onClick = submitText) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send text", modifier = Modifier.size(18.dp))
                     }
                 }
 
-                // Android system navigation bar
+                // Android system navigation + hardware volume bar
                 Row(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().height(40.dp),
                 ) {
+                    IconButton(onClick = { bridge.sendMediaControl("volume_down") }) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Volume down", modifier = Modifier.size(19.dp))
+                    }
                     IconButton(onClick = { bridge.sendPhoneTouch("back", 500, 500, 500, 500, 50, null) }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
                     }
@@ -229,6 +238,9 @@ fun MirrorViewportOverlay(
                     }
                     IconButton(onClick = { bridge.sendPhoneTouch("recents", 500, 500, 500, 500, 50, null) }) {
                         Icon(Icons.Filled.CropSquare, contentDescription = "Recents", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { bridge.sendMediaControl("volume_up") }) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volume up", modifier = Modifier.size(19.dp))
                     }
                 }
             }

@@ -122,6 +122,7 @@ data class NotificationItem(
     val timestampMs: Long = 0L,
     val appIconB64: String? = null,
     val actions: List<String> = emptyList(),
+    val appPackage: String = "",
 )
 
 /**
@@ -386,4 +387,15 @@ interface UiBridge {
     /** Opt-in GitHub Releases update check result text (null until checked). */
     val updateStatusText: StateFlow<String?> get() = MutableStateFlow(null)
     fun checkForUpdates() {}
+
+    // ---- Wave 3 & 4 Controls ----
+
+    /** Per-app notification mute/snooze controls. */
+    val mutedNotificationApps: StateFlow<Set<String>> get() = MutableStateFlow(emptySet())
+    fun muteNotificationApp(packageName: String) {}
+    fun snoozeNotificationApp(packageName: String, minutes: Int = 60) {}
+    fun unmuteNotificationApp(packageName: String) {}
+
+    /** Clears all non-pinned items from the cross-device clipboard shelf. */
+    fun clearUnpinnedClipboard() {}
 }

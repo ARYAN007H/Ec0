@@ -23,11 +23,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -40,14 +43,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,11 +68,47 @@ import ec0.ui.models.ClipboardToastUi
 import ec0.ui.models.UiBridge
 import ec0.ui.theme.Ec0Shapes
 
+private fun fuzzyScoreCommand(query: String, title: String, subtitle: String, keywords: String): Int {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return 1
+    fun scoreField(text: String, weight: Int): Int {
+        if (text.isEmpty()) return -1
+        if (text == q) return 500 * weight
+        if (text.startsWith(q)) return (360 + q.length * 4) * weight
+        val idx = text.indexOf(q)
+        if (idx >= 0) {
+            val boundary = if (idx == 0 || !text[idx - 1].isLetterOrDigit()) 60 else 20
+            return (240 + boundary - idx.coerceAtMost(40)) * weight
+        }
+        var qi = 0
+        var score = 0
+        var consecutive = 0
+        for (ti in text.indices) {
+            if (qi >= q.length) break
+            if (text[ti] == q[qi]) {
+                consecutive++
+                val isBoundary = ti == 0 || !text[ti - 1].isLetterOrDigit()
+                score += 8 + (consecutive * 4) + if (isBoundary) 12 else 0
+                qi++
+            } else {
+                consecutive = 0
+            }
+        }
+        return if (qi == q.length) (score - (text.length / 4)).coerceIn(1, 180) * weight else -1
+    }
+    return maxOf(
+        scoreField(title.lowercase(), 3),
+        scoreField(keywords.lowercase(), 2),
+        scoreField(subtitle.lowercase(), 1),
+    )
+}
+
 private data class PaletteAction(
     val id: String,
     val title: String,
     val subtitle: String,
     val keywords: String,
+    val shortcut: String = "",
     val run: () -> Unit,
 )
 
@@ -70,28 +118,62 @@ fun CommandPaletteOverlay(
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val actions = remember(bridge) {
+    var selectedIdx by remember { mutableIntStateOf(0) }
+    val focusRequester = remember { FocusRequester() }
+    val focusMode by bridge.focusMode.collectAsState()
+
+    val actions = remember(bridge, focusMode) {
         listOf(
             PaletteAction(
                 id = "mirror",
                 title = "Start Phone Screen Mirror",
                 subtitle = "Zero-ADB instant mirror or automatic Wireless/USB ADB interactive stream",
-                keywords = "mirror scrcpy screen phone display",
+                keywords = "mirror scrcpy screen phone display cast",
+                shortcut = "Ctrl+Shift+M",
                 run = { bridge.startScreenMirror() },
             ),
             PaletteAction(
                 id = "webcam",
                 title = "Start Continuity Camera",
                 subtitle = "Stream paired phone camera as 1080p Linux webcam & virtual mic",
-                keywords = "camera webcam video mic continuity",
+                keywords = "camera webcam video mic continuity obs",
                 run = { bridge.startCamera() },
             ),
             PaletteAction(
                 id = "clipboard",
                 title = "Push Clipboard to Paired Device",
                 subtitle = "Sync current clipboard content over encrypted session immediately",
-                keywords = "clipboard copy paste sync",
+                keywords = "clipboard copy paste sync push",
+                shortcut = "Ctrl+Shift+V",
                 run = { bridge.pushClipboardNow() },
+            ),
+            PaletteAction(
+                id = "audio_sink",
+                title = "Toggle Phone-to-PC Audio Sink",
+                subtitle = "Stream 48 kHz phone audio into Linux PipeWire speakers",
+                keywords = "audio sound speaker pipewire sink media",
+                run = { bridge.togglePhoneAudioSink() },
+            ),
+            PaletteAction(
+                id = "hotspot",
+                title = "Connect Phone Instant Hotspot",
+                subtitle = "Join paired phone hotspot via NetworkManager or USB tethering",
+                keywords = "hotspot wifi tether internet network nmcli",
+                run = { bridge.joinPhoneHotspot() },
+            ),
+            PaletteAction(
+                id = "focus",
+                title = if (focusMode == "dnd") "Disable Focus / Do Not Disturb" else "Enable Focus / Do Not Disturb",
+                subtitle = "Sync Focus mode across desktop and paired Android phone",
+                keywords = "focus dnd quiet silent notifications",
+                run = { bridge.setFocusMode(if (focusMode == "dnd") "off" else "dnd") },
+            ),
+            PaletteAction(
+                id = "usb",
+                title = "Toggle USB-C Direct Link",
+                subtitle = "Establish zero-Wi-Fi gigabit ADB tunnel over USB-C",
+                keywords = "usb cable tunnel direct adb gigabit",
+                run = { bridge.toggleUsbTunnel() },
             ),
             PaletteAction(
                 id = "webdav",
@@ -106,6 +188,13 @@ fun CommandPaletteOverlay(
                 subtitle = "Play full-volume chime on paired Android device even in DND",
                 keywords = "find ring locate siren alarm",
                 run = { bridge.triggerFindMyPhone(true) },
+            ),
+            PaletteAction(
+                id = "clear_transfers",
+                title = "Clear Finished Transfers",
+                subtitle = "Remove completed, failed, and cancelled items from transfer history",
+                keywords = "clear clean transfers history queue",
+                run = { bridge.clearFinishedTransfers() },
             ),
             PaletteAction(
                 id = "diagnose",
@@ -125,13 +214,23 @@ fun CommandPaletteOverlay(
     }
 
     val filtered = remember(query, actions) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) actions
-        else actions.filter {
-            it.title.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q) ||
-                it.keywords.contains(q)
+        val q = query.trim()
+        if (q.isEmpty()) {
+            actions
+        } else {
+            actions.mapNotNull { action ->
+                val s = fuzzyScoreCommand(q, action.title, action.subtitle, action.keywords)
+                if (s > 0) action to s else null
+            }.sortedByDescending { it.second }.map { it.first }
         }
+    }
+    val visible = filtered.take(8)
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(query) {
+        selectedIdx = 0
     }
 
     Box(
@@ -148,7 +247,7 @@ fun CommandPaletteOverlay(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 12.dp,
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .padding(top = 36.dp)
                 .clickable(enabled = false) {},
@@ -166,6 +265,12 @@ fun CommandPaletteOverlay(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        "↑↓ Navigate · Enter Run · Esc",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Filled.Close, contentDescription = "Close command palette")
                     }
@@ -173,22 +278,54 @@ fun CommandPaletteOverlay(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Type a command (Mirror, Webcam, Mount, Clipboard, Ring)…") },
+                    placeholder = { Text("Fuzzy search (e.g. 'mir', 'cam', 'hot', 'dnd', 'webdav')…") },
                     singleLine = true,
                     shape = Ec0Shapes.chip,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (event.key) {
+                                Key.Escape -> {
+                                    onDismiss(); true
+                                }
+                                Key.DirectionDown -> {
+                                    if (visible.isNotEmpty()) selectedIdx = (selectedIdx + 1) % visible.size
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    if (visible.isNotEmpty()) selectedIdx = (selectedIdx - 1 + visible.size) % visible.size
+                                    true
+                                }
+                                Key.Enter -> {
+                                    visible.getOrNull(selectedIdx)?.let {
+                                        it.run()
+                                        onDismiss()
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    filtered.take(8).forEachIndexed { idx, action ->
+                    visible.forEachIndexed { idx, action ->
+                        val isSelected = idx == selectedIdx
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(Ec0Shapes.tile)
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
                                 .clickable {
                                     action.run()
                                     onDismiss()
                                 }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -204,12 +341,20 @@ fun CommandPaletteOverlay(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (action.shortcut.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    action.shortcut,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        if (idx < filtered.take(8).lastIndex) {
+                        if (idx < visible.lastIndex) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                         }
                     }
-                    if (filtered.isEmpty()) {
+                    if (visible.isEmpty()) {
                         Text(
                             "No matching continuity commands.",
                             style = MaterialTheme.typography.bodySmall,
@@ -252,7 +397,7 @@ fun ClipboardArrivalToast(
             if (toast.canUndo) {
                 TextButton(onClick = onUndo) {
                     Icon(
-                        Icons.Filled.Undo,
+                        Icons.AutoMirrored.Filled.Undo,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.inversePrimary,
                         modifier = Modifier.size(16.dp),
@@ -280,9 +425,12 @@ fun ClipboardShelfCard(bridge: UiBridge) {
     val filtered = remember(entries, search) {
         val q = search.trim().lowercase()
         if (q.isEmpty()) entries else entries.filter {
-            it.preview.lowercase().contains(q) || it.sourceDevice.lowercase().contains(q)
+            it.preview.lowercase().contains(q) ||
+                it.sourceDevice.lowercase().contains(q) ||
+                it.smartKind.lowercase().contains(q)
         }
     }
+    val hasUnpinned = entries.any { !it.pinned }
 
     Card(
         shape = Ec0Shapes.card,
@@ -294,17 +442,30 @@ fun ClipboardShelfCard(bridge: UiBridge) {
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text("Clipboard Shelf", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "20-item encrypted history · sensitive OTPs auto-scrub in 30s",
+                        "20-item encrypted history · auto-detects links & 2FA codes",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (hasUnpinned) {
+                    IconButton(onClick = { bridge.clearUnpinnedClipboard() }) {
+                        Icon(
+                            Icons.Filled.DeleteSweep,
+                            contentDescription = "Clear unpinned clipboard items",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 FilledTonalButton(onClick = { bridge.pushClipboardNow() }, shape = Ec0Shapes.pill) {
-                    Text("Sync Now")
+                    Text("Sync Now", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -312,7 +473,7 @@ fun ClipboardShelfCard(bridge: UiBridge) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Search clipboard shelf...") },
+                    placeholder = { Text("Search clipboard shelf (text, URL, OTP)…") },
                     singleLine = true,
                     shape = Ec0Shapes.chip,
                     modifier = Modifier.fillMaxWidth(),
@@ -353,11 +514,38 @@ fun ClipboardShelfCard(bridge: UiBridge) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val smartBadge = when (entry.smartKind) {
+                                "URL" -> " · Link"
+                                "OTP" -> " · 2FA Code"
+                                "EMAIL" -> " · Email"
+                                "PHONE" -> " · Phone"
+                                "JSON" -> " · JSON"
+                                else -> ""
+                            }
                             Text(
-                                "${entry.sourceDevice}${if (entry.pinned) " · Pinned" else ""}",
+                                "${entry.sourceDevice}$smartBadge${if (entry.pinned) " · Pinned" else ""}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                        if (entry.smartKind == "URL" && !entry.smartValue.isNullOrBlank() && !entry.sensitive) {
+                            IconButton(onClick = { bridge.sendHandoffUrl(entry.smartValue) }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Hand off link to phone",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else if (entry.smartKind == "OTP" && !entry.smartValue.isNullOrBlank()) {
+                            IconButton(onClick = { bridge.copyOtpCode(entry.smartValue) }) {
+                                Icon(
+                                    Icons.Filled.Key,
+                                    contentDescription = "Copy 2FA OTP code",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                         IconButton(onClick = { bridge.toggleClipboardPin(entry.id) }) {
                             Icon(
