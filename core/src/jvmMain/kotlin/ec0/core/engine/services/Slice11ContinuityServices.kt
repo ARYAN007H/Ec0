@@ -417,8 +417,11 @@ class LocalDaemonIpcServer(
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
-    private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "ec0-daemon-ipc").apply { isDaemon = true }
+    private val acceptExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ec0-daemon-ipc-accept").apply { isDaemon = true }
+    }
+    private val clientExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "ec0-daemon-ipc-worker").apply { isDaemon = true }
     }
 
     var boundPort: Int = 0
@@ -445,10 +448,18 @@ class LocalDaemonIpcServer(
         EncryptedIdentityStore.ensureDirectoryPermissions(descriptorFile.parentFile ?: File("."))
         EncryptedIdentityStore.atomicWriteText(descriptorFile, CanonicalJson.encode(descriptorJson))
 
-        executor.execute {
+        acceptExecutor.execute {
             while (running.get() && !sock.isClosed) {
                 val client = runCatching { sock.accept() }.getOrNull() ?: break
-                handleClient(client)
+                runCatching {
+                    clientExecutor.execute {
+                        runCatching { handleClient(client) }.onFailure {
+                            runCatching { client.close() }
+                        }
+                    }
+                }.onFailure {
+                    runCatching { client.close() }
+                }
             }
         }
         return boundPort
@@ -535,7 +546,8 @@ class LocalDaemonIpcServer(
         if (!running.compareAndSet(true, false)) return
         runCatching { serverSocket?.close() }
         runCatching { descriptorFile.delete() }
-        executor.shutdownNow()
+        acceptExecutor.shutdownNow()
+        clientExecutor.shutdownNow()
     }
 
     companion object {

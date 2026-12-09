@@ -155,6 +155,7 @@ class SmartConnectNodeCoordinator(
 
     init {
         storageDir.mkdirs()
+        ec0.core.engine.crypto.EncryptedIdentityStore.ensureDirectoryPermissions(storageDir)
         loadPairedPeersFromDisk()
         transport.registerPathHandler(SmartConnectConstants.WS_CONTROL_PATH, ControlChannelListener())
         transport.registerPathHandler(SmartConnectConstants.WS_DISCOVERY_PATH, DiscoveryChannelListener())
@@ -842,6 +843,7 @@ class SmartConnectNodeCoordinator(
 
     private fun loadOrCreateLocalIdentity(defaultDeviceName: String): SmartConnectLocalIdentityRecord {
         storageDir.mkdirs()
+        ec0.core.engine.crypto.EncryptedIdentityStore.ensureDirectoryPermissions(storageDir)
         if (identityFile.isFile) {
             val loaded = runCatching {
                 prettyJson.decodeFromString<SmartConnectLocalIdentityRecord>(identityFile.readText())

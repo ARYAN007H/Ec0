@@ -254,7 +254,16 @@ sealed class Ec0CliCommand {
                     InstallDesktopIntegration(dataHomeDir = targetDir, binaryExecPath = binPath)
                 }
 
-                "--doctor" -> Doctor(json = args.drop(1).any { it == "--json" || it == "-j" })
+                "--doctor" -> {
+                    var json = false
+                    for (opt in args.drop(1)) {
+                        when (opt) {
+                            "--json", "-j" -> json = true
+                            else -> throw IllegalArgumentException("Unknown --doctor option: $opt")
+                        }
+                    }
+                    Doctor(json = json)
+                }
                 "--version", "-v", "-V" -> Version
                 "--help", "-h", "help" -> Help
                 "--daemon", "-d" -> RunDaemon
@@ -269,7 +278,7 @@ sealed class Ec0CliCommand {
                 }
                 "--handoff-tab" -> {
                     val url = args.getOrNull(1)?.trim()
-                        ?: throw IllegalArgumentException("Usage: ec0 --handoff-tab <https-url> [--title <t>] [--position-sec <n>]")
+                        ?: throw IllegalArgumentException("Usage: ec0 --handoff-tab <https-url> [--title <t>] [--pos <n>]")
                     var title = ""
                     var posSec = 0L
                     var i = 2
@@ -280,8 +289,8 @@ sealed class Ec0CliCommand {
                                 title = args[i + 1]
                                 i += 2
                             }
-                            "--position-sec" -> {
-                                require(i + 1 < args.size) { "Missing value after --position-sec" }
+                            "--position-sec", "--pos" -> {
+                                require(i + 1 < args.size) { "Missing value after ${args[i]}" }
                                 posSec = args[i + 1].toLong().coerceAtLeast(0L)
                                 i += 2
                             }
@@ -346,9 +355,11 @@ object LinuxDesktopIntegrationGenerator {
         # GNOME Files (Nautilus) AirDrop integration for ec0
         set -eu
         if [ -n "${'$'}{NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}" ]; then
+            set -f
             IFS='
         '
             set -- ${'$'}NAUTILUS_SCRIPT_SELECTED_FILE_PATHS
+            set +f
             exec "$binaryExecPath" --send "${'$'}@"
         else
             exec "$binaryExecPath" --send "${'$'}@"

@@ -39,7 +39,7 @@ jobs:
       - name: Package desktop (Linux)
         run: |
           gradle :desktop:packageDistributionForCurrentOS --rerun
-          find desktop/build/compose/binaries -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec sha256sum {} + > desktop/build/compose/binaries/SHA256SUMS.txt || true
+          (cd desktop/build/compose/binaries && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS.txt) || true
           find desktop/build/compose/binaries -type f 2>/dev/null | head -20 || true
 
       - name: Build Android APK

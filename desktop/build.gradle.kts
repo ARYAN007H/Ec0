@@ -39,6 +39,13 @@ compose.desktop {
             )
             packageName = "ec0"
             packageVersion = "1.0.0"
+            description = "Apple-grade Continuity Ecosystem for Android and Linux"
+            vendor = "ec0"
+            linux {
+                debMaintainer = "ARYAN007H <ARYAN007H@users.noreply.github.com>"
+                menuGroup = "Network"
+                appCategory = "Network"
+            }
         }
     }
 }
