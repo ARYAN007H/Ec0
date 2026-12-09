@@ -953,11 +953,13 @@ class ContinuityHubController(
             val softAp = hotspotStatus.value.enabled
             for (peerId in targets) {
                 if (node.activeSessionFor(peerId) != null) {
-                    for (f in validFiles) {
-                        runCatching {
-                            node.sendFileOrDirectory(peerId, f, rttMs = rttMs, isSoftApLink = softAp)
-                            sentCount++
+                    runCatching {
+                        if (validFiles.size == 1) {
+                            node.sendFileOrDirectory(peerId, validFiles.first(), rttMs = rttMs, isSoftApLink = softAp)
+                        } else {
+                            node.sendFiles(peerId, validFiles, rttMs = rttMs, isSoftApLink = softAp)
                         }
+                        sentCount += validFiles.size
                     }
                 }
             }

@@ -39,10 +39,13 @@ jobs:
       - name: Package desktop (Linux)
         run: |
           gradle :desktop:packageDistributionForCurrentOS --rerun
+          find desktop/build/compose/binaries -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec sha256sum {} + > desktop/build/compose/binaries/SHA256SUMS.txt || true
           find desktop/build/compose/binaries -type f 2>/dev/null | head -20 || true
 
       - name: Build Android APK
-        run: gradle :android-app:assembleDebug
+        run: |
+          gradle :android-app:assembleDebug
+          (cd android-app/build/outputs/apk/debug && sha256sum *.apk > SHA256SUMS.txt)
 
       - name: Upload desktop binaries
         uses: actions/upload-artifact@v4
@@ -55,5 +58,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ec0-android-debug
-          path: android-app/build/outputs/apk/debug/*.apk
+          path: |
+            android-app/build/outputs/apk/debug/*.apk
+            android-app/build/outputs/apk/debug/SHA256SUMS.txt
           if-no-files-found: error

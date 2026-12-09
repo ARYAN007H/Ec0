@@ -689,6 +689,29 @@ class Ec0EngineNode(
     }
 
     /**
+     * Pipelines multiple files and/or directories in a single `FileOfferCommand` over
+     * one persistent Bulk Data Plane connection to [peerDeviceId].
+     */
+    fun sendFiles(
+        peerDeviceId: String,
+        files: List<File>,
+        transferId: String = java.util.UUID.randomUUID().toString(),
+        rttMs: Long = 10L,
+        isSoftApLink: Boolean = false,
+    ): FileOfferCommand {
+        val session = activeSessionFor(peerDeviceId)
+            ?: throw IllegalStateException("Peer $peerDeviceId is not connected")
+        val chunkSize = FileTransferService.recommendChunkSize(rttMs = rttMs, isSoftApLink = isSoftApLink)
+        val offer = fileTransferService.createOfferFromFiles(
+            roots = files,
+            transferId = transferId,
+            chunkSize = chunkSize,
+        )
+        fileTransferService.sendOffer(offer, sessionFileTransport(session))
+        return offer
+    }
+
+    /**
      * Broadcasts a signed battery/presence beacon to [peerDeviceId].
      */
     fun sendPresenceBeacon(peerDeviceId: String, beacon: PresenceBeaconInfo) {
@@ -773,12 +796,11 @@ class Ec0EngineNode(
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
         }
-        setConnectionState(peerId, EngineConnectionState.CONNECTED)
-
-        // Start background receive loop BEFORE flushing outbox
+        // Start background receive loop BEFORE publishing CONNECTED or flushing outbox
         sessionExecutor.execute {
             runSessionReceiveLoop(session)
         }
+        setConnectionState(peerId, EngineConnectionState.CONNECTED)
 
         // Flush any queued offline clipboard/notification items
         runCatching { flushOfflineOutbox(peerId, session) }

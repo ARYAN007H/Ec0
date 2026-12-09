@@ -195,6 +195,56 @@ class FileTransferService(
     }
 
     /**
+     * Collects multiple files and/or directories into a single pipelined [FileOfferCommand]
+     * so all selected files stream sequentially over one persistent Bulk Data Plane connection.
+     */
+    fun createOfferFromFiles(
+        roots: List<File>,
+        transferId: String = UUID.randomUUID().toString(),
+        chunkSize: Int = defaultChunkSize,
+    ): FileOfferCommand {
+        require(roots.isNotEmpty()) { "Source list cannot be empty" }
+        val pairs = mutableListOf<Pair<File, String>>()
+        val usedRelPaths = HashSet<String>()
+        for (root in roots) {
+            if (!root.exists()) continue
+            if (root.isFile) {
+                var rel = FileTransferProtocol.sanitizeRelativePath(root.name)
+                if (!usedRelPaths.add(rel)) {
+                    val base = rel.substringBeforeLast('.', rel)
+                    val ext = rel.substringAfterLast('.', "")
+                    var suffix = 2
+                    while (true) {
+                        val candidate = if (ext.isNotEmpty() && rel.contains('.')) "${base}_$suffix.$ext" else "${base}_$suffix"
+                        if (usedRelPaths.add(candidate)) {
+                            rel = candidate
+                            break
+                        }
+                        suffix++
+                    }
+                }
+                pairs.add(root to rel)
+            } else if (root.isDirectory) {
+                val baseDir = root.parentFile ?: root
+                root.walkTopDown()
+                    .filter { it.isFile }
+                    .sortedBy { it.invariantSeparatorsPath }
+                    .forEach { file ->
+                        val rel = FileTransferProtocol.sanitizeRelativePath(file.relativeTo(baseDir).invariantSeparatorsPath)
+                        if (usedRelPaths.add(rel)) {
+                            pairs.add(file to rel)
+                        }
+                    }
+            }
+        }
+        return registerOutgoingOffer(
+            filesWithRelativePaths = pairs,
+            transferId = transferId,
+            chunkSize = chunkSize,
+        )
+    }
+
+    /**
      * Builds and registers an outgoing [FileOfferCommand] for [filesWithRelativePaths].
      */
     fun registerOutgoingOffer(
@@ -489,7 +539,11 @@ class FileTransferService(
         val Offer = ctx.offer
         var bytesTransferred = 0L
         for (manifest in Offer.files) {
+            val totalChunks = manifest.totalChunks(Offer.chunkSize)
             val startChunk = (accept.resumeFromChunk[manifest.fileId] ?: 0).coerceAtLeast(0)
+            if (manifest.sizeBytes > 0L && startChunk >= totalChunks) {
+                ctx.receiverVerifiedFileIds.add(manifest.fileId)
+            }
             bytesTransferred += minOf(manifest.sizeBytes, startChunk.toLong() * Offer.chunkSize.toLong())
         }
 
