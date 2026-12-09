@@ -214,6 +214,7 @@ interface UiBridge {
 
     fun startScreenMirror() {}
     fun stopScreenMirror() {}
+    fun pairWirelessAdb(hostPort: String, pairingCode: String) {}
     fun startCamera() {}
     fun stopCamera() {}
     fun switchCameraLens() {}

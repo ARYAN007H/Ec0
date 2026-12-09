@@ -969,11 +969,12 @@ class Ec0CompanionService : Service() {
                     this,
                     android.Manifest.permission.CAMERA,
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                val serviceType = if (cameraGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                if (cameraGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
+                if (mediaProjectionActiveFlag && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 }
                 startForeground(
                     NOTIFICATION_ID,
@@ -1015,15 +1016,45 @@ class Ec0CompanionService : Service() {
                 return fp
             }
 
+        private fun androidDefaultSettings(): SettingsState = SettingsState(
+            alias = Build.MODEL.orEmpty().ifBlank { "Android" },
+            deviceModel = "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}".trim().ifBlank { "Android" },
+            deviceType = DeviceType.MOBILE,
+            protocol = ProtocolType.HTTP,
+        )
+
+        internal fun repairDesktopDefaultPollution(
+            loaded: SettingsState,
+            fallback: SettingsState,
+        ): SettingsState {
+            val isPollutedDesktopDefault =
+                loaded.deviceType == DeviceType.DESKTOP ||
+                    (loaded.alias.equals("ec0-desktop", ignoreCase = true) &&
+                        loaded.deviceModel.equals("Linux", ignoreCase = true))
+            if (!isPollutedDesktopDefault) return loaded
+            return loaded.copy(
+                alias = fallback.alias,
+                deviceModel = fallback.deviceModel,
+                deviceType = DeviceType.MOBILE,
+            )
+        }
+
         private fun persistOwnFingerprint(fp: String) {
             val context = appContextHolder ?: return
             val scope = activeServiceScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
             scope.launch {
                 runCatching {
                     val store = AndroidSettingsStore(context)
-                    val current = store.load()
-                    if (current.ownFingerprint.isBlank()) {
-                        store.save(current.copy(ownFingerprint = fp))
+                    val fallback = androidDefaultSettings()
+                    val current = repairDesktopDefaultPollution(store.load(fallback), fallback)
+                    val updated = if (current.ownFingerprint.isBlank()) {
+                        current.copy(ownFingerprint = fp)
+                    } else {
+                        current
+                    }
+                    if (updated != current || current.ownFingerprint.isBlank()) {
+                        store.save(updated)
+                        _latestSettings.value = updated
                     }
                 }
             }
@@ -1040,6 +1071,44 @@ class Ec0CompanionService : Service() {
         /** Continuity Camera streamer — torn down with the service host. */
         @Volatile
         private var activeCameraStreamer: Ec0CameraStreamer? = null
+
+        /** Zero-ADB MediaProjection screen mirror streamer. */
+        @Volatile
+        private var activeScreenMirrorStreamer: Ec0ScreenMirrorStreamer? = null
+
+        @Volatile
+        private var activePromoteHook: (() -> Unit)? = null
+
+        @Volatile
+        internal var mediaProjectionActiveFlag: Boolean = false
+
+        private val _pendingProjectionMirror = MutableStateFlow<PendingProjectionMirrorRequest?>(null)
+        val pendingProjectionMirror: StateFlow<PendingProjectionMirrorRequest?> = _pendingProjectionMirror.asStateFlow()
+
+        fun startProjectionMirrorWithGrant(resultCode: Int, resultData: Intent): Boolean {
+            val req = _pendingProjectionMirror.value ?: return false
+            _pendingProjectionMirror.value = null
+            mediaProjectionActiveFlag = true
+            runCatching { activePromoteHook?.invoke() }
+            val streamer = activeScreenMirrorStreamer ?: return false
+            return streamer.startWithProjectionGrant(resultCode, resultData, req)
+        }
+
+        fun dismissPendingProjectionMirror() {
+            _pendingProjectionMirror.value = null
+        }
+
+        fun stopActiveScreenMirror() {
+            mediaProjectionActiveFlag = false
+            runCatching { activeScreenMirrorStreamer?.stop() }
+        }
+
+        fun activeCameraStatusFlow(): StateFlow<ec0.core.engine.protocol.CameraStatusInfo>? =
+            activeCameraStreamer?.liveStatus
+
+        fun stopActiveCameraFromPhone() {
+            runCatching { activeCameraStreamer?.stopFromPhone() }
+        }
 
         /** Incoming call monitor — torn down with the service host. */
         @Volatile
@@ -1149,9 +1218,12 @@ class Ec0CompanionService : Service() {
 
                 // Continuity Camera streamer: armed ONLY by a Start command with
                 // a one-shot token delivered over the encrypted engine session.
+                activePromoteHook = promoteHook
                 val cameraStreamer = Ec0CameraStreamer(appContext)
                 cameraStreamer.onArming = promoteHook
                 activeCameraStreamer = cameraStreamer
+                val screenMirrorStreamer = Ec0ScreenMirrorStreamer(appContext)
+                activeScreenMirrorStreamer = screenMirrorStreamer
 
                 var runtimeHolder: AndroidCompanionRuntime? = null
                 val callMonitor = Ec0CallStateMonitor(appContext) { callInfo ->
@@ -1185,29 +1257,54 @@ class Ec0CompanionService : Service() {
                 runtimeHolder = runtime
                 callMonitor.start()
 
-                // Wire hardened phone-side VFS responder (with bounded photo thumbnails & opt-in uploads).
+                // Wire hardened phone-side VFS responder (with bounded photo thumbnails, opt-in uploads, and non-blocking async downloads).
                 val vfsPhoneService = ec0.core.engine.services.VfsPhoneService(
                     rootsProvider = { buildAndroidVfsRoots(appContext) },
                     accessGranted = { hasExternalStorageAccess(appContext) },
                     allowUploads = { _latestSettings.value.allowVfsUploads },
                     thumbnailProvider = { file -> buildSafeVfsThumbnail(file) },
+                    asyncExecutor = { block -> serviceScope.launch(Dispatchers.IO) { runCatching(block) } },
                 )
                 runtime.node.controlEnvelopeInterceptor = { peerDeviceId, envelope ->
-                    val session = runtime.node.activeSessionFor(peerDeviceId)
-                    if (session != null) {
-                        vfsPhoneService.handleControlEnvelope(
-                            peerDeviceId = peerDeviceId,
-                            envelope = envelope,
-                            sendInfo = { infoType, body ->
-                                session.sendInfo(
-                                    infoType = infoType,
-                                    infoBody = body,
-                                    category = ec0.core.engine.protocol.VfsProtocol.CATEGORY_VFS,
-                                )
-                            },
-                        )
+                    val bodyType = envelope.bodyType
+                    if (bodyType == "mirror_projection_start") {
+                        val body = envelope.innerBodyObject
+                        val host = (body?.get("host") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                        val port = (body?.get("port") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        val token = (body?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                        val fps = (body?.get("max_fps") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 60
+                        val bitrate = (body?.get("bitrate_kbps") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 6_000
+                        if (!host.isNullOrBlank() && port != null && port in 1..65535 && !token.isNullOrBlank()) {
+                            _pendingProjectionMirror.value = PendingProjectionMirrorRequest(
+                                host = host,
+                                port = port,
+                                tokenHex = token,
+                                maxFps = fps,
+                                bitrateKbps = bitrate,
+                            )
+                        }
+                        true
+                    } else if (bodyType == "mirror_projection_stop") {
+                        _pendingProjectionMirror.value = null
+                        stopActiveScreenMirror()
+                        true
                     } else {
-                        false
+                        val session = runtime.node.activeSessionFor(peerDeviceId)
+                        if (session != null) {
+                            vfsPhoneService.handleControlEnvelope(
+                                peerDeviceId = peerDeviceId,
+                                envelope = envelope,
+                                sendInfo = { infoType, body ->
+                                    session.sendInfo(
+                                        infoType = infoType,
+                                        infoBody = body,
+                                        category = ec0.core.engine.protocol.VfsProtocol.CATEGORY_VFS,
+                                    )
+                                },
+                            )
+                        } else {
+                            false
+                        }
                     }
                 }
 

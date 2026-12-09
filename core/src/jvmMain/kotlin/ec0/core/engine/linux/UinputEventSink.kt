@@ -476,31 +476,71 @@ class UinputEventSink(
  * falls back seamlessly to [LinuxInputInjectionBridge] (`ydotool` / `xdotool`).
  */
 class AdaptiveLinuxInputSink(
-    private val uinputSink: UinputEventSink? = UinputEventSink.openWithPersistentHelper(),
+    uinputSink: UinputEventSink? = UinputEventSink.openWithPersistentHelper(),
     private val fallbackBridge: LinuxInputInjectionBridge = LinuxInputInjectionBridge(),
 ) : InputEventSink, AutoCloseable {
 
+    @Volatile
+    private var activeUinputSink: UinputEventSink? = uinputSink
+
     val usingDirectUinput: Boolean
-        get() = uinputSink?.sinkAvailable == true
+        get() = activeUinputSink?.sinkAvailable == true
+
+    /**
+     * Attempts to hot-open the persistent `/dev/uinput` helper (e.g. immediately after
+     * the user approves the 1-click PolicyKit udev/ACL setup in Desktop Settings).
+     */
+    @Synchronized
+    fun tryUpgradeToUinput(): Boolean {
+        if (activeUinputSink?.sinkAvailable == true) return true
+        runCatching { activeUinputSink?.close() }
+        val opened = UinputEventSink.openWithPersistentHelper()
+        activeUinputSink = opened
+        return opened?.sinkAvailable == true
+    }
 
     override fun onPointerEvent(event: InputPointerEvent) {
-        if (uinputSink != null && uinputSink.sinkAvailable) {
-            uinputSink.onPointerEvent(event)
+        val u = activeUinputSink
+        if (u != null && u.sinkAvailable) {
+            u.onPointerEvent(event)
         } else {
             fallbackBridge.onPointerEvent(event)
         }
     }
 
     override fun onKeyEvent(event: InputKeyEvent) {
-        if (uinputSink != null && uinputSink.sinkAvailable) {
-            uinputSink.onKeyEvent(event)
+        val u = activeUinputSink
+        if (u != null && u.sinkAvailable) {
+            u.onKeyEvent(event)
         } else {
             fallbackBridge.onKeyEvent(event)
         }
     }
 
     override fun close() {
-        runCatching { uinputSink?.close() }
+        runCatching { activeUinputSink?.close() }
+        activeUinputSink = null
+    }
+}
+
+/** Safe 1-click PolicyKit installer for persistent `/dev/uinput` remote trackpad access. */
+object UinputSetupHelper {
+    private val SAFE_USERNAME = Regex("^[a-z_][a-z0-9_-]{0,31}$")
+    const val UDEV_RULE_CONTENT: String =
+        """KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput""""
+
+    fun buildPkexecSetupCommand(username: String = System.getProperty("user.name").orEmpty()): List<String>? {
+        val cleanUser = username.trim()
+        if (!SAFE_USERNAME.matches(cleanUser)) return null
+        val script = buildString {
+            append("modprobe uinput || true; ")
+            append("printf '%s\\n' '").append(UDEV_RULE_CONTENT).append("' > /etc/udev/rules.d/99-ec0-uinput.rules && ")
+            append("usermod -aG input ").append(cleanUser).append(" || true; ")
+            append("udevadm control --reload-rules && udevadm trigger /dev/uinput || true; ")
+            append("if command -v setfacl >/dev/null 2>&1; then setfacl -m u:").append(cleanUser).append(":rw /dev/uinput; ")
+            append("else chgrp input /dev/uinput && chmod 0660 /dev/uinput; fi")
+        }
+        return listOf("pkexec", "sh", "-c", script)
     }
 }
 

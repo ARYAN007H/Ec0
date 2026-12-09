@@ -40,6 +40,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -48,6 +49,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -136,13 +138,14 @@ fun Ec0App(
                                 SectionContent(section, bridge, pickFile, compact = true)
                             }
                         }
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                             Section.entries.forEach { s ->
                                 NavigationBarItem(
                                     selected = section == s,
                                     onClick = { section = s },
                                     icon = { SectionIcon(s, activeTransferCount) },
-                                    label = { Text(s.label, maxLines = 1) },
+                                    label = { Text(s.label, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -156,10 +159,12 @@ fun Ec0App(
                                     RailBrand(connected = peerLink?.connected == true)
                                     FloatingActionButton(
                                         onClick = { paletteOpen = true },
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        modifier = Modifier.size(40.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        shape = Ec0Shapes.tile,
+                                        modifier = Modifier.size(38.dp),
                                     ) {
-                                        Icon(Icons.Filled.Search, contentDescription = "Command Palette (Ctrl+K)", modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Filled.Search, contentDescription = "Command Palette (Ctrl+K)", modifier = Modifier.size(18.dp))
                                     }
                                 }
                             },
@@ -170,10 +175,11 @@ fun Ec0App(
                                     selected = section == s,
                                     onClick = { section = s },
                                     icon = { SectionIcon(s, activeTransferCount) },
-                                    label = { Text(s.label, maxLines = 1) },
+                                    label = { Text(s.label, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Box(Modifier.fillMaxSize().weight(1f)) {
                             if (showOnboarding && section == Section.HOME) {
                                 OnboardingPanel(
@@ -279,17 +285,18 @@ private fun RailBrand(connected: Boolean) {
     ) {
         Surface(
             shape = Ec0Shapes.tile,
-            color = MaterialTheme.colorScheme.primaryContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Box(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     "ec0",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }

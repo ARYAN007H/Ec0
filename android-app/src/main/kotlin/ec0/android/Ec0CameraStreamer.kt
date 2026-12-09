@@ -45,6 +45,9 @@ import ec0.core.engine.protocol.CameraStreamState
 import ec0.core.engine.services.CamDroidArmResult
 import ec0.core.engine.services.CamDroidFrameSource
 import ec0.core.engine.services.CamDroidStreamServer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -375,10 +378,27 @@ class Ec0CameraStreamer(
     @Volatile
     var onArming: (() -> Unit)? = null
 
+    private val _liveStatus = MutableStateFlow(
+        CameraStatusInfo(
+            state = CameraStreamState.IDLE,
+            backend = CameraBackend.CAMDROID_NATIVE,
+            port = streamPort,
+            resolution = "${captureWidth}x${captureHeight}",
+            fps = maxFps.coerceAtMost(30),
+        ),
+    )
+    val liveStatus: StateFlow<CameraStatusInfo> = _liveStatus.asStateFlow()
+
     val isStreaming: Boolean
         get() = synchronized(lock) {
-            server?.snapshot?.state == ec0.core.engine.services.CamDroidServerState.STREAMING
+            val st = server?.snapshot?.state
+            st == ec0.core.engine.services.CamDroidServerState.STREAMING ||
+                st == ec0.core.engine.services.CamDroidServerState.ARMED
         }
+
+    fun stopFromPhone() = synchronized(lock) {
+        disarmLocked("stopped from phone")
+    }
 
     fun handleCommand(command: CamDroidControlCommand): CameraStatusInfo? = synchronized(lock) {
         when (command) {
@@ -491,7 +511,7 @@ class Ec0CameraStreamer(
                 liveSource = source
                 android.util.Log.i("ec0.camera", "armed on :${armResult.port} ($negotiatedCodec) — awaiting token handshake")
                 CameraStatusInfo(
-                    state = CameraStreamState.STARTING,
+                    state = CameraStreamState.STREAMING,
                     backend = CameraBackend.CAMDROID_NATIVE,
                     port = armResult.port,
                     v4l2DevicePath = CamDroidConstants.DEFAULT_V4L2_DEVICE,
@@ -501,12 +521,14 @@ class Ec0CameraStreamer(
                     audioEnabled = false,
                     frontCamera = frontCameraRequested,
                     reason = null,
-                )
+                ).also { _liveStatus.value = it }
             }
             is CamDroidArmResult.Failed -> {
                 android.util.Log.w("ec0.camera", "arm failed: ${armResult.reason}")
                 runCatching { source.close() }
-                currentStatusLocked(armResult.reason).copy(state = CameraStreamState.ERROR)
+                currentStatusLocked(armResult.reason)
+                    .copy(state = CameraStreamState.ERROR)
+                    .also { _liveStatus.value = it }
             }
         }
     }
@@ -518,6 +540,16 @@ class Ec0CameraStreamer(
         server = null
         runCatching { liveSource?.close() }
         liveSource = null
+        _liveStatus.value = CameraStatusInfo(
+            state = CameraStreamState.IDLE,
+            backend = CameraBackend.CAMDROID_NATIVE,
+            port = streamPort,
+            codec = activeCodec,
+            resolution = "${activeProfile.width}x${activeProfile.height}",
+            fps = activeProfile.fps,
+            frontCamera = frontCameraRequested,
+            reason = reason,
+        )
     }
 
     /**

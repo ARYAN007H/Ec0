@@ -330,6 +330,13 @@ class CamDroidStreamReceiver(
         }
         try {
             val handle = sinkLauncher.launch(buildFfmpegArgv(config))
+            if (!handle.isAlive) {
+                val diag = handle.lastDiagnosticOutput()?.let { " ($it)" }.orEmpty()
+                runCatching { handle.close() }
+                return failLocked(
+                    "ffmpeg v4l2 sink exited immediately (code ${handle.exitCode()})$diag — verify $v4l2DevicePath is writable",
+                )
+            }
             synchronized(lock) {
                 synchronized(sinkWriteLock) {
                     if (config.codec.equals("h264", ignoreCase = true)) {

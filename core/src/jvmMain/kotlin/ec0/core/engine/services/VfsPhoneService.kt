@@ -56,6 +56,8 @@ class VfsPhoneService(
         capacityPerPeer = 64,
         refillPerSecond = 16,
     ),
+    /** Optional background dispatcher for chunked downloads so control plane never stalls. */
+    private val asyncExecutor: ((() -> Unit) -> Unit)? = null,
 ) {
     companion object {
         const val DEFAULT_CHUNK_BYTES: Int = 48 * 1024
@@ -132,7 +134,12 @@ class VfsPhoneService(
                 true
             }
             VfsProtocol.CMD_VFS_DOWNLOAD -> {
-                handleDownload(rawPath, sendInfo)
+                val exec = asyncExecutor
+                if (exec != null) {
+                    exec { handleDownload(rawPath, sendInfo) }
+                } else {
+                    handleDownload(rawPath, sendInfo)
+                }
                 true
             }
             VfsProtocol.CMD_VFS_UPLOAD -> {

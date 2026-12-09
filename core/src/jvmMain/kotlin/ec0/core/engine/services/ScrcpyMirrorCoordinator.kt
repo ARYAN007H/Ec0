@@ -195,6 +195,80 @@ class ScrcpyMirrorCoordinator(
         handle
     }
 
+    /**
+     * Parses `adb mdns services` output for Android 11+ Wireless Debugging
+     * `_adb-tls-connect._tcp` endpoints (which use dynamic ephemeral ports instead of :5555).
+     */
+    fun discoverWirelessAdbEndpoint(peerIp: String?): String? {
+        val result = runCatching {
+            launcher.runBlockingCommand(listOf(adbBinary, "mdns", "services"), timeoutMs = 4_000L)
+        }.getOrNull() ?: return null
+        if (result.exitCode != 0) return null
+        return parseMdnsAdbConnectEndpoint(result.stdout, peerIp)
+    }
+
+    /**
+     * Auto-discovers a paired phone's dynamic Wireless ADB port via `adb mdns services`
+     * and connects it automatically so the user never hits `Connection refused :5555`.
+     */
+    fun autoDiscoverAndConnectWirelessAdb(peerIp: String?): String? {
+        val endpoint = discoverWirelessAdbEndpoint(peerIp) ?: return null
+        val connectResult = runCatching {
+            launcher.runBlockingCommand(listOf(adbBinary, "connect", endpoint), timeoutMs = 5_000L)
+        }.getOrNull() ?: return null
+        val outLower = connectResult.stdout.lowercase()
+        val ok = connectResult.exitCode == 0 &&
+            outLower.contains("connected to") &&
+            !outLower.contains("unable to connect") &&
+            !outLower.contains("failed to connect")
+        return if (ok) endpoint else null
+    }
+
+    /**
+     * Runs `adb pair <host>:<port> <code>` after strict allowlist validation of host/port/code.
+     */
+    fun pairWirelessAdb(hostPort: String, pairingCode: String): Pair<Boolean, String> {
+        val cleanHostPort = hostPort.trim()
+        val cleanCode = pairingCode.trim()
+        if (!isValidHostPort(cleanHostPort)) {
+            return false to "Enter a valid Wireless Debugging IP:port (e.g. 192.168.1.42:37123)"
+        }
+        if (!SAFE_PAIRING_CODE_REGEX.matches(cleanCode)) {
+            return false to "Enter the 6-digit Wi-Fi pairing code shown on your phone"
+        }
+        val result = runCatching {
+            launcher.runBlockingCommand(
+                listOf(adbBinary, "pair", cleanHostPort, cleanCode),
+                timeoutMs = 10_000L,
+            )
+        }.getOrElse { e ->
+            return false to "adb pair failed: ${e.message}"
+        }
+        val combined = "${result.stdout.trim()} ${result.stderr.trim()}".trim()
+        val ok = result.exitCode == 0 && combined.lowercase().contains("successfully paired")
+        return ok to (combined.ifBlank { if (ok) "Paired with $cleanHostPort" else "Pairing failed (exit=${result.exitCode})" })
+    }
+
+    /**
+     * Launches a Zero-ADB token-authenticated H.264 Annex-B TCP receiver that pipes
+     * frames from Android's `MediaProjection` directly into `ffplay` (no ADB or USB required).
+     * Returns `(listeningPort, tokenHex)` to send to the phone over the encrypted session.
+     */
+    fun startZeroAdbMirrorReceiver(
+        windowTitle: String,
+        ffplayBinary: String = "ffplay",
+    ): Pair<Int, String> = lock.withLock {
+        stopLocalMirrorLocked()
+        val receiver = ZeroAdbMirrorReceiver(
+            windowTitle = windowTitle,
+            ffplayBinary = ffplayBinary,
+        )
+        val (port, tokenHex) = receiver.start()
+        activeProcess = receiver
+        activeSerial = "zero-adb:$port"
+        port to tokenHex
+    }
+
     fun handleControlEnvelope(envelope: Ec0Envelope): Boolean {
         val body = envelope.innerBodyObject ?: return false
         return when (envelope.bodyType) {
@@ -227,6 +301,133 @@ class ScrcpyMirrorCoordinator(
     override fun close() {
         stopLocalMirror()
     }
+
+    companion object {
+        private val SAFE_HOST_PORT_REGEX = Regex("^[A-Za-z0-9.:\\-]{1,128}:[0-9]{1,5}$")
+        private val SAFE_PAIRING_CODE_REGEX = Regex("^[0-9]{6}$")
+        private val ENDPOINT_REGEX = Regex("([0-9]{1,3}(?:\\.[0-9]{1,3}){3}):([0-9]{2,5})")
+
+        fun isValidHostPort(raw: String): Boolean {
+            if (!SAFE_HOST_PORT_REGEX.matches(raw)) return false
+            val port = raw.substringAfterLast(':').toIntOrNull() ?: return false
+            return port in 1..65535
+        }
+
+        /**
+         * Extracts the best `_adb-tls-connect._tcp` `ip:port` endpoint from `adb mdns services`.
+         * Prefers an endpoint whose IP matches [peerIp]; falls back to the only available
+         * `_adb-tls-connect._tcp` service when unambiguous.
+         */
+        fun parseMdnsAdbConnectEndpoint(mdnsOutput: String, peerIp: String?): String? {
+            val connectEndpoints = mutableListOf<String>()
+            for (line in mdnsOutput.lines()) {
+                if (!line.contains("_adb-tls-connect._tcp")) continue
+                val match = ENDPOINT_REGEX.find(line) ?: continue
+                val ip = match.groupValues[1]
+                val port = match.groupValues[2].toIntOrNull() ?: continue
+                if (port !in 1..65535) continue
+                val endpoint = "$ip:$port"
+                if (!peerIp.isNullOrBlank() && ip == peerIp.trim()) {
+                    return endpoint
+                }
+                connectEndpoints.add(endpoint)
+            }
+            return connectEndpoints.singleOrNull()
+        }
+    }
+}
+
+/**
+ * Zero-ADB desktop receiver for Android `MediaProjection` H.264 Annex-B streams:
+ * listens on an ephemeral TCP port, validates a 4-byte magic (`EC0M`) + 16-byte one-shot
+ * token delivered over the encrypted ec0 control session, and pipes the raw H.264
+ * Annex-B stream directly into `ffplay` with ultra-low-latency flags.
+ */
+class ZeroAdbMirrorReceiver(
+    private val windowTitle: String,
+    private val ffplayBinary: String = "ffplay",
+) : RunningProcessHandle {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var serverSocket: java.net.ServerSocket? = null
+    @Volatile private var clientSocket: java.net.Socket? = null
+    @Volatile private var playerProcess: Process? = null
+    @Volatile private var workerThread: Thread? = null
+
+    override val isAlive: Boolean
+        get() = !closed.get() && (playerProcess?.isAlive == true || serverSocket?.isClosed == false)
+
+    fun start(): Pair<Int, String> {
+        val tokenBytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val tokenHex = ec0.core.engine.EngineEncoding.encodeHex(tokenBytes)
+        val ss = java.net.ServerSocket().apply {
+            reuseAddress = true
+            soTimeout = 30_000
+            bind(java.net.InetSocketAddress(0))
+        }
+        serverSocket = ss
+        val port = ss.localPort
+        workerThread = Thread({
+            runCatching {
+                val sock = ss.accept()
+                clientSocket = sock
+                sock.tcpNoDelay = true
+                sock.soTimeout = 15_000
+                val input = java.io.DataInputStream(java.io.BufferedInputStream(sock.getInputStream(), 256 * 1024))
+                val magic = ByteArray(4)
+                input.readFully(magic)
+                val expectedMagic = byteArrayOf('E'.code.toByte(), 'C'.code.toByte(), '0'.code.toByte(), 'M'.code.toByte())
+                val receivedToken = ByteArray(16)
+                input.readFully(receivedToken)
+                if (!ec0.core.engine.EngineEncoding.constantTimeEquals(magic, expectedMagic) ||
+                    !ec0.core.engine.EngineEncoding.constantTimeEquals(receivedToken, tokenBytes)
+                ) {
+                    sock.close()
+                    return@runCatching
+                }
+                val proc = ProcessBuilder(
+                    listOf(
+                        ffplayBinary,
+                        "-hide_banner",
+                        "-loglevel", "error",
+                        "-fflags", "nobuffer",
+                        "-flags", "low_delay",
+                        "-framedrop",
+                        "-f", "h264",
+                        "-window_title", windowTitle,
+                        "-i", "pipe:0",
+                    ),
+                ).redirectErrorStream(true).start()
+                playerProcess = proc
+                // Drain ffplay stderr/stdout so pipe never deadlocks
+                Thread({
+                    runCatching { proc.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) }
+                }, "ec0-ffplay-log").apply { isDaemon = true }.start()
+
+                val stdin = java.io.BufferedOutputStream(proc.outputStream, 128 * 1024)
+                val buf = ByteArray(64 * 1024)
+                while (!closed.get() && proc.isAlive) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    stdin.write(buf, 0, read)
+                    stdin.flush()
+                }
+                runCatching { stdin.close() }
+            }
+            stop()
+        }, "ec0-zero-adb-mirror").apply { isDaemon = true }
+        workerThread?.start()
+        return port to tokenHex
+    }
+
+    override fun stop() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { clientSocket?.close() }
+        runCatching { serverSocket?.close() }
+        runCatching { playerProcess?.destroy() }
+        clientSocket = null
+        serverSocket = null
+        playerProcess = null
+    }
 }
 
 /**
@@ -254,7 +455,9 @@ fun resolveMirrorSerial(
         if (tokens.size < 2 || tokens[1] != "device") continue
         val serial = tokens[0]
         val model = tokens.firstOrNull { it.startsWith("model:") }?.substringAfter("model:") ?: ""
-        if (wanted.isNotEmpty() && (normalize(model) == wanted || normalize(model).contains(wanted) || wanted.contains(normalize(model)))) {
+        if (wanted.isNotEmpty() && model.isNotEmpty() &&
+            (normalize(model) == wanted || normalize(model).contains(wanted) || wanted.contains(normalize(model)))
+        ) {
             return serial
         }
         if (!peerIp.isNullOrBlank() && serial.startsWith("$peerIp:")) return serial

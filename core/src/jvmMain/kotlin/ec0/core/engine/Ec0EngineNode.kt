@@ -81,6 +81,8 @@ import ec0.core.engine.smartconnect.SmartConnectConstants
 import ec0.core.engine.smartconnect.SmartConnectNodeCoordinator
 import ec0.core.engine.smartconnect.SmartConnectPairedPeerRecord
 import ec0.core.engine.smartconnect.protocol.SmartConnectPeerStatusSnapshot
+import ec0.core.engine.transport.BulkDataPlaneClient
+import ec0.core.engine.transport.BulkDataPlaneServer
 import ec0.core.engine.transport.BulkStreamFrame
 import ec0.core.engine.transport.Ec0Client
 import ec0.core.engine.transport.Ec0Server
@@ -447,8 +449,12 @@ class Ec0EngineNode(
      */
     private val lastKnownPeerIps = ConcurrentHashMap<String, String>()
     private val batchSeqByPeer = ConcurrentHashMap<String, AtomicLong>()
+    private val bulkDataPlaneServer = BulkDataPlaneServer(clockMs = clockMs)
     private val sessionExecutor = Executors.newCachedThreadPool { r ->
         Thread(r, "ec0-node-session-${localIdentity.deviceId.take(8)}").apply { isDaemon = true }
+    }
+    private val transferExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "ec0-bulk-transfer-${localIdentity.deviceId.take(8)}").apply { isDaemon = true }
     }
     private val stateLock = ReentrantLock()
     private val closed = AtomicBoolean(false)
@@ -924,6 +930,48 @@ class Ec0EngineNode(
             override fun sendChunk(frame: BulkStreamFrame) {
                 session.sendBulkChunk(frame)
             }
+
+            override fun negotiateBulkReceiver(
+                transferId: String,
+                onFrame: (BulkStreamFrame) -> Unit,
+            ): Pair<Int, String>? {
+                if (closed.get() || session.isClosed) return null
+                val keys = session.handshakeSession.sessionKeys
+                return runCatching {
+                    bulkDataPlaneServer.issueTicket(
+                        transferId = transferId,
+                        sessionPrk = keys.prk,
+                        sessionId32 = keys.sessionId,
+                        onFrame = onFrame,
+                    )
+                }.getOrNull()
+            }
+
+            override fun openBulkSender(
+                transferId: String,
+                bulkPort: Int,
+                bulkToken: String,
+            ): BulkDataPlaneClient? {
+                val remoteHost = session.peerRemoteIp ?: return null
+                val keys = session.handshakeSession.sessionKeys
+                return runCatching {
+                    BulkDataPlaneClient.connect(
+                        host = remoteHost,
+                        port = bulkPort,
+                        transferId = transferId,
+                        tokenHex = bulkToken,
+                        sessionPrk = keys.prk,
+                        sessionId32 = keys.sessionId,
+                    )
+                }.getOrNull()
+            }
+
+            override fun runAsyncTransfer(task: () -> Unit) {
+                if (closed.get()) return
+                transferExecutor.execute {
+                    runCatching(task)
+                }
+            }
         }
 
     private fun refreshPinnedPeers() {
@@ -944,6 +992,7 @@ class Ec0EngineNode(
             runCatching { s.close() }
         }
         sessionsByPeer.clear()
+        runCatching { bulkDataPlaneServer.close() }
         runCatching { server.close() }
         runCatching { mdnsDiscovery.close() }
         runCatching { scrcpyCoordinator.close() }
@@ -951,6 +1000,7 @@ class Ec0EngineNode(
         runCatching { audioHandoffService.close() }
         runCatching { sidecarDisplayService.close() }
         runCatching { smartConnectCoordinator.close() }
+        transferExecutor.shutdownNow()
         sessionExecutor.shutdownNow()
     }
 

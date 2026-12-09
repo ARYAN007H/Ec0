@@ -3,6 +3,7 @@
  */
 package ec0.ui.panels
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -250,35 +251,9 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        // Desktop-only: Linux File Manager context menus + Login Autostart
+        // Desktop-only: System behavior (file manager integration lives in System setup & health above)
         if (bridge.hasDesktopIntegration) {
-            SettingsCard("Desktop integration") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.FolderOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text("File manager context menus", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Adds \"Send via ec0\" to Dolphin & Nautilus right-click menus",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = bridge::installDesktopIntegration,
-                        shape = Ec0Shapes.pill,
-                    ) {
-                        Text("Install")
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            SettingsCard("System behavior") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Start in background on login", style = MaterialTheme.typography.titleSmall)
@@ -291,6 +266,21 @@ fun SettingsPanel(bridge: UiBridge) {
                     Switch(
                         checked = settings.autostartOnLogin,
                         onCheckedChange = { enabled -> bridge.setAutostartOnLogin(enabled) },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Minimize to tray on close", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Closing the window keeps ec0 running in the system tray",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.minimizeToTray,
+                        onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(minimizeToTray = checked) } },
                     )
                 }
             }
@@ -394,11 +384,16 @@ fun SettingsPanel(bridge: UiBridge) {
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Theme", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Theme",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
                 val options = listOf("System", "Light", "Dark")
-                SingleChoiceSegmentedButtonRow {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     options.forEachIndexed { index, label ->
                         SegmentedButton(
                             selected = when (label) {
@@ -418,7 +413,7 @@ fun SettingsPanel(bridge: UiBridge) {
                                 }
                             },
                             shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                        ) { Text(label) }
+                        ) { Text(label, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -436,23 +431,6 @@ fun SettingsPanel(bridge: UiBridge) {
                     Switch(
                         checked = settings.dynamicColor,
                         onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(dynamicColor = checked) } },
-                    )
-                }
-            }
-            if (bridge.hasDesktopIntegration) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Minimize to tray on close", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Closing the window keeps ec0 running in the system tray",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = settings.minimizeToTray,
-                        onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(minimizeToTray = checked) } },
                     )
                 }
             }
@@ -539,11 +517,12 @@ private fun SettingsCard(
     Card(
         shape = Ec0Shapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             content()
         }
     }

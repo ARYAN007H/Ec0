@@ -131,8 +131,8 @@ data class SettingsState(
     val synergyProbeEnabled: Boolean = false,
     /** null = follow system. */
     val darkTheme: Boolean? = null,
-    /** M3 Expressive seed id (ec0.ui.theme.Ec0Seed) — user-picked color theme. */
-    val themeSeed: String = "amber",
+    /** Studio / M3 seed id (ec0.ui.theme.Ec0Seed) — defaults to Minimal Monochrome Studio. */
+    val themeSeed: String = "studio",
     /** Peers whose incoming transfers are auto-accepted (user trusted them). */
     val trustedFingerprints: Set<String> = emptySet(),
     /**

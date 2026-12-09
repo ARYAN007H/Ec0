@@ -89,9 +89,11 @@ object EngineConstants {
     const val FRAME_KEY_UPDATE: Byte = 0x04
 
     // Frame & chunk size limits (DoS protection, docs/engine/design.md §7)
+    // Bulk transfers prefer the dedicated TCP BulkDataPlane (up to 4 MiB chunks);
+    // 2 MiB WS ceiling guarantees 1 MiB fast-LAN chunks never crash on WS fallback.
     const val MAX_ENVELOPE_JSON_BYTES: Int = 128 * 1024
     const val DEFAULT_FILE_CHUNK_BYTES: Int = 256 * 1024
-    const val MAX_WS_FRAME_BYTES: Int = 512 * 1024
+    const val MAX_WS_FRAME_BYTES: Int = 2 * 1024 * 1024
     const val MAX_AEAD_FRAME_BYTES: Int = MAX_WS_FRAME_BYTES
 
     // Replay window & offline deduplication constants (docs/engine/design.md §4.4)

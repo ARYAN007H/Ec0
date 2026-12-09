@@ -70,91 +70,39 @@ fun CommandPaletteOverlay(
     val actions = remember(bridge) {
         listOf(
             PaletteAction(
-                id = "otp",
-                title = "Auto-Type Latest 2FA OTP",
-                subtitle = "Type most recent 6-digit verification code from phone",
-                keywords = "otp 2fa code verify password",
-                run = { bridge.autoTypeLatestOtp() },
+                id = "mirror",
+                title = "Start Phone Screen Mirror",
+                subtitle = "Zero-ADB instant mirror or automatic Wireless/USB ADB interactive stream",
+                keywords = "mirror scrcpy screen phone display",
+                run = { bridge.startScreenMirror() },
             ),
             PaletteAction(
-                id = "photo",
-                title = "Insert Photo from Phone",
-                subtitle = "Capture photo on phone camera and insert on PC",
-                keywords = "insert photo camera picture continuity",
-                run = { bridge.requestPhoneCapture("photo") },
+                id = "webcam",
+                title = "Start Continuity Camera",
+                subtitle = "Stream paired phone camera as 1080p Linux webcam & virtual mic",
+                keywords = "camera webcam video mic continuity",
+                run = { bridge.startCamera() },
             ),
             PaletteAction(
-                id = "scan",
-                title = "Scan Document from Phone",
-                subtitle = "Capture document scan as PDF directly to desktop",
-                keywords = "scan pdf document insert",
-                run = { bridge.requestPhoneCapture("document_scan") },
-            ),
-            PaletteAction(
-                id = "sketch",
-                title = "Insert Sketch from Phone",
-                subtitle = "Draw on phone touchscreen and insert onto PC",
-                keywords = "sketch draw stylus insert",
-                run = { bridge.requestPhoneCapture("sketch") },
-            ),
-            PaletteAction(
-                id = "audio_sink",
-                title = "Toggle Phone-to-PC Audio Sink",
-                subtitle = "Stream phone audio to PC speakers via PipeWire",
-                keywords = "audio airplay speaker sink music",
-                run = { bridge.togglePhoneAudioSink() },
-            ),
-            PaletteAction(
-                id = "call_audio",
-                title = "Toggle Full-Duplex Call Audio on PC",
-                subtitle = "Route active phone call through PC headset & mic",
-                keywords = "call audio headset mic phone",
-                run = { bridge.toggleCallAudioHandoff() },
-            ),
-            PaletteAction(
-                id = "sidecar",
-                title = "Toggle Wireless Second Display (Sidecar)",
-                subtitle = "Extend desktop onto paired Android tablet or phone",
-                keywords = "sidecar second display monitor tablet stylus",
-                run = { bridge.toggleSidecarDisplay() },
-            ),
-            PaletteAction(
-                id = "focus_dnd",
-                title = "Toggle Focus / Do Not Disturb",
-                subtitle = "Silence notifications across Linux PC and Android",
-                keywords = "focus dnd mute meeting silent",
-                run = {
-                    val next = if (bridge.focusMode.value == "off") "dnd" else "off"
-                    bridge.setFocusMode(next)
-                },
+                id = "clipboard",
+                title = "Push Clipboard to Paired Device",
+                subtitle = "Sync current clipboard content over encrypted session immediately",
+                keywords = "clipboard copy paste sync",
+                run = { bridge.pushClipboardNow() },
             ),
             PaletteAction(
                 id = "webdav",
-                title = "Mount / Unmount Phone Storage (~/Phone)",
-                subtitle = "Loopback authenticated WebDAV mount for Dolphin/Nautilus",
+                title = "Mount / Unmount Phone Storage (WebDAV)",
+                subtitle = "Loopback authenticated WebDAV mount for Dolphin and Nautilus",
                 keywords = "mount vfs webdav phone storage files",
                 run = { bridge.toggleWebDavPhoneMount() },
             ),
             PaletteAction(
-                id = "turbo",
-                title = "Wi-Fi Direct 5 GHz Turbo Channel",
-                subtitle = "Upgrade transfer link to direct high-speed P2P channel",
-                keywords = "wifi direct turbo failover speed",
-                run = { bridge.toggleWifiDirectTurbo() },
-            ),
-            PaletteAction(
                 id = "ring",
                 title = "Find My Phone (Ring Siren)",
-                subtitle = "Play full-volume chime on paired Android device",
+                subtitle = "Play full-volume chime on paired Android device even in DND",
                 keywords = "find ring locate siren alarm",
                 run = { bridge.triggerFindMyPhone(true) },
-            ),
-            PaletteAction(
-                id = "mirror",
-                title = "Start Phone Screen Mirror",
-                subtitle = "Mirror Android display over encrypted link",
-                keywords = "mirror scrcpy screen phone",
-                run = { bridge.startScreenMirror() },
             ),
             PaletteAction(
                 id = "diagnose",
@@ -222,7 +170,7 @@ fun CommandPaletteOverlay(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Type a command (e.g. OTP, Photo, Sidecar, Focus, Mount)...") },
+                    placeholder = { Text("Type a command (Mirror, Webcam, Mount, Clipboard, Ring)…") },
                     singleLine = true,
                     shape = Ec0Shapes.chip,
                     modifier = Modifier.fillMaxWidth(),
@@ -336,6 +284,7 @@ fun ClipboardShelfCard(bridge: UiBridge) {
     Card(
         shape = Ec0Shapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(

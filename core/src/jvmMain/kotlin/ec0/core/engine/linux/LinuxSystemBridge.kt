@@ -94,6 +94,11 @@ data class LinuxSystemCapabilities(
     val hasCamDroidCli: Boolean,
     val v4l2DevicePath: String = CamDroidConstants.DEFAULT_V4L2_DEVICE,
     val v4l2DeviceReady: Boolean = false,
+    val uinputWritable: Boolean = false,
+    val hasYdotool: Boolean = false,
+    val hasXdotool: Boolean = false,
+    val hasFfmpeg: Boolean = false,
+    val hasFfplay: Boolean = false,
 ) {
     val clipboardReady: Boolean
         get() = when (displayServer) {
@@ -106,10 +111,26 @@ data class LinuxSystemCapabilities(
         get() = hasNotifySend || hasGdbus
 
     val screenMirrorReady: Boolean
-        get() = hasAdb && hasScrcpy
+        get() = (hasAdb && hasScrcpy) || hasFfplay
 
     val continuityCameraReady: Boolean
-        get() = v4l2DeviceReady && (hasCamDroidCli || (hasAdb && hasScrcpy))
+        get() = v4l2DeviceReady && (hasFfmpeg || hasCamDroidCli || (hasAdb && hasScrcpy))
+
+    val remoteInputReady: Boolean
+        get() = when (displayServer) {
+            LinuxDisplayServer.WAYLAND -> uinputWritable || hasYdotool
+            LinuxDisplayServer.X11 -> uinputWritable || hasXdotool || hasYdotool
+            LinuxDisplayServer.HEADLESS -> uinputWritable
+        }
+
+    val remoteInputBackendLabel: String
+        get() = when {
+            uinputWritable -> "/dev/uinput (direct kernel)"
+            displayServer == LinuxDisplayServer.WAYLAND && hasYdotool -> "ydotool (Wayland)"
+            displayServer == LinuxDisplayServer.X11 && hasXdotool -> "xdotool (X11)"
+            hasYdotool -> "ydotool"
+            else -> "Not configured"
+        }
 
     fun remediationHints(): List<String> = buildList {
         if (!clipboardReady) {
@@ -179,6 +200,11 @@ class LinuxEnvironmentProbe(
             hasCamDroidCli = binaryLocator("camdroid"),
             v4l2DevicePath = v4l2DevicePath,
             v4l2DeviceReady = v4l2Inspector(v4l2DevicePath),
+            uinputWritable = v4l2Inspector("/dev/uinput"),
+            hasYdotool = binaryLocator("ydotool"),
+            hasXdotool = binaryLocator("xdotool"),
+            hasFfmpeg = binaryLocator("ffmpeg"),
+            hasFfplay = binaryLocator("ffplay"),
         )
     }
 }

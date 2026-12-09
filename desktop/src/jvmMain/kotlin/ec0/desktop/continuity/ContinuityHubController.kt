@@ -1219,40 +1219,81 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             try {
                 mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp)")
-                val adbDevices = node.scrcpyCoordinator.adbDevicesList()
                 val peer = node.pinnedPeers.value
                     .firstOrNull { node.activeSessionFor(it.deviceId) != null }
                     ?: node.pinnedPeers.value.firstOrNull()
                     ?: throw IOException("No paired phone — pair first, then mirror")
-                val peerIp = node.activeSessionFor(peer.deviceId)?.peerRemoteIp
-                val serial = resolveMirrorSerial(adbDevices, peer.alias, peerIp)
-                    ?: run {
-                        if (host.isNotBlank() && adbDevices.isNotBlank()) {
-                            null
-                        } else {
-                            throw IOException(
-                                "No adb device matching '${peer.alias}' — enable Wireless debugging on the phone or connect USB-C",
-                            )
-                        }
+                val activeSession = node.activeSessionFor(peer.deviceId)
+                val peerIp = activeSession?.peerRemoteIp
+
+                // Tier 1: Active USB-C or already-connected Wireless ADB device
+                val adbDevices = runCatching { node.scrcpyCoordinator.adbDevicesList() }.getOrDefault("")
+                var serial = resolveMirrorSerial(adbDevices, peer.alias, peerIp)
+
+                // Tier 2: Automatic Android 11+ Wireless ADB mDNS discovery (_adb-tls-connect._tcp)
+                if (serial == null && _linuxCapabilities.value.hasAdb) {
+                    val discovered = node.scrcpyCoordinator.autoDiscoverAndConnectWirelessAdb(peerIp)
+                    if (discovered != null) {
+                        serial = discovered
+                        mirrorLog.info("Mirror: auto-upgraded via Wireless ADB mDNS ($discovered)")
                     }
-                val title = if (startApp != null) "ec0 App · $startApp" else "ec0 Mirror (${peer.alias})"
-                val cmd = ScrcpyMirrorStartCommand(
-                    host = host.ifBlank { peerIp ?: "127.0.0.1" },
-                    adbPort = adbPort,
-                    maxFps = maxFps,
-                    bitrateKbps = bitrateKbps,
-                    windowTitle = title,
-                    audioEnabled = audioEnabled,
-                    turnScreenOff = turnScreenOff,
-                    startApp = startApp,
-                    newDisplay = newDisplay,
-                )
-                node.scrcpyCoordinator.launchMirrorSession(cmd, directSerial = serial)
-                _statusBanner.value = when {
-                    startApp != null -> "Streaming Android app $startApp in virtual display"
-                    serial != null -> "Mirroring ${peer.alias} (${maxFps} fps${if (audioEnabled) ", audio" else ", muted"})"
-                    else -> "Mirroring phone screen (${cmd.serial})"
                 }
+
+                val title = if (startApp != null) "ec0 App · $startApp" else "ec0 Mirror (${peer.alias})"
+
+                // Tier 1 & 2 path: Full interactive scrcpy (supports per-app virtual displays + audio + touch/keyboard)
+                if (serial != null) {
+                    val cmd = ScrcpyMirrorStartCommand(
+                        host = host.ifBlank { peerIp ?: "127.0.0.1" },
+                        adbPort = adbPort,
+                        maxFps = maxFps,
+                        bitrateKbps = bitrateKbps,
+                        windowTitle = title,
+                        audioEnabled = audioEnabled,
+                        turnScreenOff = turnScreenOff,
+                        startApp = startApp,
+                        newDisplay = newDisplay,
+                    )
+                    node.scrcpyCoordinator.launchMirrorSession(cmd, directSerial = serial)
+                    _statusBanner.value = when {
+                        startApp != null -> "Streaming Android app $startApp in virtual display"
+                        else -> "Mirroring ${peer.alias} via scrcpy (${maxFps} fps${if (audioEnabled) ", audio" else ", muted"})"
+                    }
+                    return@launch
+                }
+
+                // Tier 3: Zero-ADB MediaProjection + hardware H.264 instant stream (no USB or ADB required!)
+                if (startApp == null && activeSession != null && _linuxCapabilities.value.hasFfplay) {
+                    val (listenPort, tokenHex) = node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
+                    val localHost = ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses()
+                        .firstOrNull { ip ->
+                            peerIp != null && ip.substringBeforeLast('.') == peerIp.substringBeforeLast('.')
+                        }
+                        ?: ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses().firstOrNull()
+                        ?: "127.0.0.1"
+                    activeSession.sendCmd(
+                        cmdType = "mirror_projection_start",
+                        cmdBody = kotlinx.serialization.json.buildJsonObject {
+                            put("host", kotlinx.serialization.json.JsonPrimitive(localHost))
+                            put("port", kotlinx.serialization.json.JsonPrimitive(listenPort))
+                            put("token", kotlinx.serialization.json.JsonPrimitive(tokenHex))
+                            put("max_fps", kotlinx.serialization.json.JsonPrimitive(maxFps))
+                            put("bitrate_kbps", kotlinx.serialization.json.JsonPrimitive(bitrateKbps))
+                        },
+                        category = ec0.core.engine.protocol.PresenceProtocol.CATEGORY_MIRROR,
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                    _statusBanner.value = "Zero-ADB Mirror requested — approve screen cast on ${peer.alias}"
+                    return@launch
+                }
+
+                throw IOException(
+                    if (startApp != null) {
+                        "Per-app Virtual Display requires USB-C or Wireless ADB — pair Wireless ADB in Mirror settings"
+                    } else {
+                        "Connect USB-C, enable Wireless Debugging, or install ffmpeg (ffplay) for Zero-ADB mirroring"
+                    },
+                )
             } catch (e: Exception) {
                 mirrorLog.warning("Mirror failed: ${e.javaClass.simpleName}: ${e.message}")
                 _statusBanner.value = "Screen mirror failed: ${e.message}"
@@ -1260,8 +1301,35 @@ class ContinuityHubController(
         }
     }
 
+    fun pairWirelessAdb(hostPort: String, pairingCode: String) {
+        scope.launch(Dispatchers.IO) {
+            val (ok, msg) = node.scrcpyCoordinator.pairWirelessAdb(hostPort, pairingCode)
+            if (ok) {
+                val peerIp = activeSessionOrNull()?.peerRemoteIp ?: hostPort.substringBefore(':')
+                val connected = node.scrcpyCoordinator.autoDiscoverAndConnectWirelessAdb(peerIp)
+                _statusBanner.value = if (connected != null) {
+                    "Wireless ADB paired & connected ($connected) — interactive Mirror ready"
+                } else {
+                    "Wireless ADB paired ($msg) — ready for Mirror"
+                }
+            } else {
+                _statusBanner.value = msg
+            }
+        }
+    }
+
     fun stopScreenMirror() {
         node.scrcpyCoordinator.stopLocalMirror()
+        activeSessionOrNull()?.let { session ->
+            runCatching {
+                session.sendCmd(
+                    cmdType = "mirror_projection_stop",
+                    cmdBody = kotlinx.serialization.json.buildJsonObject {},
+                    category = ec0.core.engine.protocol.PresenceProtocol.CATEGORY_MIRROR,
+                    timestampMs = System.currentTimeMillis(),
+                )
+            }
+        }
         _statusBanner.value = "Screen mirror stopped"
     }
 
@@ -1373,6 +1441,32 @@ class ContinuityHubController(
                 "Loaded v4l2loopback kernel module (/dev/video10 ready)"
             } else {
                 "v4l2loopback setup cancelled or failed. Run: ${node.cameraCoordinator.v4l2SetupCommand()}"
+            }
+        }
+    }
+
+    fun setupUinputWithPkexec() {
+        scope.launch(Dispatchers.IO) {
+            val cmd = ec0.core.engine.linux.UinputSetupHelper.buildPkexecSetupCommand()
+            if (cmd == null) {
+                _statusBanner.value = "Unable to determine local Linux username for uinput setup"
+                return@launch
+            }
+            val result = runCatching {
+                ec0.core.engine.services.SystemProcessLauncher.runBlockingCommand(cmd, timeoutMs = 30_000L)
+            }.getOrNull()
+            val upgraded = if (result != null && result.exitCode == 0) {
+                adaptiveInputSink.tryUpgradeToUinput()
+            } else {
+                false
+            }
+            refreshLinuxCapabilities()
+            _statusBanner.value = if (result != null && result.exitCode == 0 && (upgraded || _linuxCapabilities.value.uinputWritable)) {
+                "Remote Trackpad enabled via direct /dev/uinput (zero-latency kernel input)"
+            } else if (result != null && result.exitCode == 0) {
+                "Installed /dev/uinput udev rule — log out and back in to activate input group"
+            } else {
+                "uinput setup cancelled or failed (exit=${result?.exitCode ?: -1})"
             }
         }
     }

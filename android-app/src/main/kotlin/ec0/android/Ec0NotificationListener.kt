@@ -207,13 +207,44 @@ object NotificationRelayMapper {
     }
 
     /**
+     * System/utility packages that generate continuous status noise (screen recorders,
+     * Android System ongoing alerts, foreground download progress) rather than real
+     * user-facing notifications.
+     */
+    val DEFAULT_MUTED_PACKAGES: Set<String> = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.providers.downloads",
+        "com.coloros.screenrecorder",
+        "com.oplus.screenrecorder",
+        "com.heytap.screenrecorder",
+        "com.oneplus.screenrecorder",
+        "com.samsung.android.app.smartcapture",
+        "com.miui.screenrecorder",
+        "com.google.android.as",
+    )
+
+    /** Returns true when a notification should be suppressed from desktop relay. */
+    fun shouldSuppressNotification(extracted: ExtractedStatusBarNotification): Boolean {
+        val pkgLower = extracted.packageName.trim().lowercase()
+        if (pkgLower.isEmpty()) return true
+        if (pkgLower in DEFAULT_MUTED_PACKAGES || pkgLower.endsWith(".screenrecorder")) return true
+        // Ongoing foreground-service banners (media playback bars, recording timers, VPN status)
+        // spam the desktop — suppress them unless they explicitly carry an inline reply action.
+        if (extracted.isOngoing && extracted.replyActions.isEmpty()) return true
+        if (extracted.isGroupSummary && extracted.rawTitle.isNullOrBlank() && extracted.rawText.isNullOrBlank()) {
+            return true
+        }
+        return false
+    }
+
+    /**
      * Maps an [ExtractedStatusBarNotification] into `:core`'s [NotificationPostInfo] relay model.
-     * Returns `null` if the notification has no package name or is an empty ongoing/group summary.
+     * Returns `null` if the notification is empty, ongoing non-reply noise, or from a muted system package.
      */
     fun mapExtractedToRelayModel(extracted: ExtractedStatusBarNotification): NotificationPostInfo? {
         val pkg = extracted.packageName.trim()
-        if (pkg.isEmpty()) return null
-        if (extracted.isGroupSummary && extracted.rawTitle.isNullOrBlank() && extracted.rawText.isNullOrBlank()) {
+        if (shouldSuppressNotification(extracted)) {
             return null
         }
 

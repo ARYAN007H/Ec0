@@ -22,6 +22,7 @@ import ec0.core.engine.protocol.FileEntryManifest
 import ec0.core.engine.protocol.FileOfferCommand
 import ec0.core.engine.protocol.FileTransferProtocol
 import ec0.core.engine.protocol.FileTransferState
+import ec0.core.engine.transport.BulkDataPlaneClient
 import ec0.core.engine.transport.BulkStreamFrame
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,12 +90,33 @@ class FileTransferService(
         fun sendCmd(cmdType: String, cmdBody: JsonObject)
         fun sendInfo(infoType: String, infoBody: JsonObject)
         fun sendChunk(frame: BulkStreamFrame)
+
+        /**
+         * Optional dedicated encrypted TCP Bulk Data Plane receiver hook.
+         * Returns `(port, tokenHex)` when supported so large file streams bypass
+         * the WebSocket control plane completely.
+         */
+        fun negotiateBulkReceiver(transferId: String, onFrame: (BulkStreamFrame) -> Unit): Pair<Int, String>? = null
+
+        /**
+         * Optional dedicated encrypted TCP Bulk Data Plane sender dialer.
+         * Returns a connected [BulkDataPlaneClient] or null to fall back to [sendChunk].
+         */
+        fun openBulkSender(transferId: String, bulkPort: Int, bulkToken: String): BulkDataPlaneClient? = null
+
+        /**
+         * Dispatches outgoing chunk streaming off the control receive loop so
+         * heartbeats, remote input, clipboard, and `file_cancel` remain instantaneous.
+         * Defaults to synchronous execution for deterministic unit tests.
+         */
+        fun runAsyncTransfer(task: () -> Unit) = task()
     }
 
     private data class OutgoingTransferContext(
         val offer: FileOfferCommand,
         val sourceFilesById: Map<String, File>,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
+        val streamingActive: AtomicBoolean = AtomicBoolean(false),
     )
 
     private data class IncomingFileState(
@@ -106,14 +128,25 @@ class FileTransferService(
         val metaFile: File,
         var nextChunkIndex: Int,
         var completed: Boolean = false,
-    )
+        var openRaf: RandomAccessFile? = null,
+        var chunksSinceMetaFlush: Int = 0,
+    ) {
+        fun closeHandle() {
+            runCatching { openRaf?.close() }
+            openRaf = null
+        }
+    }
 
     private data class IncomingTransferContext(
         val offer: FileOfferCommand,
         val filesById: Map<String, IncomingFileState>,
         val filesByStreamId: Map<Int, IncomingFileState>,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
-    )
+    ) {
+        fun closeAllHandles() {
+            filesById.values.forEach { it.closeHandle() }
+        }
+    }
 
     private val stateLock = ReentrantLock()
     private val streamIdCounter = AtomicInteger(50_000)
@@ -276,7 +309,10 @@ class FileTransferService(
             val current = _transfers.value[transferId] ?: return@withLock false
             if (current.state.isTerminal) return@withLock false
             outgoingTransfers[transferId]?.cancelled?.set(true)
-            incomingTransfers[transferId]?.cancelled?.set(true)
+            incomingTransfers[transferId]?.let { inc ->
+                inc.cancelled.set(true)
+                inc.closeAllHandles()
+            }
             updateSnapshotLocked(
                 current.copy(
                     state = FileTransferState.CANCELLED,
@@ -405,10 +441,17 @@ class FileTransferService(
         )
 
         if (autoAcceptIncomingOffers) {
+            val bulkTicket = runCatching {
+                transport.negotiateBulkReceiver(offer.transferId) { bulkFrame ->
+                    handleBulkChunk(bulkFrame, transport)
+                }
+            }.getOrNull()
             val acceptCmd = FileAcceptCommand(
                 transferId = offer.transferId,
                 accepted = true,
                 resumeFromChunk = resumeMap,
+                bulkPort = bulkTicket?.first,
+                bulkToken = bulkTicket?.second,
             )
             transport.sendCmd(FileTransferProtocol.CMD_FILE_ACCEPT, acceptCmd.toJsonObject())
         }
@@ -458,89 +501,119 @@ class FileTransferService(
             )
         }
 
-        var chunksSentInSession = 0
-        var filesCompleted = 0
+        if (!ctx.streamingActive.compareAndSet(false, true)) {
+            return // Already streaming this transfer on a worker thread
+        }
 
-        for (manifest in Offer.files) {
-            if (ctx.cancelled.get() || isTerminalState(accept.transferId)) return
-            val srcFile = ctx.sourceFilesById[manifest.fileId] ?: continue
-            val totalChunks = manifest.totalChunks(Offer.chunkSize)
-            val startChunk = (accept.resumeFromChunk[manifest.fileId] ?: 0).coerceIn(0, totalChunks)
+        val runner: () -> Unit = runner@{
+            var bulkClient: BulkDataPlaneClient? = null
+            try {
+                if (accept.bulkPort != null && !accept.bulkToken.isNullOrBlank()) {
+                    bulkClient = runCatching {
+                        transport.openBulkSender(accept.transferId, accept.bulkPort, accept.bulkToken)
+                    }.getOrNull()
+                }
+                val emitFrame: (BulkStreamFrame) -> Unit = { frame ->
+                    val bc = bulkClient
+                    if (bc != null) {
+                        bc.sendFrame(frame)
+                    } else {
+                        transport.sendChunk(frame)
+                    }
+                }
 
-            if (manifest.sizeBytes == 0L) {
-                if (chunksSentInSession >= maxChunksToSendForTest) return
-                transport.sendChunk(
-                    BulkStreamFrame(
-                        streamId = manifest.streamId,
-                        chunkIndex = 0,
-                        flags = BulkStreamFrame.FLAG_FINAL_CHUNK,
-                        sha256 = Sha256FileHasher.sha256Bytes(ByteArray(0)),
-                        payload = ByteArray(0),
-                    ),
-                )
-                chunksSentInSession++
-                filesCompleted++
-                onChunkSentHook(accept.transferId, chunksSentInSession)
-                continue
-            }
+                var chunksSentInSession = 0
+                var filesCompleted = 0
 
-            RandomAccessFile(srcFile, "r").use { raf ->
-                for (chunkIdx in startChunk until totalChunks) {
-                    if (ctx.cancelled.get() || isTerminalState(accept.transferId)) {
-                        transport.sendChunk(
+                for (manifest in Offer.files) {
+                    if (ctx.cancelled.get() || isTerminalState(accept.transferId)) return@runner
+                    val srcFile = ctx.sourceFilesById[manifest.fileId] ?: continue
+                    val totalChunks = manifest.totalChunks(Offer.chunkSize)
+                    val startChunk = (accept.resumeFromChunk[manifest.fileId] ?: 0).coerceIn(0, totalChunks)
+
+                    if (manifest.sizeBytes == 0L) {
+                        if (chunksSentInSession >= maxChunksToSendForTest) return@runner
+                        emitFrame(
                             BulkStreamFrame(
                                 streamId = manifest.streamId,
-                                chunkIndex = chunkIdx,
-                                flags = BulkStreamFrame.FLAG_STREAM_ABORT,
-                                sha256 = ByteArray(32),
+                                chunkIndex = 0,
+                                flags = BulkStreamFrame.FLAG_FINAL_CHUNK,
+                                sha256 = Sha256FileHasher.sha256Bytes(ByteArray(0)),
                                 payload = ByteArray(0),
                             ),
                         )
-                        return
+                        chunksSentInSession++
+                        filesCompleted++
+                        onChunkSentHook(accept.transferId, chunksSentInSession)
+                        continue
                     }
-                    if (chunksSentInSession >= maxChunksToSendForTest) {
-                        return // Simulated connection drop for resume testing
-                    }
 
-                    val offset = chunkIdx.toLong() * Offer.chunkSize.toLong()
-                    val remaining = (manifest.sizeBytes - offset).toInt()
-                    val readLen = minOf(Offer.chunkSize, remaining)
-                    val buf = ByteArray(readLen)
-                    raf.seek(offset)
-                    raf.readFully(buf)
+                    RandomAccessFile(srcFile, "r").use { raf ->
+                        for (chunkIdx in startChunk until totalChunks) {
+                            if (ctx.cancelled.get() || isTerminalState(accept.transferId)) {
+                                runCatching {
+                                    emitFrame(
+                                        BulkStreamFrame(
+                                            streamId = manifest.streamId,
+                                            chunkIndex = chunkIdx,
+                                            flags = BulkStreamFrame.FLAG_STREAM_ABORT,
+                                            sha256 = ByteArray(32),
+                                            payload = ByteArray(0),
+                                        ),
+                                    )
+                                }
+                                return@runner
+                            }
+                            if (chunksSentInSession >= maxChunksToSendForTest) {
+                                return@runner // Simulated connection drop for resume testing
+                            }
 
-                    val isFinal = chunkIdx == totalChunks - 1
-                    val flags = if (isFinal) BulkStreamFrame.FLAG_FINAL_CHUNK else BulkStreamFrame.FLAG_DATA
-                    beforeChunkHook()
-                    transport.sendChunk(
-                        BulkStreamFrame(
-                            streamId = manifest.streamId,
-                            chunkIndex = chunkIdx,
-                            flags = flags,
-                            sha256 = Sha256FileHasher.sha256Bytes(buf),
-                            payload = buf,
-                        ),
-                    )
-                    bytesTransferred += buf.size.toLong()
-                    chunksSentInSession++
-                    if (isFinal) filesCompleted++
+                            val offset = chunkIdx.toLong() * Offer.chunkSize.toLong()
+                            val remaining = (manifest.sizeBytes - offset).toInt()
+                            val readLen = minOf(Offer.chunkSize, remaining)
+                            val buf = ByteArray(readLen)
+                            raf.seek(offset)
+                            raf.readFully(buf)
 
-                    stateLock.withLock {
-                        val cur = _transfers.value[accept.transferId]
-                        if (cur != null && !cur.state.isTerminal) {
-                            updateSnapshotLocked(
-                                cur.copy(
-                                    transferredBytes = bytesTransferred,
-                                    completedFiles = filesCompleted,
+                            val isFinal = chunkIdx == totalChunks - 1
+                            val flags = if (isFinal) BulkStreamFrame.FLAG_FINAL_CHUNK else BulkStreamFrame.FLAG_DATA
+                            beforeChunkHook()
+                            emitFrame(
+                                BulkStreamFrame(
+                                    streamId = manifest.streamId,
+                                    chunkIndex = chunkIdx,
+                                    flags = flags,
+                                    sha256 = Sha256FileHasher.sha256Bytes(buf),
+                                    payload = buf,
                                 ),
                             )
+                            bytesTransferred += buf.size.toLong()
+                            chunksSentInSession++
+                            if (isFinal) filesCompleted++
+
+                            stateLock.withLock {
+                                val cur = _transfers.value[accept.transferId]
+                                if (cur != null && !cur.state.isTerminal) {
+                                    updateSnapshotLocked(
+                                        cur.copy(
+                                            transferredBytes = bytesTransferred,
+                                            completedFiles = filesCompleted,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            onChunkSentHook(accept.transferId, chunksSentInSession)
                         }
                     }
-
-                    onChunkSentHook(accept.transferId, chunksSentInSession)
                 }
+                bulkClient?.finishCleanly()
+            } finally {
+                runCatching { bulkClient?.close() }
+                ctx.streamingActive.set(false)
             }
         }
+        transport.runAsyncTransfer(runner)
     }
 
     /**
@@ -587,55 +660,57 @@ class FileTransferService(
             return true
         }
 
-        RandomAccessFile(fileState.partFile, "rw").use { raf ->
+        synchronized(fileState) {
+            val raf = fileState.openRaf ?: RandomAccessFile(fileState.partFile, "rw").also { fileState.openRaf = it }
             raf.seek(offset)
             if (frame.payload.isNotEmpty()) {
                 raf.write(frame.payload)
             }
-        }
 
-        fileState.nextChunkIndex = frame.chunkIndex + 1
-        writeResumeMeta(
-            metaFile = fileState.metaFile,
-            transferId = transferId,
-            manifest = fileState.manifest,
-            chunkSize = fileState.chunkSize,
-            nextContiguousChunk = fileState.nextChunkIndex,
-        )
-
-        val isFinal = (frame.flags and BulkStreamFrame.FLAG_FINAL_CHUNK) != 0
-        if (isFinal) {
-            val wholeFileShaHex = Sha256FileHasher.sha256Hex(fileState.partFile)
-            if (!EngineEncoding.constantTimeEquals(
-                    wholeFileShaHex.encodeToByteArray(),
-                    fileState.manifest.sha256.lowercase().encodeToByteArray(),
-                )
-            ) {
-                failTransfer(
-                    transferId,
-                    "Full-file SHA-256 mismatch for ${fileState.manifest.relativePath}: expected ${fileState.manifest.sha256}, got $wholeFileShaHex",
-                )
-                return true
-            }
-
-            // Atomic rename .ec0part -> finalFile and clean up .ec0part.meta
-            Files.move(
-                fileState.partFile.toPath(),
-                fileState.finalFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-            if (fileState.manifest.lastModifiedMs > 0L) {
-                fileState.finalFile.setLastModified(fileState.manifest.lastModifiedMs)
-            }
-            fileState.metaFile.delete()
-            fileState.completed = true
-
-            val completeInfo = FileCompleteInfo(
+            fileState.nextChunkIndex = frame.chunkIndex + 1
+            val isFinal = (frame.flags and BulkStreamFrame.FLAG_FINAL_CHUNK) != 0
+            writeResumeMeta(
+                metaFile = fileState.metaFile,
                 transferId = transferId,
-                fileId = fileState.manifest.fileId,
-                sha256 = wholeFileShaHex,
+                manifest = fileState.manifest,
+                chunkSize = fileState.chunkSize,
+                nextContiguousChunk = fileState.nextChunkIndex,
             )
-            transport.sendInfo(FileTransferProtocol.INFO_FILE_COMPLETE, completeInfo.toJsonObject())
+
+            if (isFinal) {
+                fileState.closeHandle()
+                val wholeFileShaHex = Sha256FileHasher.sha256Hex(fileState.partFile)
+                if (!EngineEncoding.constantTimeEquals(
+                        wholeFileShaHex.encodeToByteArray(),
+                        fileState.manifest.sha256.lowercase().encodeToByteArray(),
+                    )
+                ) {
+                    failTransfer(
+                        transferId,
+                        "Full-file SHA-256 mismatch for ${fileState.manifest.relativePath}: expected ${fileState.manifest.sha256}, got $wholeFileShaHex",
+                    )
+                    return true
+                }
+
+                // Atomic rename .ec0part -> finalFile and clean up .ec0part.meta
+                Files.move(
+                    fileState.partFile.toPath(),
+                    fileState.finalFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                if (fileState.manifest.lastModifiedMs > 0L) {
+                    fileState.finalFile.setLastModified(fileState.manifest.lastModifiedMs)
+                }
+                fileState.metaFile.delete()
+                fileState.completed = true
+
+                val completeInfo = FileCompleteInfo(
+                    transferId = transferId,
+                    fileId = fileState.manifest.fileId,
+                    sha256 = wholeFileShaHex,
+                )
+                transport.sendInfo(FileTransferProtocol.INFO_FILE_COMPLETE, completeInfo.toJsonObject())
+            }
         }
 
         stateLock.withLock {
@@ -725,7 +800,10 @@ class FileTransferService(
             val cur = _transfers.value[transferId] ?: return
             if (cur.state.isTerminal) return
             outgoingTransfers[transferId]?.cancelled?.set(true)
-            incomingTransfers[transferId]?.cancelled?.set(true)
+            incomingTransfers[transferId]?.let { inc ->
+                inc.cancelled.set(true)
+                inc.closeAllHandles()
+            }
             updateSnapshotLocked(
                 cur.copy(
                     state = FileTransferState.FAILED,

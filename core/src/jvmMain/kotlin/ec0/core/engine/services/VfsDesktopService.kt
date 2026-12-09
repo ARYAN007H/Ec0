@@ -53,7 +53,103 @@ class VfsDesktopService(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val assemblerField = java.util.concurrent.atomic.AtomicReference(DownloadChunkAssembler(maxDownloadBytes))
+    private class DiskDownloadSession(
+        val targetPath: java.nio.file.Path,
+        val partPath: java.nio.file.Path,
+        val maxBytes: Long,
+    ) : java.io.Closeable {
+        private val raf: java.io.RandomAccessFile
+        private val writtenRanges = mutableListOf<LongRange>()
+        private var eofTotalLength: Long? = null
+        var totalBytes: Long = 0L
+            private set
+        var overflowed: Boolean = false
+            private set
+
+        init {
+            partPath.toAbsolutePath().parent?.let { java.nio.file.Files.createDirectories(it) }
+            java.nio.file.Files.deleteIfExists(partPath)
+            raf = java.io.RandomAccessFile(partPath.toFile(), "rw")
+        }
+
+        private fun recordRange(start: Long, endExclusive: Long) {
+            if (endExclusive <= start) return
+            var newStart = start
+            var newEnd = endExclusive - 1L
+            val iter = writtenRanges.iterator()
+            while (iter.hasNext()) {
+                val r = iter.next()
+                if (r.last + 1L >= newStart && r.first <= newEnd + 1L) {
+                    newStart = minOf(newStart, r.first)
+                    newEnd = maxOf(newEnd, r.last)
+                    iter.remove()
+                }
+            }
+            writtenRanges.add(newStart..newEnd)
+            writtenRanges.sortBy { it.first }
+        }
+
+        @Synchronized
+        fun write(offset: Long, chunk: ByteArray, eof: Boolean) {
+            if (overflowed) return
+            val end = offset + chunk.size.toLong()
+            if (offset < 0L || end > maxBytes) {
+                overflowed = true
+                return
+            }
+            if (chunk.isNotEmpty()) {
+                raf.seek(offset)
+                raf.write(chunk)
+                recordRange(offset, end)
+                if (end > totalBytes) totalBytes = end
+            }
+            if (eof) {
+                eofTotalLength = maxOf(eofTotalLength ?: 0L, end)
+            }
+        }
+
+        @Synchronized
+        fun isComplete(): Boolean {
+            if (overflowed) return false
+            val expectedLen = eofTotalLength ?: return false
+            if (expectedLen == 0L) return true
+            val first = writtenRanges.firstOrNull() ?: return false
+            return first.first == 0L && first.last + 1L >= expectedLen
+        }
+
+        @Synchronized
+        fun finalizeToTarget(): java.nio.file.Path {
+            raf.fd.sync()
+            raf.close()
+            try {
+                java.nio.file.Files.move(
+                    partPath,
+                    targetPath,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                java.nio.file.Files.move(
+                    partPath,
+                    targetPath,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            return targetPath
+        }
+
+        @Synchronized
+        fun abort() {
+            runCatching { raf.close() }
+            runCatching { java.nio.file.Files.deleteIfExists(partPath) }
+        }
+
+        override fun close() {
+            runCatching { raf.close() }
+        }
+    }
+
+    private val activeDiskDownload = java.util.concurrent.atomic.AtomicReference<DiskDownloadSession?>(null)
     private val _browseState = MutableStateFlow<VfsDirReply?>(null)
     val browseState: StateFlow<VfsDirReply?> = _browseState.asStateFlow()
 
@@ -223,7 +319,7 @@ class VfsDesktopService(
     }
 
     private fun resetAssembler() {
-        assemblerField.getAndSet(DownloadChunkAssembler(maxDownloadBytes))
+        activeDiskDownload.getAndSet(null)?.abort()
     }
 
     /**
@@ -284,34 +380,48 @@ class VfsDesktopService(
                 val offset = (body["offset"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
                 val eof = (body["eof"] as? JsonPrimitive)?.content == "true"
                 val bufferB64 = (body["buffer_b64"] as? JsonPrimitive)?.content ?: ""
-                val current = assemblerField.get()
-                current.feed(offset, eof, Base64.getMimeDecoder().decode(bufferB64))
-                if (current.overflowed) {
+                val decoded = if (bufferB64.isEmpty()) {
+                    ByteArray(0)
+                } else {
+                    Base64.getMimeDecoder().decode(bufferB64)
+                }
+                val chunkRemotePath = (body["path"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                val session = activeDiskDownload.get() ?: run {
+                    val target = resolveContainedTarget(downloadPath ?: chunkRemotePath ?: "vfs_download")
+                    if (target == null) {
+                        _error.value = "download filename rejected by containment guard"
+                        pendingDownloadFuture.getAndSet(null)?.complete(null)
+                        return true
+                    }
+                    val part = target.resolveSibling(".${target.fileName}.ec0vfs.part")
+                    val created = DiskDownloadSession(target, part, maxDownloadBytes)
+                    if (!activeDiskDownload.compareAndSet(null, created)) {
+                        created.abort()
+                        activeDiskDownload.get()!!
+                    } else {
+                        created
+                    }
+                }
+                session.write(offset, decoded, eof)
+                if (session.overflowed) {
                     _error.value = "vfs download exceeded the ${maxDownloadBytes}B safety cap — aborted"
                     pendingDownloadFuture.getAndSet(null)?.complete(null)
                     resetAssembler()
                     return true
                 }
-                if (current.complete) {
-                    val bytes = current.assembled() ?: ByteArray(0)
-                    val target = resolveContainedTarget(downloadPath ?: "vfs_download")
-                    if (target == null) {
-                        _error.value = "download filename rejected by containment guard"
-                        pendingDownloadFuture.getAndSet(null)?.complete(null)
-                        resetAssembler()
-                        return true
+                if (session.isComplete()) {
+                    activeDiskDownload.compareAndSet(session, null)
+                    val landed = session.finalizeToTarget()
+                    val waiter = pendingDownloadFuture.getAndSet(null)
+                    val shouldReadIntoMemory = waiter != null || session.totalBytes <= 16L * 1024 * 1024
+                    val bytes = if (shouldReadIntoMemory) {
+                        runCatching { java.nio.file.Files.readAllBytes(landed) }.getOrDefault(ByteArray(0))
+                    } else {
+                        ByteArray(0)
                     }
-                    target.toAbsolutePath().parent?.let { java.nio.file.Files.createDirectories(it) }
-                    java.nio.file.Files.write(
-                        target,
-                        bytes,
-                        java.nio.file.StandardOpenOption.CREATE,
-                        java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
-                    )
-                    _downloadBytes.value = target.toString() to bytes
-                    _lastDownloadedPath.value = target.toString()
-                    pendingDownloadFuture.getAndSet(null)?.complete(bytes)
-                    resetAssembler()
+                    _downloadBytes.value = landed.toString() to bytes
+                    _lastDownloadedPath.value = landed.toString()
+                    waiter?.complete(bytes)
                 }
                 true
             }

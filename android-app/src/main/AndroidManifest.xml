@@ -12,6 +12,11 @@
     <!-- Android 11+ background camera capture from the companion service
          requires the `camera` FGS type, which requires this permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Android 14+ Zero-ADB MediaProjection screen mirroring from the companion service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- All-files access so the paired desktop can browse & mount phone Downloads/DCIM/Documents via VFS. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Optional runtime permissions for Desktop Incoming Call overlay & SMS Inbox Continuity (gracefully no-op when not granted). -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
@@ -65,7 +70,7 @@
             android:label="ec0 Companion Service"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|camera" />
+            android:foregroundServiceType="connectedDevice|camera|mediaProjection" />
 
         <!-- A4: Quick Settings tiles (TileService is API 24+, minSdk 28). -->
         <service

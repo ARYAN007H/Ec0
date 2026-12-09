@@ -403,10 +403,27 @@ class DesktopBridge(
                         actionLabel = if (caps.v4l2DeviceReady) null else "Load driver",
                     ),
                     SetupCheckItem(
+                        id = "uinput",
+                        title = "Remote Trackpad & Keyboard input",
+                        subtitle = if (caps.remoteInputReady) {
+                            "Active via ${caps.remoteInputBackendLabel}"
+                        } else {
+                            "Grant /dev/uinput access for universal Wayland & X11 trackpad control"
+                        },
+                        ready = caps.remoteInputReady,
+                        actionLabel = if (caps.remoteInputReady) null else "Enable uinput",
+                    ),
+                    SetupCheckItem(
                         id = "scrcpy",
                         title = "Screen Mirror & App Streaming engine",
-                        subtitle = if (caps.hasScrcpy) "scrcpy ready for wireless & USB mirroring" else "Install scrcpy >= 2.2 from your distro packages",
-                        ready = caps.hasScrcpy,
+                        subtitle = if (caps.hasScrcpy) {
+                            "scrcpy + Zero-ADB MediaProjection ready"
+                        } else if (caps.hasFfplay) {
+                            "Zero-ADB MediaProjection ready (install scrcpy for interactive USB/Wireless control)"
+                        } else {
+                            "Install scrcpy or ffmpeg (ffplay) for instant screen mirroring"
+                        },
+                        ready = caps.screenMirrorReady,
                     ),
                     SetupCheckItem(
                         id = "autostart",
@@ -430,6 +447,7 @@ class DesktopBridge(
     override fun runSetupCheckAction(checkId: String) {
         when (checkId) {
             "v4l2" -> hub?.setupV4l2LoopbackWithPkexec()
+            "uinput" -> hub?.setupUinputWithPkexec()
             "autostart" -> setAutostartOnLogin(true)
             "menus" -> installDesktopIntegration()
         }
@@ -699,6 +717,10 @@ class DesktopBridge(
             audioEnabled = s.mirrorAudio,
             turnScreenOff = s.mirrorTurnScreenOff,
         )
+    }
+
+    override fun pairWirelessAdb(hostPort: String, pairingCode: String) {
+        hub?.pairWirelessAdb(hostPort, pairingCode)
     }
 
     override fun startCameraFor(deviceId: String) {

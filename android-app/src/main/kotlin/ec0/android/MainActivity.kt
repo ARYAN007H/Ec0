@@ -210,7 +210,12 @@ class AndroidAppState(
 
     private val _settings = MutableStateFlow(
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val raw = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val repaired = Ec0CompanionService.repairDesktopDefaultPollution(raw, defaultSettings)
+            if (repaired != raw) {
+                runCatching { settingsStore.save(repaired) }
+            }
+            repaired
         },
     )
     override val settings: StateFlow<SettingsState> = _settings.asStateFlow()
@@ -252,6 +257,29 @@ class AndroidAppState(
     override val hasUsbTunnelControl: Boolean get() = false
     override val hasDesktopIntegration: Boolean get() = false
     override val supportsDynamicColor: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    private val _cameraStateText = MutableStateFlow<String?>(null)
+    override val cameraStateText: StateFlow<String?> = _cameraStateText.asStateFlow()
+
+    override fun stopCamera() {
+        Ec0CompanionService.stopActiveCameraFromPhone()
+        _statusBanner.value = "Stopped Continuity Camera stream"
+    }
+
+    init {
+        scope.launch {
+            Ec0CompanionService.activeCameraStatusFlow()?.collect { st ->
+                _cameraStateText.value = when (st.state) {
+                    ec0.core.engine.protocol.CameraStreamState.STREAMING ->
+                        "streaming · ${st.resolution} @ ${st.fps} fps"
+                    ec0.core.engine.protocol.CameraStreamState.STARTING -> "starting…"
+                    ec0.core.engine.protocol.CameraStreamState.ERROR ->
+                        st.reason?.let { "error: $it" } ?: "error"
+                    else -> null
+                }
+            }
+        }
+    }
 
     private val _notificationRelayGranted = MutableStateFlow(false)
 
@@ -805,6 +833,11 @@ class AndroidAppState(
         )
     }
 
+    fun refreshSetupChecksNow() {
+        refreshNotificationRelayState()
+        _setupChecks.value = buildAndroidSetupChecks()
+    }
+
     fun isNotificationListenerAccessGranted(): Boolean =
         NotificationAccessHelper.isNotificationListenerEnabled(context)
 
@@ -894,7 +927,11 @@ class AndroidAppState(
     init {
         Ec0CompanionService.updateCachedSettings(_settings.value)
         scope.launch(Dispatchers.IO) {
-            val loaded = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val raw = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val loaded = Ec0CompanionService.repairDesktopDefaultPollution(raw, defaultSettings)
+            if (loaded != raw) {
+                runCatching { settingsStore.save(loaded) }
+            }
             _settings.value = loaded
             Ec0CompanionService.updateCachedSettings(loaded)
         }
@@ -1267,6 +1304,17 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            Ec0CompanionService.startProjectionMirrorWithGrant(result.resultCode, data)
+        } else {
+            Ec0CompanionService.dismissPendingProjectionMirror()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestPostNotificationsIfNeeded()
@@ -1295,6 +1343,16 @@ class MainActivity : ComponentActivity() {
             val showRemoteInput by state.showRemoteInput.collectAsState()
             val showDeviceManagement by state.showDeviceManagement.collectAsState()
             val mediaSession by state.mediaSession.collectAsState()
+            val pendingProjection by Ec0CompanionService.pendingProjectionMirror.collectAsState()
+
+            androidx.compose.runtime.LaunchedEffect(pendingProjection) {
+                if (pendingProjection != null) {
+                    val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager
+                    if (mgr != null) {
+                        runCatching { mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent()) }
+                    }
+                }
+            }
 
             val showPhoneOnboarding = trustedPeerCount == 0 && !onboardingCompleted
             val effectiveDark = settings.darkTheme ?: systemDark
@@ -1394,6 +1452,7 @@ class MainActivity : ComponentActivity() {
                 shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
             }.getOrDefault(false),
         )
+        appState?.refreshSetupChecksNow()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -19,6 +19,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -200,6 +201,43 @@ fun HomePanel(
                     onAcceptTrust = { bridge.acceptIncoming(trust = true) },
                     onDecline = { bridge.declineIncoming() },
                 )
+            }
+
+            // Live Continuity Camera streaming banner on Android with 1-tap Stop
+            if (compact && cameraState?.startsWith("streaming") == true) {
+                Card(
+                    shape = Ec0Shapes.card,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, ec0Colors().success.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .background(ec0Colors().success, CircleShape),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Continuity Camera Active",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                cameraState ?: "Streaming to paired Linux PC",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TileButton("Stop", destructive = true) { bridge.stopCamera() }
+                    }
+                }
             }
 
             // Transient status / error banner (always visible when actionable).
@@ -386,14 +424,13 @@ private fun ConnectedPeerHeroCard(
     compact: Boolean,
     onSendFile: () -> Unit,
 ) {
-    val container = if (peer.connected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
     Card(
         shape = Ec0Shapes.hero,
-        colors = CardDefaults.cardColors(containerColor = container),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(
+            1.dp,
+            if (peer.connected) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -406,9 +443,9 @@ private fun ConnectedPeerHeroCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(46.dp)
                         .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
                             Ec0Shapes.tile,
                         ),
                     contentAlignment = Alignment.Center,
@@ -416,8 +453,8 @@ private fun ConnectedPeerHeroCard(
                     Icon(
                         if (compact) Icons.Filled.Computer else Icons.Filled.PhoneAndroid,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp),
                     )
                 }
                 Spacer(Modifier.width(14.dp))
@@ -429,22 +466,25 @@ private fun ConnectedPeerHeroCard(
                         Text(
                             peer.alias,
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         OnlineDot(peer.connected)
                     }
+                    val metaLine = buildString {
+                        append(if (peer.connected) peer.transport else "Offline · reconnecting")
+                        if (peer.fingerprintPrefix.isNotBlank()) {
+                            append(" · ")
+                            append(peer.fingerprintPrefix.take(8))
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 2.dp),
                     ) {
-                        Text(
-                            if (peer.connected) peer.transport else "Offline · auto-reconnecting",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         if (peer.fingerprintPrefix.isNotBlank()) {
                             Icon(
                                 Icons.Filled.VerifiedUser,
@@ -452,16 +492,20 @@ private fun ConnectedPeerHeroCard(
                                 tint = ec0Colors().success,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text(
-                                peer.fingerprintPrefix.take(10),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
+                        Text(
+                            metaLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 peer.batteryPct?.let { pct ->
+                    Spacer(Modifier.width(8.dp))
                     BatteryBadge(pct = pct, charging = peer.isCharging)
                 }
             }
@@ -727,16 +771,20 @@ private fun MirrorTile(
     phoneApps: List<AndroidAppUi>,
     modifier: Modifier = Modifier,
 ) {
+    var showAdbPair by remember { mutableStateOf(false) }
+    var adbHostPort by remember { mutableStateOf("") }
+    var adbPairCode by remember { mutableStateOf("") }
+
     DashboardTile(
         title = "Screen Mirror",
         subtitle = if (running) {
             "Live · ${settings.mirrorMaxFps} fps · ${settings.mirrorBitrateMbps} Mbps" +
                 if (settings.mirrorAudio) " · audio on" else " · muted"
         } else {
-            "Low-latency wireless & USB phone display or individual app windows"
+            "Zero-ADB instant mirror + automatic USB/Wireless ADB interactive control"
         },
         icon = Icons.Filled.DesktopWindows,
-        iconTint = MaterialTheme.colorScheme.tertiary,
+        iconTint = MaterialTheme.colorScheme.onSurface,
         live = running,
         modifier = modifier,
     ) {
@@ -750,6 +798,10 @@ private fun MirrorTile(
                 TileButton("Start mirror") { bridge.startMirrorFor(deviceId = activeDeviceId ?: "") }
             }
             TileButton(
+                if (showAdbPair) "Hide ADB pair" else "Pair Wireless ADB",
+                subtle = !showAdbPair,
+            ) { showAdbPair = !showAdbPair }
+            TileButton(
                 if (settings.mirrorAudio) "Audio On" else "Audio Off",
                 subtle = !settings.mirrorAudio,
             ) { bridge.updateSettings { it.copy(mirrorAudio = !it.mirrorAudio) } }
@@ -757,6 +809,45 @@ private fun MirrorTile(
                 if (settings.mirrorTurnScreenOff) "Screen Off" else "Screen On",
                 subtle = !settings.mirrorTurnScreenOff,
             ) { bridge.updateSettings { it.copy(mirrorTurnScreenOff = !it.mirrorTurnScreenOff) } }
+        }
+        if (showAdbPair) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Phone: Developer Options → Wireless debugging → Pair device with pairing code",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = adbHostPort,
+                        onValueChange = { adbHostPort = it },
+                        placeholder = { Text("192.168.1.5:37123", style = MaterialTheme.typography.bodySmall) },
+                        singleLine = true,
+                        shape = Ec0Shapes.chip,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                    OutlinedTextField(
+                        value = adbPairCode,
+                        onValueChange = { adbPairCode = it.filter { c -> c.isDigit() }.take(6) },
+                        placeholder = { Text("6-digit", style = MaterialTheme.typography.bodySmall) },
+                        singleLine = true,
+                        shape = Ec0Shapes.chip,
+                        modifier = Modifier.weight(0.9f),
+                    )
+                    TileButton(
+                        "Pair",
+                        enabled = adbHostPort.contains(":") && adbPairCode.length == 6,
+                    ) {
+                        bridge.pairWirelessAdb(adbHostPort.trim(), adbPairCode.trim())
+                        adbPairCode = ""
+                        showAdbPair = false
+                    }
+                }
+            }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -788,7 +879,7 @@ private fun MirrorTile(
                 Icon(
                     Icons.Filled.Apps,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp),
                 )
                 phoneApps.take(12).forEach { app ->
@@ -1253,16 +1344,16 @@ private fun DashboardTile(
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = if (live == true) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
+        shape = Ec0Shapes.card,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            1.dp,
+            if (live == true) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1390,6 +1481,7 @@ fun DeviceCard(
         interactionSource = interaction,
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { translationY = liftPx },
