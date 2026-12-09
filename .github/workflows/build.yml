@@ -46,7 +46,9 @@ jobs:
         run: |
           set -euo pipefail
           # Compose Multiplatform 1.9.3 has no AppImage target (Linux formats are only
-          # Deb/Rpm), so wrap its jpackage app image in a real AppImage ourselves.
+          # Deb/Rpm). Build the raw jpackage app image explicitly, then wrap it in a
+          # real AppImage ourselves.
+          gradle :desktop:createDistributable
           curl -sL -o "$RUNNER_TEMP/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/appimagetool"
