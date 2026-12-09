@@ -47,6 +47,8 @@ was deliberately rejected, so future work does not re-import the bad parts.
 
 ## AppImage
 
-`desktop/build.gradle.kts` now includes `TargetFormat.AppImage` alongside
-`Deb` and `Rpm`, so `:desktop:packageDistributionForCurrentOS` (and the CI
-`Package desktop (Linux)` step) produces an AppImage artifact as well.
+Compose Multiplatform 1.9.3 has no AppImage target — Linux packaging supports
+only `Deb` and `Rpm` (`TargetFormat.AppImage` exists in the enum but only
+produces the raw jpackage app image). The CI `Build AppImage` step therefore
+wraps `desktop/build/compose/binaries/main/app/ec0` with `appimagetool` and
+publishes `ec0-1.0.0-x86_64.AppImage` as the `ec0-appimage` artifact.
