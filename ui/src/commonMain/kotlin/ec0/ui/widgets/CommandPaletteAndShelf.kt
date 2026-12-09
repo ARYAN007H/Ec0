@@ -121,110 +121,234 @@ fun CommandPaletteOverlay(
     var selectedIdx by remember { mutableIntStateOf(0) }
     val focusRequester = remember { FocusRequester() }
     val focusMode by bridge.focusMode.collectAsState()
+    val phoneApps by bridge.phoneApps.collectAsState()
+    val settings by bridge.settings.collectAsState()
+    val ucHud by bridge.universalControlHud.collectAsState()
 
-    val actions = remember(bridge, focusMode) {
-        listOf(
-            PaletteAction(
-                id = "mirror",
-                title = "Start Phone Screen Mirror",
-                subtitle = "Zero-ADB instant mirror or automatic Wireless/USB ADB interactive stream",
-                keywords = "mirror scrcpy screen phone display cast",
-                shortcut = "Ctrl+Shift+M",
-                run = { bridge.startScreenMirror() },
-            ),
-            PaletteAction(
-                id = "webcam",
-                title = "Start Continuity Camera",
-                subtitle = "Stream paired phone camera as 1080p Linux webcam & virtual mic",
-                keywords = "camera webcam video mic continuity obs",
-                run = { bridge.startCamera() },
-            ),
-            PaletteAction(
-                id = "clipboard",
-                title = "Push Clipboard to Paired Device",
-                subtitle = "Sync current clipboard content over encrypted session immediately",
-                keywords = "clipboard copy paste sync push",
-                shortcut = "Ctrl+Shift+V",
-                run = { bridge.pushClipboardNow() },
-            ),
-            PaletteAction(
-                id = "audio_sink",
-                title = "Toggle Phone-to-PC Audio Sink",
-                subtitle = "Stream 48 kHz phone audio into Linux PipeWire speakers",
-                keywords = "audio sound speaker pipewire sink media",
-                run = { bridge.togglePhoneAudioSink() },
-            ),
-            PaletteAction(
-                id = "hotspot",
-                title = "Connect Phone Instant Hotspot",
-                subtitle = "Join paired phone hotspot via NetworkManager or USB tethering",
-                keywords = "hotspot wifi tether internet network nmcli",
-                run = { bridge.joinPhoneHotspot() },
-            ),
-            PaletteAction(
-                id = "focus",
-                title = if (focusMode == "dnd") "Disable Focus / Do Not Disturb" else "Enable Focus / Do Not Disturb",
-                subtitle = "Sync Focus mode across desktop and paired Android phone",
-                keywords = "focus dnd quiet silent notifications",
-                run = { bridge.setFocusMode(if (focusMode == "dnd") "off" else "dnd") },
-            ),
-            PaletteAction(
-                id = "pqc_rekey",
-                title = "Rotate Session Keys Now (Forward Secrecy)",
-                subtitle = "Advance AEAD encryption ratchet epoch over active ML-KEM-768 link",
-                keywords = "rotate rekey security quantum pqc encryption key forward secrecy",
-                run = { bridge.rotateSessionKeysNow() },
-            ),
-            PaletteAction(
-                id = "copy_sas",
-                title = "Copy Post-Quantum Safety Number",
-                subtitle = "Copy 16-digit session verification code to confirm zero-MITM link",
-                keywords = "safety number sas verify quantum pqc fingerprint security",
-                run = { bridge.copySafetyNumber() },
-            ),
-            PaletteAction(
-                id = "usb",
-                title = "Toggle USB-C Direct Link",
-                subtitle = "Establish zero-Wi-Fi gigabit ADB tunnel over USB-C",
-                keywords = "usb cable tunnel direct adb gigabit",
-                run = { bridge.toggleUsbTunnel() },
-            ),
-            PaletteAction(
-                id = "webdav",
-                title = "Mount / Unmount Phone Storage (WebDAV)",
-                subtitle = "Loopback authenticated WebDAV mount for Dolphin and Nautilus",
-                keywords = "mount vfs webdav phone storage files",
-                run = { bridge.toggleWebDavPhoneMount() },
-            ),
-            PaletteAction(
-                id = "ring",
-                title = "Find My Phone (Ring Siren)",
-                subtitle = "Play full-volume chime on paired Android device even in DND",
-                keywords = "find ring locate siren alarm",
-                run = { bridge.triggerFindMyPhone(true) },
-            ),
-            PaletteAction(
-                id = "clear_transfers",
-                title = "Clear Finished Transfers",
-                subtitle = "Remove completed, failed, and cancelled items from transfer history",
-                keywords = "clear clean transfers history queue",
-                run = { bridge.clearFinishedTransfers() },
-            ),
-            PaletteAction(
-                id = "diagnose",
-                title = "Run System Health Diagnostics",
-                subtitle = "Check mDNS, uinput, PipeWire, v4l2loopback, keystore",
-                keywords = "doctor health diagnose fix bundle",
-                run = { bridge.runHealthDiagnostics() },
-            ),
-            PaletteAction(
-                id = "bundle",
-                title = "Export PII-Redacted Support Bundle",
-                subtitle = "Write scrubbed diagnostics JSON to ~/.config/ec0/diagnostics",
-                keywords = "export support logs redact privacy",
-                run = { bridge.exportRedactedSupportBundle() },
-            ),
-        )
+    val actions = remember(bridge, focusMode, phoneApps, settings.virtualDisplayPreset, settings.mirrorTurnScreenOff, ucHud.active) {
+        buildList {
+            if (ucHud.active) {
+                add(
+                    PaletteAction(
+                        id = "uc_return",
+                        title = "Return Universal Control Cursor to Desktop",
+                        subtitle = "Release remote phone pointer immediately",
+                        keywords = "universal control cursor mouse return escape",
+                        shortcut = "Esc",
+                        run = { bridge.returnUniversalControlCursor() },
+                    ),
+                )
+            }
+            add(
+                PaletteAction(
+                    id = "mirror",
+                    title = "Start Phone Screen Mirror",
+                    subtitle = "Zero-ADB instant mirror or automatic Wireless/USB ADB interactive stream",
+                    keywords = "mirror scrcpy screen phone display cast",
+                    shortcut = "Ctrl+Shift+M",
+                    run = { bridge.startScreenMirror() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "webcam",
+                    title = "Start Continuity Camera",
+                    subtitle = "Stream paired phone camera as 1080p Linux webcam & virtual mic",
+                    keywords = "camera webcam video mic continuity obs",
+                    run = { bridge.startCamera() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "biometric_unlock",
+                    title = "Unlock Desktop with Phone Biometrics",
+                    subtitle = "Verify fingerprint on paired phone over post-quantum signed challenge",
+                    keywords = "unlock biometric fingerprint security lock hardware key",
+                    run = { bridge.requestBiometricDesktopUnlock() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "capture_photo",
+                    title = "Take Photo from Phone",
+                    subtitle = "Open phone camera and copy captured photo straight to desktop",
+                    keywords = "photo camera capture insert phone",
+                    run = { bridge.requestPhoneCapture("photo") },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "capture_scan",
+                    title = "Scan Document from Phone",
+                    subtitle = "High-contrast document capture from paired Android phone",
+                    keywords = "scan document pdf paper capture insert phone",
+                    run = { bridge.requestPhoneCapture("document_scan") },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "capture_sketch",
+                    title = "Insert Sketch from Phone",
+                    subtitle = "Draw with finger or stylus on phone and insert PNG onto desktop",
+                    keywords = "sketch draw pad stylus whiteboard capture insert",
+                    run = { bridge.requestPhoneCapture("sketch") },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "open_phone_drive",
+                    title = "Open Phone Drive in File Manager",
+                    subtitle = "Mount ~/Ec0-Phone and open natively in Nautilus or Dolphin",
+                    keywords = "phone drive files folder nautilus dolphin webdav mount",
+                    run = { bridge.openPhoneDriveInFileManager() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "send_clip_url",
+                    title = "Send Clipboard URL to Phone",
+                    subtitle = "Hand off the https:// link currently in your clipboard to phone browser",
+                    keywords = "handoff url link browser tab send clipboard",
+                    run = { bridge.sendCurrentClipboardUrlToPhone() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "clipboard",
+                    title = "Push Clipboard to Paired Device",
+                    subtitle = "Sync current clipboard content over encrypted session immediately",
+                    keywords = "clipboard copy paste sync push",
+                    shortcut = "Ctrl+Shift+V",
+                    run = { bridge.pushClipboardNow() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "audio_sink",
+                    title = "Toggle Phone-to-PC Audio Sink",
+                    subtitle = "Stream 48 kHz phone audio into Linux PipeWire speakers",
+                    keywords = "audio sound speaker pipewire sink media",
+                    run = { bridge.togglePhoneAudioSink() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "wireless_mic",
+                    title = "Toggle Wireless PipeWire Virtual Mic",
+                    subtitle = "Route paired phone microphone into Linux PipeWire",
+                    keywords = "mic microphone wireless audio pipewire voice",
+                    run = { bridge.toggleVirtualMic() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "hotspot",
+                    title = "Connect Phone Instant Hotspot",
+                    subtitle = "Join paired phone hotspot via NetworkManager or USB tethering",
+                    keywords = "hotspot wifi tether internet network nmcli",
+                    run = { bridge.joinPhoneHotspot() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "focus",
+                    title = if (focusMode == "dnd") "Disable Focus / Do Not Disturb" else "Enable Focus / Do Not Disturb",
+                    subtitle = "Sync Focus mode across desktop and paired Android phone",
+                    keywords = "focus dnd quiet silent notifications",
+                    run = { bridge.setFocusMode(if (focusMode == "dnd") "off" else "dnd") },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "pqc_rekey",
+                    title = "Rotate Session Keys Now (Forward Secrecy)",
+                    subtitle = "Advance AEAD encryption ratchet epoch over active ML-KEM-768 link",
+                    keywords = "rotate rekey security quantum pqc encryption key forward secrecy",
+                    run = { bridge.rotateSessionKeysNow() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "copy_sas",
+                    title = "Copy Post-Quantum Safety Number",
+                    subtitle = "Copy 16-digit session verification code to confirm zero-MITM link",
+                    keywords = "safety number sas verify quantum pqc fingerprint security",
+                    run = { bridge.copySafetyNumber() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "usb",
+                    title = "Toggle USB-C Direct Link",
+                    subtitle = "Establish zero-Wi-Fi gigabit ADB tunnel over USB-C",
+                    keywords = "usb cable tunnel direct adb gigabit",
+                    run = { bridge.toggleUsbTunnel() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "webdav",
+                    title = "Mount / Unmount Phone Storage (WebDAV)",
+                    subtitle = "Loopback authenticated WebDAV mount for Dolphin and Nautilus",
+                    keywords = "mount vfs webdav phone storage files",
+                    run = { bridge.toggleWebDavPhoneMount() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "ring",
+                    title = "Find My Phone (Ring Siren)",
+                    subtitle = "Play full-volume chime on paired Android device even in DND",
+                    keywords = "find ring locate siren alarm",
+                    run = { bridge.triggerFindMyPhone(true) },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "clear_transfers",
+                    title = "Clear Finished Transfers",
+                    subtitle = "Remove completed, failed, and cancelled items from transfer history",
+                    keywords = "clear clean transfers history queue",
+                    run = { bridge.clearFinishedTransfers() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "diagnose",
+                    title = "Run System Health Diagnostics",
+                    subtitle = "Check mDNS, uinput, PipeWire, v4l2loopback, keystore",
+                    keywords = "doctor health diagnose fix bundle",
+                    run = { bridge.runHealthDiagnostics() },
+                ),
+            )
+            add(
+                PaletteAction(
+                    id = "bundle",
+                    title = "Export PII-Redacted Support Bundle",
+                    subtitle = "Write scrubbed diagnostics JSON to ~/.config/ec0/diagnostics",
+                    keywords = "export support logs redact privacy",
+                    run = { bridge.exportRedactedSupportBundle() },
+                ),
+            )
+            // Dynamically surface advertised phone apps for 1-keystroke Single-App Virtual Display launch
+            phoneApps.distinctBy { it.packageName }.take(40).forEach { app ->
+                add(
+                    PaletteAction(
+                        id = "app_${app.packageName}",
+                        title = "Launch ${app.label}",
+                        subtitle = "Single-App Virtual Display (${settings.virtualDisplayPreset}) · ${app.packageName}",
+                        keywords = "app launch phone virtual display ${app.label} ${app.packageName}",
+                        run = {
+                            bridge.launchPhoneAppWithPreset(
+                                packageName = app.packageName,
+                                preset = settings.virtualDisplayPreset,
+                                turnScreenOff = settings.mirrorTurnScreenOff,
+                            )
+                        },
+                    ),
+                )
+            }
+        }
     }
 
     val filtered = remember(query, actions) {

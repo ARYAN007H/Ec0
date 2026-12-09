@@ -933,7 +933,7 @@ class DesktopBridge(
             canReceive = true,
             clipboardSync = clipboardSyncEnabled.value,
             notifications = notificationRelayEnabled.value,
-            photoSync = false,
+            photoSync = hub != null,
             remoteInput = true,
         )
 
@@ -1402,5 +1402,150 @@ class DesktopBridge(
             cb.setContents(java.awt.datatransfer.StringSelection(sas), null)
         }
         hub?.postStatusNotice("Safety Number copied: $sas")
+    }
+
+    override val universalControlHud: StateFlow<ec0.ui.models.UniversalControlHudUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.UniversalControlHudUi())
+        } else {
+            combine(
+                hub.universalControlActivePeer,
+                settings,
+                universalControlBackend,
+                connectedPeers,
+            ) { peerId, s, backend, peers ->
+                val alias = peers.firstOrNull { it.deviceId.equals(peerId, ignoreCase = true) }?.alias
+                    ?: peers.firstOrNull { it.connected }?.alias
+                    ?: "Paired Phone"
+                ec0.ui.models.UniversalControlHudUi(
+                    active = peerId != null,
+                    peerAlias = alias,
+                    edge = s.universalControlEdge,
+                    backend = backend,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.UniversalControlHudUi())
+        }
+
+    override fun returnUniversalControlCursor() {
+        hub?.returnCursorToLocalDesktop()
+    }
+
+    override val pendingOtpUi: StateFlow<ec0.ui.models.PendingOtpUi?> =
+        if (hub == null) {
+            MutableStateFlow(null)
+        } else {
+            combine(hub.pendingOtpMeta, hub.pendingOtpExpiresAtMs) { meta, expiresAt ->
+                meta?.let { (code, sender) ->
+                    ec0.ui.models.PendingOtpUi(
+                        code = code,
+                        sender = sender.ifBlank { "Verification" },
+                        expiresAtMs = expiresAt,
+                    )
+                }
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+        }
+
+    override fun dismissPendingOtp() {
+        hub?.dismissPendingOtp()
+    }
+
+    override val pendingCaptureMode: StateFlow<String?> =
+        hub?.pendingCaptureRequest?.map { it?.mode }
+            ?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+            ?: MutableStateFlow(null)
+
+    override val audioBridgeUi: StateFlow<ec0.ui.models.AudioBridgeUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.AudioBridgeUi())
+        } else {
+            combine(
+                hub.audioRouteStatus,
+                hub.virtualMicActive,
+                hub.duckedPlayerName,
+            ) { status, mic, ducked ->
+                ec0.ui.models.AudioBridgeUi(
+                    active = status.active,
+                    mode = status.mode,
+                    sampleRateHz = status.sampleRateHz,
+                    channels = status.channels,
+                    virtualMicActive = mic,
+                    duckedPlayerName = ducked,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.AudioBridgeUi())
+        }
+
+    override fun dismissBrowserTabHandoff() {
+        hub?.dismissBrowserTabHandoff()
+    }
+
+    override fun sendCurrentClipboardUrlToPhone() {
+        hub?.sendCurrentClipboardUrlToPhone()
+    }
+
+    override val screenshotPreview: StateFlow<ec0.ui.models.ScreenshotPreviewUi?> =
+        hub?.screenshotPreview?.map { prev ->
+            prev?.let {
+                ec0.ui.models.ScreenshotPreviewUi(
+                    fileName = it.fileName,
+                    mime = it.mime,
+                    width = it.width,
+                    height = it.height,
+                    sizeBytes = it.sizeBytes,
+                    sourceKind = it.sourceKind,
+                    previewBytes = it.previewBytes,
+                    savedLocalPath = it.savedLocalPath,
+                )
+            }
+        }?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+            ?: MutableStateFlow(null)
+
+    override fun copyScreenshotPreview() {
+        hub?.copyScreenshotPreview()
+    }
+
+    override fun saveScreenshotPreview() {
+        hub?.saveScreenshotPreview()
+    }
+
+    override fun dismissScreenshotPreview() {
+        hub?.dismissScreenshotPreview()
+    }
+
+    override fun launchPhoneAppWithPreset(packageName: String, preset: String, turnScreenOff: Boolean) {
+        val codec = settings.value.mirrorVideoCodec.takeIf { it != "auto" }
+        hub?.launchPhoneAppWithPreset(
+            packageName = packageName,
+            preset = preset,
+            turnScreenOff = turnScreenOff,
+            videoCodec = codec,
+        )
+    }
+
+    override val biometricUnlockUi: StateFlow<ec0.ui.models.BiometricUnlockUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.BiometricUnlockUi())
+        } else {
+            combine(
+                hub.node.biometricUnlockService.awaitingApproval,
+                hub.node.biometricUnlockService.lastOutcome,
+            ) { awaiting, outcome ->
+                ec0.ui.models.BiometricUnlockUi(
+                    awaitingPhoneApproval = awaiting != null,
+                    pendingDesktopAlias = awaiting?.desktopAlias,
+                    pendingAction = awaiting?.action,
+                    lastOutcomeText = outcome?.detail,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.BiometricUnlockUi())
+        }
+
+    override fun requestBiometricDesktopUnlock() {
+        hub?.requestBiometricDesktopUnlock()
+    }
+
+    override val phoneDriveSymlinkPath: StateFlow<String?> =
+        hub?.phoneDriveSymlinkPath ?: MutableStateFlow(null)
+
+    override fun openPhoneDriveInFileManager() {
+        hub?.openPhoneDriveInFileManager()
     }
 }

@@ -348,6 +348,38 @@ class Ec0EngineNode(
         clockMs = clockMs,
     )
 
+    val biometricUnlockService = ec0.core.engine.services.BiometricUnlockService(
+        localIdentity = localIdentity,
+        localAlias = displayName,
+        launcher = processLauncher,
+        clockMs = clockMs,
+    )
+
+    private val _latestScreenshotArrival = MutableStateFlow<ec0.core.engine.protocol.ScreenshotArrivalInfo?>(null)
+    val latestScreenshotArrival: StateFlow<ec0.core.engine.protocol.ScreenshotArrivalInfo?> =
+        _latestScreenshotArrival.asStateFlow()
+
+    fun dismissLatestScreenshotArrival() {
+        _latestScreenshotArrival.value = null
+    }
+
+    fun sendScreenshotArrival(
+        peerDeviceId: String,
+        info: ec0.core.engine.protocol.ScreenshotArrivalInfo,
+    ): Boolean {
+        val session = sessionsByPeer[peerDeviceId.lowercase()] ?: return false
+        if (session.isClosed) return false
+        return runCatching {
+            session.sendInfo(
+                infoType = ec0.core.engine.protocol.ScreenshotContinuityProtocol.INFO_SCREENSHOT_ARRIVAL,
+                infoBody = info.toJsonObject(),
+                category = ec0.core.engine.protocol.ScreenshotContinuityProtocol.CATEGORY_MEDIA_CONTINUITY,
+                timestampMs = clockMs(),
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     // Lazy: constructing SmartConnectNodeCoordinator generates an RSA-2048 identity and
     // touches disk. Phone-side nodes (ec0↔ec0 only, Moto parity descoped) must not pay
     // that cost at startup — first touch of the coordinator is the desktop SC server start.
@@ -949,6 +981,19 @@ class Ec0EngineNode(
         if (browserTabHandoffService.handleControlEnvelope(envelope)) return
         if (transportFailoverCoordinator.handleControlEnvelope(envelope)) return
         if (cameraStudioEffectsController.handleControlEnvelope(envelope)) return
+        if (biometricUnlockService.handleControlEnvelope(peerDeviceId, envelope, session)) return
+        if (envelope.bodyType == ec0.core.engine.protocol.ScreenshotContinuityProtocol.INFO_SCREENSHOT_ARRIVAL) {
+            val body = envelope.innerBodyObject ?: (envelope.msgBody as? JsonObject) ?: return
+            runCatching {
+                val info = ec0.core.engine.protocol.ScreenshotArrivalInfo.fromJsonObject(body)
+                val decoded = ec0.core.engine.EngineEncoding.run { info.previewBase64Url.decodeBase64Url() }
+                val actualSha = ec0.core.engine.EngineEncoding.encodeHex(ec0.core.kdeconnect.Sha256.digest(decoded))
+                if (actualSha.equals(info.sha256Hex, ignoreCase = true)) {
+                    _latestScreenshotArrival.value = info
+                }
+            }
+            return
+        }
     }
 
     /**

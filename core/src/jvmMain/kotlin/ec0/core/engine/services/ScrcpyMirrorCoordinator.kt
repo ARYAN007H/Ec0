@@ -158,6 +158,9 @@ class ScrcpyMirrorCoordinator(
         if (cmd.startApp != null) {
             add("--start-app=${cmd.startApp}")
         }
+        if (cmd.videoCodec != null) {
+            add("--video-codec=${cmd.videoCodec}")
+        }
     }
 
     /**

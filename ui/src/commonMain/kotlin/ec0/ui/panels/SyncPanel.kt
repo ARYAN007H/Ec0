@@ -60,9 +60,14 @@ import androidx.compose.ui.unit.dp
 import ec0.ui.models.UiBridge
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.ec0Colors
+import ec0.ui.widgets.BiometricHardwareKeyCard
 import ec0.ui.widgets.ClipboardShelfCard
+import ec0.ui.widgets.ContinuityStudioAndCaptureCard
+import ec0.ui.widgets.FocusSidecarAndTurboCard
 import ec0.ui.widgets.LinkTelemetrySparkline
 import ec0.ui.widgets.SectionHeader
+import ec0.ui.widgets.SingleAppVirtualDisplayCard
+import ec0.ui.widgets.SmsInboxCard
 
 /**
  * Continuity — ships only verified, working end-to-end pillars:
@@ -277,6 +282,21 @@ fun SyncPanel(bridge: UiBridge) {
                     }
                 }
             }
+
+            // Continuity Capture (Photo/Scan/Sketch), Two-Way PipeWire Audio & Studio Effects
+            ContinuityStudioAndCaptureCard(bridge)
+
+            // Single-App Virtual Display Launcher + Hardware Codec (H.264 / H.265 / AV1)
+            SingleAppVirtualDisplayCard(bridge)
+
+            // Walk-Away Auto-Lock & Post-Quantum Biometric Desktop Unlock
+            BiometricHardwareKeyCard(bridge)
+
+            // Focus / DND Sync, Sidecar Display & Wi-Fi Direct Turbo
+            FocusSidecarAndTurboCard(bridge)
+
+            // Persistent SMS Inbox & Quick Compose
+            SmsInboxCard(bridge)
         }
 
         // Offline Continuity Outbox status badge when items are queued for reconnect

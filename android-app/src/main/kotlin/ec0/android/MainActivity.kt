@@ -335,7 +335,7 @@ class AndroidAppState(
             canReceive = true,
             clipboardSync = clipboardSyncEnabled.value && sessionLive.value,
             notifications = _notificationRelayGranted.value,
-            photoSync = false,
+            photoSync = sessionLive.value,
             remoteInput = sessionLive.value,
         )
 
@@ -795,6 +795,54 @@ class AndroidAppState(
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("ec0 Safety Number", sas))
         }
         _statusBanner.value = "Safety Number copied: $sas"
+    }
+
+    override val biometricUnlockUi: StateFlow<ec0.ui.models.BiometricUnlockUi> =
+        combine(
+            serviceHost.runtime.node.biometricUnlockService.incomingChallenge,
+            serviceHost.runtime.node.biometricUnlockService.lastOutcome,
+        ) { incoming, outcome ->
+            ec0.ui.models.BiometricUnlockUi(
+                awaitingPhoneApproval = incoming != null,
+                pendingDesktopAlias = incoming?.desktopAlias,
+                pendingAction = incoming?.action,
+                lastOutcomeText = outcome?.detail,
+            )
+        }.stateIn(scope, SharingStarted.Eagerly, ec0.ui.models.BiometricUnlockUi())
+
+    override fun respondBiometricUnlock(approved: Boolean) {
+        val challenge = serviceHost.runtime.node.biometricUnlockService.incomingChallenge.value ?: return
+        val session = serviceHost.runtime.node.activeSessions().firstOrNull()
+        if (!approved) {
+            scope.launch(Dispatchers.IO) {
+                serviceHost.runtime.node.biometricUnlockService.sendBiometricResponse(
+                    challenge = challenge,
+                    approved = false,
+                    session = session,
+                    reason = "user_declined",
+                )
+            }
+            _statusBanner.value = "Declined unlock request from ${challenge.desktopAlias}"
+            return
+        }
+        Ec0BiometricUnlockHandler.promptAndAuthenticate(
+            context = context,
+            challenge = challenge,
+        ) { ok, reason ->
+            scope.launch(Dispatchers.IO) {
+                serviceHost.runtime.node.biometricUnlockService.sendBiometricResponse(
+                    challenge = challenge,
+                    approved = ok,
+                    session = session,
+                    reason = reason,
+                )
+            }
+            _statusBanner.value = if (ok) {
+                "Verified fingerprint — unlocked ${challenge.desktopAlias}"
+            } else {
+                "Biometric unlock cancelled ($reason)"
+            }
+        }
     }
 
     val showRemoteInput = MutableStateFlow(false)
@@ -1518,6 +1566,32 @@ class MainActivity : ComponentActivity() {
                             state.peerManagement.setCapability(deviceId, wireName, granted)
                         },
                         onClose = { state.showDeviceManagement.value = false },
+                    )
+                }
+                return@setContent
+            }
+
+            val incomingCapture by Ec0CompanionService.incomingCaptureRequest.collectAsState()
+            val incomingUnlock by state.companionRuntime.node.biometricUnlockService.incomingChallenge.collectAsState()
+            androidx.compose.runtime.LaunchedEffect(incomingUnlock?.challengeHex) {
+                if (incomingUnlock != null) {
+                    state.respondBiometricUnlock(approved = true)
+                }
+            }
+
+            if (incomingCapture != null) {
+                Ec0Theme(
+                    dark = effectiveDark,
+                    seed = Ec0Seed.fromId(settings.themeSeed),
+                    dynamicColorScheme = dynamicScheme,
+                ) {
+                    ContinuityCaptureSheet(
+                        request = incomingCapture!!,
+                        onDeliver = { result ->
+                            val ok = Ec0CompanionService.deliverCaptureResult(result)
+                            if (!ok) Ec0CompanionService.dismissCaptureRequest()
+                        },
+                        onCancel = { Ec0CompanionService.dismissCaptureRequest() },
                     )
                 }
                 return@setContent

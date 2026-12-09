@@ -15,8 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -27,13 +32,16 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ec0.ui.models.UiBridge
 import ec0.ui.theme.Ec0Shapes
@@ -120,8 +128,11 @@ fun SharePanel(
             }
         }
 
-        // Phone storage browser: shown on Desktop only (browsing phone storage on the phone itself is redundant)
+        // Desktop-only: Native Linux File-Manager Phone Drive (~/Ec0-Phone + WebDAV) + VFS Browser
         if (!compact) {
+            if (bridge.hasDesktopIntegration) {
+                PhoneDriveMountCard(bridge)
+            }
             VfsPanel(bridge, pickFile = pickFile)
         }
 
@@ -158,3 +169,111 @@ fun SharePanel(
         }
     }
 }
+
+@Composable
+private fun PhoneDriveMountCard(bridge: UiBridge) {
+    val mountUrl by bridge.webDavMountUrl.collectAsState()
+    val symlinkPath by bridge.phoneDriveSymlinkPath.collectAsState()
+    val mounted = mountUrl != null
+
+    Card(
+        shape = Ec0Shapes.card,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(
+            1.dp,
+            if (mounted) ec0Colors().success.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.FolderShared,
+                        contentDescription = null,
+                        tint = if (mounted) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "Phone Drive (Linux File Manager)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(
+                                    if (mounted) ec0Colors().success else MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape,
+                                ),
+                        )
+                    }
+                    Text(
+                        if (mounted) {
+                            symlinkPath?.let { "Mounted · $it (loopback WebDAV)" }
+                                ?: "Mounted at loopback WebDAV — browse natively in Nautilus or Dolphin"
+                        } else {
+                            "Mount your paired phone directly into Nautilus, Dolphin, or ~/Ec0-Phone over loopback WebDAV"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            mountUrl?.let { uri ->
+                Text(
+                    uri,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (mounted) {
+                    Button(
+                        onClick = bridge::openPhoneDriveInFileManager,
+                        shape = Ec0Shapes.pill,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open in Files", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = bridge::toggleWebDavPhoneMount) {
+                        Text("Unmount", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = bridge::toggleWebDavPhoneMount,
+                        shape = Ec0Shapes.pill,
+                    ) {
+                        Icon(Icons.Filled.FolderShared, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mount Phone Drive", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+

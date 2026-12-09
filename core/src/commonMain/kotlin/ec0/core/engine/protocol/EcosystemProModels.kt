@@ -161,7 +161,7 @@ object ContinuityCaptureProtocol {
     private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
     const val MAX_CAPTURE_BYTES: Int = 16 * 1024 * 1024
-    const val MAX_INLINE_B64_CHARS: Int = 64 * 1024
+    const val MAX_INLINE_B64_CHARS: Int = 384 * 1024
 
     fun isValidRequestId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
     fun isValidSha256(hex: String): Boolean = SHA256_REGEX.matches(hex.lowercase())
@@ -736,3 +736,87 @@ data class ClipboardShelfEntry(
     val expiresAtMs: Long? = null,
     val imageBytesB64: String? = null,
 )
+
+// ---------------------------------------------------------------------------
+// Instant Screenshot & Photo Continuity Corner Preview Protocol
+// ---------------------------------------------------------------------------
+
+object ScreenshotContinuityProtocol {
+    const val CATEGORY_MEDIA_CONTINUITY: String = "capture"
+    const val INFO_SCREENSHOT_ARRIVAL: String = "screenshot_arrival"
+
+    val ALLOWED_MIMES: Set<String> = setOf("image/jpeg", "image/png", "image/webp")
+    const val MAX_PREVIEW_B64_CHARS: Int = 384 * 1024 // ~288 KiB decoded preview
+    private val SAFE_FILENAME_REGEX = Regex("^[A-Za-z0-9._ -]{1,120}$")
+    private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .trim()
+            .trimStart('.')
+            .take(120)
+        return if (base.isNotBlank() && SAFE_FILENAME_REGEX.matches(base)) base else "screenshot.jpg"
+    }
+
+    fun isValidSha256(hex: String): Boolean = SHA256_REGEX.matches(hex.lowercase())
+}
+
+data class ScreenshotArrivalInfo(
+    val fileName: String,
+    val mime: String = "image/jpeg",
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long,
+    val sha256Hex: String,
+    val sourceKind: String = "screenshot", // "screenshot" | "photo" | "sketch" | "document_scan"
+    val previewBase64Url: String,
+    val timestampMs: Long = 0L,
+) {
+    init {
+        require(fileName.isNotBlank() && fileName.length <= 120 && !fileName.contains("..")) {
+            "Unsafe screenshot fileName"
+        }
+        require(mime in ScreenshotContinuityProtocol.ALLOWED_MIMES) { "Unsupported screenshot MIME: '$mime'" }
+        require(width in 0..8192 && height in 0..8192) { "Screenshot dimensions out of bounds" }
+        require(sizeBytes in 1L..(16L * 1024L * 1024L)) { "Screenshot size out of bounds" }
+        require(ScreenshotContinuityProtocol.isValidSha256(sha256Hex)) { "Invalid screenshot sha256Hex" }
+        require(sourceKind in VALID_KINDS) { "Unsupported sourceKind: '$sourceKind'" }
+        require(previewBase64Url.isNotBlank() && previewBase64Url.length <= ScreenshotContinuityProtocol.MAX_PREVIEW_B64_CHARS) {
+            "Preview payload out of bounds"
+        }
+    }
+
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("file_name", ScreenshotContinuityProtocol.sanitizeFileName(fileName))
+        put("height", height)
+        put("kind", sourceKind)
+        put("mime", mime)
+        put("preview_b64u", previewBase64Url)
+        put("sha256", sha256Hex.lowercase())
+        put("size_bytes", sizeBytes)
+        put("ts_ms", timestampMs)
+        put("width", width)
+    }
+
+    companion object {
+        val VALID_KINDS: Set<String> = setOf("screenshot", "photo", "sketch", "document_scan")
+
+        fun fromJsonObject(obj: JsonObject): ScreenshotArrivalInfo = ScreenshotArrivalInfo(
+            fileName = ScreenshotContinuityProtocol.sanitizeFileName(
+                (obj["file_name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "screenshot.jpg",
+            ),
+            mime = (obj["mime"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "image/jpeg",
+            width = ((obj["width"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 8192),
+            height = ((obj["height"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 8192),
+            sizeBytes = (obj["size_bytes"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            sha256Hex = (obj["sha256"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing 'sha256' in screenshot_arrival"),
+            sourceKind = ((obj["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "screenshot")
+                .takeIf { it in VALID_KINDS } ?: "screenshot",
+            previewBase64Url = (obj["preview_b64u"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing 'preview_b64u' in screenshot_arrival"),
+            timestampMs = (obj["ts_ms"] as? JsonPrimitive)?.longOrNull ?: 0L,
+        )
+    }
+}

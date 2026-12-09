@@ -113,7 +113,13 @@ import ec0.ui.theme.Ec0Theme
 import ec0.ui.theme.ec0Colors
 import ec0.ui.widgets.ClipboardArrivalToast
 import ec0.ui.widgets.CommandPaletteOverlay
+import ec0.ui.widgets.FloatingHandoffDockPill
+import ec0.ui.widgets.FloatingOtpSnifferPill
+import ec0.ui.widgets.InstantScreenshotPreviewCard
+import ec0.ui.widgets.LiveCallContinuityHud
 import ec0.ui.widgets.MirrorViewportOverlay
+import ec0.ui.widgets.PendingCaptureStatusPill
+import ec0.ui.widgets.UniversalControlEdgeHud
 import kotlinx.coroutines.delay
 
 enum class Section(val label: String, val icon: ImageVector, val shortcutHint: String) {
@@ -152,6 +158,12 @@ fun Ec0App(
     val activeCalls by bridge.activeCalls.collectAsState()
     val callAudioOnPc by bridge.callAudioOnPc.collectAsState()
     val commandPaletteTrigger by bridge.commandPaletteTrigger.collectAsState()
+    val universalControlHud by bridge.universalControlHud.collectAsState()
+    val pendingOtpUi by bridge.pendingOtpUi.collectAsState()
+    val pendingCaptureMode by bridge.pendingCaptureMode.collectAsState()
+    val activeBrowserTabHandoff by bridge.activeBrowserTabHandoff.collectAsState()
+    val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
+    val screenshotPreview by bridge.screenshotPreview.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
     var paletteOpen by remember { mutableStateOf(false) }
 
@@ -195,6 +207,10 @@ fun Ec0App(
                     when {
                         mod && event.key == Key.K -> {
                             paletteOpen = !paletteOpen
+                            true
+                        }
+                        event.key == Key.Escape && universalControlHud.active -> {
+                            bridge.returnUniversalControlCursor()
                             true
                         }
                         event.key == Key.Escape && paletteOpen -> {
@@ -347,116 +363,125 @@ fun Ec0App(
                     }
                 }
 
-                // Floating Apple-style Incoming / Active Call Banner Overlay
+                // Pillar 1: Floating Universal Control Screen-Edge HUD
+                AnimatedVisibility(
+                    visible = universalControlHud.active,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .then(if (compact) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 14.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    UniversalControlEdgeHud(
+                        hud = universalControlHud,
+                        onReturnCursor = bridge::returnUniversalControlCursor,
+                    )
+                }
+
+                // Pillar 3: Awaiting Continuity Capture from Phone indicator
+                AnimatedVisibility(
+                    visible = pendingCaptureMode != null && !universalControlHud.active,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .then(if (compact) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 14.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    pendingCaptureMode?.let { mode ->
+                        PendingCaptureStatusPill(mode = mode)
+                    }
+                }
+
+                // Pillar 4: Floating Monochrome Studio Incoming / Active Call Continuity HUD
                 val topCall = activeCalls.firstOrNull {
                     it.state.equals("ringing", ignoreCase = true) ||
                         it.state.equals("offhook", ignoreCase = true) ||
                         it.state.equals("active", ignoreCase = true)
                 }
-                if (topCall != null) {
-                    val isRinging = topCall.state.equals("ringing", ignoreCase = true)
-                    Surface(
-                        shape = Ec0Shapes.card,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        border = BorderStroke(1.dp, if (isRinging) ec0Colors().success else MaterialTheme.colorScheme.outline),
-                        shadowElevation = 10.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .then(if (compact) Modifier.statusBarsPadding() else Modifier)
-                            .padding(top = 16.dp, start = 16.dp, end = 16.dp)
-                            .widthIn(max = 540.dp)
-                            .fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .background(ec0Colors().success.copy(alpha = 0.16f), CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Call,
-                                        contentDescription = null,
-                                        tint = ec0Colors().success,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        topCall.callerName.ifBlank { topCall.phoneNumber.ifBlank { "Incoming Call" } },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        buildString {
-                                            append(if (isRinging) "Incoming phone call" else "Call active on phone")
-                                            if (topCall.phoneNumber.isNotBlank()) append(" · ${topCall.phoneNumber}")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (isRinging) {
-                                    Button(
-                                        onClick = { bridge.sendCallAction(topCall.callId, "answer_speaker") },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ec0Colors().success),
-                                        shape = Ec0Shapes.pill,
-                                    ) {
-                                        Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Answer", maxLines = 1, softWrap = false)
-                                    }
-                                    FilledTonalButton(
-                                        onClick = {
-                                            bridge.sendCallAction(
-                                                topCall.callId,
-                                                "reply_sms",
-                                                "I'll call you right back.",
-                                            )
-                                        },
-                                        shape = Ec0Shapes.pill,
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.Message, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("SMS Reply", maxLines = 1, softWrap = false)
-                                    }
-                                } else {
-                                    FilledTonalButton(
-                                        onClick = bridge::toggleCallAudioHandoff,
-                                        shape = Ec0Shapes.pill,
-                                    ) {
-                                        Icon(Icons.Filled.HeadsetMic, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (callAudioOnPc) "Audio: PC" else "Route to PC", maxLines = 1, softWrap = false)
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
-                                TextButton(
-                                    onClick = { bridge.sendCallAction(topCall.callId, if (isRinging) "decline" else "end") },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) {
-                                    Icon(Icons.Filled.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (isRinging) "Decline" else "End", maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
+                AnimatedVisibility(
+                    visible = topCall != null,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .then(if (compact) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 16.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    topCall?.let { call ->
+                        val isRinging = call.state.equals("ringing", ignoreCase = true)
+                        LiveCallContinuityHud(
+                            call = call,
+                            callAudioOnPc = callAudioOnPc,
+                            onAnswer = { bridge.sendCallAction(call.callId, "answer_speaker") },
+                            onDeclineOrEnd = { bridge.sendCallAction(call.callId, if (isRinging) "decline" else "end") },
+                            onSendQuickSms = { sms -> bridge.sendCallAction(call.callId, "reply_sms", sms) },
+                            onToggleCallAudio = bridge::toggleCallAudioHandoff,
+                        )
+                    }
+                }
+
+                // Pillar 2: Floating 2FA / OTP Sniffer Pill (top-end with 60s auto-expiry countdown)
+                AnimatedVisibility(
+                    visible = pendingOtpUi != null,
+                    enter = fadeIn() + slideInHorizontally { it / 2 },
+                    exit = fadeOut() + slideOutHorizontally { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .then(if (compact) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 16.dp, end = 16.dp, start = 16.dp),
+                ) {
+                    pendingOtpUi?.let { otp ->
+                        FloatingOtpSnifferPill(
+                            otp = otp,
+                            onCopy = { bridge.copyOtpCode(otp.code) },
+                            onAutoType = bridge::autoTypeLatestOtp,
+                            onDismiss = bridge::dismissPendingOtp,
+                        )
+                    }
+                }
+
+                // Pillar 6: Floating Browser Tab & Video Timestamp Handoff Pill
+                val hasHandoff = activeBrowserTabHandoff != null || !remoteHandoffUrl.isNullOrBlank()
+                AnimatedVisibility(
+                    visible = hasHandoff && !compact,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 240.dp, bottom = 20.dp, end = 20.dp),
+                ) {
+                    FloatingHandoffDockPill(
+                        tab = activeBrowserTabHandoff,
+                        remoteUrl = remoteHandoffUrl,
+                        onOpen = {
+                            if (activeBrowserTabHandoff != null) bridge.openActiveBrowserTabHandoff()
+                            else bridge.openRemoteHandoff()
+                        },
+                        onDismiss = bridge::dismissBrowserTabHandoff,
+                    )
+                }
+
+                // Pillar 7: Instant Screenshot / Photo / Sketch Corner Preview Card
+                AnimatedVisibility(
+                    visible = screenshotPreview != null,
+                    enter = fadeIn() + slideInHorizontally { it / 2 },
+                    exit = fadeOut() + slideOutHorizontally { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 20.dp,
+                            bottom = if (compact) 88.dp else if (clipboardToast != null || visibleStatusToast != null) 76.dp else 20.dp,
+                        ),
+                ) {
+                    screenshotPreview?.let { preview ->
+                        InstantScreenshotPreviewCard(
+                            preview = preview,
+                            onCopy = bridge::copyScreenshotPreview,
+                            onSave = bridge::saveScreenshotPreview,
+                            onDismiss = bridge::dismissScreenshotPreview,
+                        )
                     }
                 }
 

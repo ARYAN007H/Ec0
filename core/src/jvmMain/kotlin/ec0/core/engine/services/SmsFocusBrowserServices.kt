@@ -202,12 +202,16 @@ class OtpAutoTypeController(
     private val _pendingOtp = MutableStateFlow<Pair<String, String>?>(null)
     val pendingOtp: StateFlow<Pair<String, String>?> = _pendingOtp.asStateFlow()
 
+    private val _pendingOtpExpiresAtMs = MutableStateFlow(0L)
+    val pendingOtpExpiresAtMs: StateFlow<Long> = _pendingOtpExpiresAtMs.asStateFlow()
+
     fun recordOtp(code: String, source: String) = lock.withLock {
         val trimmed = code.trim()
         if (!OTP_DIGITS_REGEX.matches(trimmed)) return@withLock
         latestCode = trimmed
         latestSource = source.take(64)
         recordedAtMs = clockMs()
+        _pendingOtpExpiresAtMs.value = recordedAtMs + ttlMs
         _pendingOtp.value = trimmed to latestSource
     }
 
@@ -217,6 +221,7 @@ class OtpAutoTypeController(
         latestCode = null
         latestSource = ""
         recordedAtMs = 0L
+        _pendingOtpExpiresAtMs.value = 0L
         _pendingOtp.value = null
         if (expired || !OTP_DIGITS_REGEX.matches(code)) return false
         typeDigits(code)
@@ -226,6 +231,7 @@ class OtpAutoTypeController(
         latestCode = null
         latestSource = ""
         recordedAtMs = 0L
+        _pendingOtpExpiresAtMs.value = 0L
         _pendingOtp.value = null
     }
 
@@ -364,6 +370,10 @@ class BrowserTabHandoffService(
         }
         onRemoteTabReceivedHandler?.invoke(info)
         return true
+    }
+
+    fun dismissActiveRemoteTab() = lock.withLock {
+        _activeRemoteTab.value = null
     }
 
     companion object {

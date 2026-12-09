@@ -1562,6 +1562,21 @@ class Ec0CompanionService : Service() {
                 activeHost = host
                 activeClipboardWatcher = clipboardWatcher
                 clipboardWatcher.start()
+                val screenshotObserver = Ec0ScreenshotObserver(
+                    appContext = appContext,
+                    scope = serviceScope,
+                    isEnabled = { _latestSettings.value.autoRelayScreenshots },
+                    onScreenshotReady = { info ->
+                        runtime.node.activeSessions().forEach { session ->
+                            runtime.node.sendScreenshotArrival(session.peerDeviceId, info)
+                        }
+                    },
+                )
+                activeScreenshotObserver = screenshotObserver
+                screenshotObserver.start()
+                runtime.node.continuityCaptureService.onRemoteCaptureRequestHandler = { cmd, _ ->
+                    _incomingCaptureRequest.value = cmd
+                }
                 host.start()
 
                 // A4: QS tile seams — the tiles read/write the live setting and
@@ -1639,6 +1654,28 @@ class Ec0CompanionService : Service() {
 
         fun pushClipboardImageFromActivity(uri: Uri, mimeHint: String? = null, isSensitive: Boolean = false) {
             activeClipboardWatcher?.pushImageUri(uri, mimeHint, isSensitive)
+        }
+
+        @Volatile
+        private var activeScreenshotObserver: Ec0ScreenshotObserver? = null
+
+        private val _incomingCaptureRequest =
+            MutableStateFlow<ec0.core.engine.protocol.CaptureRequestCommand?>(null)
+        val incomingCaptureRequest: StateFlow<ec0.core.engine.protocol.CaptureRequestCommand?> =
+            _incomingCaptureRequest.asStateFlow()
+
+        fun dismissCaptureRequest() {
+            _incomingCaptureRequest.value = null
+        }
+
+        fun deliverCaptureResult(result: ec0.core.engine.protocol.CaptureResultInfo): Boolean {
+            val host = activeHost ?: return false
+            val session = host.runtime.node.activeSessions().firstOrNull() ?: return false
+            _incomingCaptureRequest.value = null
+            return runCatching {
+                host.runtime.node.continuityCaptureService.sendCaptureResult(result, session)
+                true
+            }.getOrDefault(false)
         }
 
         private const val DESKTOP_RELAY_CHANNEL_ID = "ec0_desktop_relays"

@@ -435,6 +435,31 @@ class ContinuityHubController(
     val cameraStudioEffects: StateFlow<CameraEffectsCommand> get() = node.cameraStudioEffectsController.effects
     val pendingOtpCode: StateFlow<String?> =
         otpAutoTypeController.pendingOtp.map { it?.first }.stateIn(scope, SharingStarted.Eagerly, null)
+    val pendingOtpMeta: StateFlow<Pair<String, String>?> get() = otpAutoTypeController.pendingOtp
+    val pendingOtpExpiresAtMs: StateFlow<Long> get() = otpAutoTypeController.pendingOtpExpiresAtMs
+    val universalControlActivePeer: StateFlow<String?> get() = node.universalControlService.activeRemotePeerId
+    val pendingCaptureRequest: StateFlow<ec0.core.engine.services.PendingCaptureRequest?>
+        get() = node.continuityCaptureService.activePendingRequest
+
+    private val _duckedPlayerName = MutableStateFlow<String?>(null)
+    val duckedPlayerName: StateFlow<String?> = _duckedPlayerName.asStateFlow()
+
+    private val _phoneDriveSymlinkPath = MutableStateFlow<String?>(null)
+    val phoneDriveSymlinkPath: StateFlow<String?> = _phoneDriveSymlinkPath.asStateFlow()
+
+    data class DesktopScreenshotPreview(
+        val fileName: String,
+        val mime: String,
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long,
+        val sourceKind: String,
+        val previewBytes: ByteArray,
+        val savedLocalPath: String? = null,
+    )
+
+    private val _screenshotPreview = MutableStateFlow<DesktopScreenshotPreview?>(null)
+    val screenshotPreview: StateFlow<DesktopScreenshotPreview?> = _screenshotPreview.asStateFlow()
 
     fun start(startMdns: Boolean = true) {
         node.startServer(startMdns = startMdns)
@@ -1345,14 +1370,30 @@ class ContinuityHubController(
     }
 
     fun launchPhoneApp(packageName: String) {
+        launchPhoneAppWithPreset(packageName = packageName, preset = "phone", turnScreenOff = false)
+    }
+
+    fun launchPhoneAppWithPreset(
+        packageName: String,
+        preset: String = "phone",
+        turnScreenOff: Boolean = true,
+        videoCodec: String? = null,
+    ) {
         val cleanPkg = packageName.trim()
         if (!ScrcpyMirrorStartCommand.isValidPackageName(cleanPkg)) {
             _statusBanner.value = "Invalid Android package name"
             return
         }
+        val geometry = when (preset.lowercase()) {
+            "tablet" -> "1920x1200/240"
+            "compact" -> "720x1560/320"
+            else -> "1080x2340/420"
+        }
         startScreenMirror(
             startApp = cleanPkg,
-            newDisplay = "1080x1920/420",
+            newDisplay = geometry,
+            turnScreenOff = turnScreenOff,
+            videoCodec = videoCodec,
         )
     }
 
@@ -1366,13 +1407,15 @@ class ContinuityHubController(
         startApp: String? = null,
         newDisplay: String? = null,
         popOutExternal: Boolean = false,
+        videoCodec: String? = null,
     ) {
         val mirrorLog = java.util.logging.Logger.getLogger("ec0.hub.mirror")
         lastMirrorFps = maxFps
         lastMirrorBitrateKbps = bitrateKbps
+        val cleanCodec = videoCodec?.lowercase()?.takeIf { it in ScrcpyMirrorStartCommand.VALID_VIDEO_CODECS }
         scope.launch(Dispatchers.IO) {
             try {
-                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp, popOut=$popOutExternal)")
+                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp, codec=$cleanCodec, popOut=$popOutExternal)")
                 val peer = node.pinnedPeers.value
                     .firstOrNull { node.activeSessionFor(it.deviceId) != null }
                     ?: node.pinnedPeers.value.firstOrNull()
@@ -1408,11 +1451,12 @@ class ContinuityHubController(
                         turnScreenOff = turnScreenOff,
                         startApp = startApp,
                         newDisplay = newDisplay,
+                        videoCodec = cleanCodec,
                     )
                     node.scrcpyCoordinator.launchMirrorSession(cmd, directSerial = serial)
                     _statusBanner.value = when {
-                        startApp != null -> "Streaming Android app $startApp in virtual display"
-                        else -> "Mirroring ${peer.alias} via scrcpy (${maxFps} fps${if (audioEnabled) ", audio" else ", muted"})"
+                        startApp != null -> "Streaming $startApp in isolated virtual display (${newDisplay ?: "1080p"})"
+                        else -> "Mirroring ${peer.alias} via scrcpy (${maxFps} fps${if (cleanCodec != null) " · ${cleanCodec.uppercase()}" else ""}${if (audioEnabled) ", audio" else ", muted"})"
                     }
                     return@launch
                 }
@@ -1771,6 +1815,7 @@ class ContinuityHubController(
             node.activeCalls.collect { calls ->
                 for (call in calls) {
                     val nowDucked = callMediaDuckingCoordinator.onCallStateUpdate(call)
+                    _duckedPlayerName.value = nowDucked
                     if (previouslyDucked == null && nowDucked != null) {
                         _statusBanner.value = "Auto-paused desktop media ($nowDucked) for incoming call (${call.callerName})"
                     } else if (previouslyDucked != null && nowDucked == null) {
@@ -1778,22 +1823,70 @@ class ContinuityHubController(
                     }
                     previouslyDucked = nowDucked
                 }
+                if (calls.isEmpty()) {
+                    _duckedPlayerName.value = null
+                }
             }
         }
         captureWatcherJob?.cancel()
         captureWatcherJob = scope.launch(Dispatchers.IO) {
-            node.continuityCaptureService.lastDeliveredCapture.collect { capture ->
-                val rawBytes = capture?.inlineBase64Url?.let { runCatching { it.decodeBase64Url() }.getOrNull() }
-                if (capture != null && rawBytes != null) {
-                    val ext = when (capture.mime) {
-                        "application/pdf" -> "pdf"
-                        "image/png" -> "png"
-                        else -> "jpg"
+            launch {
+                node.continuityCaptureService.lastDeliveredCapture.collect { capture ->
+                    val rawBytes = capture?.inlineBase64Url?.let { runCatching { it.decodeBase64Url() }.getOrNull() }
+                    if (capture != null && rawBytes != null) {
+                        val ext = when (capture.mime) {
+                            "application/pdf" -> "pdf"
+                            "image/png" -> "png"
+                            else -> "jpg"
+                        }
+                        val outDir = File(downloadDir, "ec0-captures").apply { mkdirs() }
+                        val outFile = File(outDir, "capture-${capture.requestId.take(8)}.$ext")
+                        runCatching { outFile.writeBytes(rawBytes) }
+                        if (capture.mime.startsWith("image/")) {
+                            runCatching {
+                                clipboardBridge.applyRemoteClipboardToSystem(
+                                    ClipboardItem(mime = capture.mime, bytes = rawBytes),
+                                    allowSensitive = false,
+                                )
+                            }
+                            _screenshotPreview.value = DesktopScreenshotPreview(
+                                fileName = outFile.name,
+                                mime = capture.mime,
+                                width = capture.width,
+                                height = capture.height,
+                                sizeBytes = rawBytes.size.toLong(),
+                                sourceKind = capture.mode,
+                                previewBytes = rawBytes,
+                                savedLocalPath = outFile.absolutePath,
+                            )
+                        }
+                        _statusBanner.value = "Captured ${capture.mode} from phone — copied & saved (${outFile.name})"
                     }
-                    val outDir = File(downloadDir, "ec0-captures").apply { mkdirs() }
-                    val outFile = File(outDir, "capture-${capture.requestId.take(8)}.$ext")
-                    runCatching { outFile.writeBytes(rawBytes) }
-                    _statusBanner.value = "Saved phone ${capture.mode} to ${outFile.name}"
+                }
+            }
+            launch {
+                node.latestScreenshotArrival.collect { arrival ->
+                    if (arrival != null) {
+                        val decoded = runCatching { arrival.previewBase64Url.decodeBase64Url() }.getOrNull()
+                        if (decoded != null) {
+                            _screenshotPreview.value = DesktopScreenshotPreview(
+                                fileName = arrival.fileName,
+                                mime = arrival.mime,
+                                width = arrival.width,
+                                height = arrival.height,
+                                sizeBytes = arrival.sizeBytes,
+                                sourceKind = arrival.sourceKind,
+                                previewBytes = decoded,
+                            )
+                        }
+                    }
+                }
+            }
+            launch {
+                node.biometricUnlockService.lastOutcome.collect { outcome ->
+                    if (outcome != null) {
+                        _statusBanner.value = outcome.detail
+                    }
                 }
             }
         }
@@ -2079,7 +2172,13 @@ class ContinuityHubController(
             srv.start()
             webDavMountServer = srv
             _webDavMountUrl.value = srv.mountUrl
-            _statusBanner.value = "Mounted Phone VFS WebDAV on loopback ${srv.mountUrl}"
+            val symlink = srv.syncPhoneDriveSymlink()
+            _phoneDriveSymlinkPath.value = symlink?.toString()
+            _statusBanner.value = if (symlink != null) {
+                "Phone Drive mounted at $symlink (${srv.mountUrl})"
+            } else {
+                "Phone Drive WebDAV mounted on loopback ${srv.mountUrl}"
+            }
             return srv.mountUrl
         } catch (e: Exception) {
             _statusBanner.value = "WebDAV mount failed: ${e.message}"
@@ -2089,15 +2188,120 @@ class ContinuityHubController(
         }
     }
 
+    fun openPhoneDriveInFileManager() {
+        scope.launch(Dispatchers.IO) {
+            val srv = webDavLock.let { lock ->
+                lock.lock()
+                try { webDavMountServer } finally { lock.unlock() }
+            }
+            if (srv == null) {
+                _statusBanner.value = "Mount Phone Drive first to open it in Files / Dolphin"
+                return@launch
+            }
+            val commands = srv.buildOpenInFileManagerCommands()
+            var launched = false
+            for (argv in commands) {
+                val ok = runCatching {
+                    ProcessBuilder(argv).redirectErrorStream(true).start()
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    launched = true
+                    break
+                }
+            }
+            srv.syncPhoneDriveSymlink()?.let { _phoneDriveSymlinkPath.value = it.toString() }
+            _statusBanner.value = if (launched) {
+                "Opened Phone Drive in Linux file manager (${srv.mountUrl})"
+            } else {
+                "Connect file manager to ${srv.mountUrl} (user: ec0)"
+            }
+        }
+    }
+
     fun stopWebDavPhoneMount() {
         webDavLock.lock()
         try {
             runCatching { webDavMountServer?.close() }
             webDavMountServer = null
             _webDavMountUrl.value = null
-            _statusBanner.value = "Unmounted Phone VFS loopback WebDAV"
+            _phoneDriveSymlinkPath.value = null
+            _statusBanner.value = "Unmounted Phone Drive loopback WebDAV"
         } finally {
             webDavLock.unlock()
+        }
+    }
+
+    fun dismissPendingOtp() {
+        otpAutoTypeController.clear()
+    }
+
+    fun dismissBrowserTabHandoff() {
+        node.browserTabHandoffService.dismissActiveRemoteTab()
+    }
+
+    fun sendCurrentClipboardUrlToPhone() {
+        scope.launch(Dispatchers.IO) {
+            val raw = runCatching {
+                val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                cb.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
+            }.getOrNull()?.trim().orEmpty()
+            val safeUrl = runCatching {
+                ec0.core.engine.protocol.HandoffProtocol.validateSafeHandoffUrl(raw)
+            }.getOrNull()
+            if (safeUrl == null) {
+                _statusBanner.value = "Copy an http:// or https:// link first to hand it off to your phone"
+                return@launch
+            }
+            sendUrlHandoffToPhone(safeUrl)
+        }
+    }
+
+    fun copyScreenshotPreview() {
+        val preview = _screenshotPreview.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val ok = clipboardBridge.applyRemoteClipboardToSystem(
+                ClipboardItem(mime = preview.mime, bytes = preview.previewBytes),
+                allowSensitive = false,
+            )
+            _statusBanner.value = if (ok) {
+                "Copied ${preview.fileName} to Linux clipboard"
+            } else {
+                "Install wl-clipboard or xclip to copy images automatically"
+            }
+        }
+    }
+
+    fun saveScreenshotPreview() {
+        val preview = _screenshotPreview.value ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val outDir = File(downloadDir, "ec0-screenshots").apply { mkdirs() }
+                val safeName = ec0.core.engine.protocol.ScreenshotContinuityProtocol.sanitizeFileName(preview.fileName)
+                val outFile = File(outDir, safeName)
+                outFile.writeBytes(preview.previewBytes)
+                _screenshotPreview.value = preview.copy(savedLocalPath = outFile.absolutePath)
+                _statusBanner.value = "Saved ${outFile.name} to ${outDir.absolutePath}"
+            }.onFailure { err ->
+                _statusBanner.value = "Could not save screenshot: ${err.message}"
+            }
+        }
+    }
+
+    fun dismissScreenshotPreview() {
+        _screenshotPreview.value = null
+        node.dismissLatestScreenshotArrival()
+    }
+
+    fun requestBiometricDesktopUnlock(action: String = ec0.core.engine.protocol.UnlockChallengeCommand.ACTION_UNLOCK_SESSION) {
+        scope.launch(Dispatchers.IO) {
+            val session = activeSessionOrNull()
+            if (session == null) {
+                _statusBanner.value = "Connect your paired phone first to request biometric unlock"
+                return@launch
+            }
+            node.biometricUnlockService.issueDesktopUnlockChallenge(session = session, action = action)
+            _statusBanner.value = "Sent biometric unlock challenge to ${session.peerAlias} — tap fingerprint on phone"
         }
     }
 

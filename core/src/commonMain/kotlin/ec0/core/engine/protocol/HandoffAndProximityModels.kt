@@ -135,6 +135,7 @@ data class HandoffOpenCommand(
 
 /**
  * Pure-Kotlin 2FA / OTP verification code extractor for incoming Android notifications.
+ * Supports plain 4–8 digit codes as well as Google-style `G-482910`, `482-910`, and `482 910`.
  */
 object OtpCodeExtractor {
     private val CONTEXT_KEYWORDS = listOf(
@@ -146,21 +147,37 @@ object OtpCodeExtractor {
         "2fa",
         "security",
         "login",
+        "log in",
+        "sign in",
+        "signin",
+        "sign-in",
         "authenticate",
+        "auth",
+        "one-time",
+        "onetime",
+        "token",
         "pin",
     )
 
-    private val DIGIT_CANDIDATE_REGEX = Regex("(?<![0-9A-Za-z$-])([0-9]{4,8})(?![0-9A-Za-z%])")
+    private val PREFIXED_OR_GROUPED_REGEX = Regex("(?<![0-9A-Za-z$])(?:G-)?([0-9]{3}[- ][0-9]{3})(?![0-9A-Za-z%])")
+    private val DIGIT_CANDIDATE_REGEX = Regex("(?<![0-9A-Za-z$-])(?:G-)?([0-9]{4,8})(?![0-9A-Za-z%])")
 
     /**
      * Extracts a 4–8 digit OTP / 2FA code from [title] and [body] when the message
-     * contains authentication context keywords.
+     * contains authentication context keywords. Strips `-` / space separators from
+     * grouped 3+3 codes (e.g. `482-910` -> `482910`).
      */
     fun extractOtpCode(title: String, body: String): String? {
         val combined = "$title $body"
         val lower = combined.lowercase()
         if (CONTEXT_KEYWORDS.none { lower.contains(it) }) {
             return null
+        }
+        val grouped = PREFIXED_OR_GROUPED_REGEX.find(combined)?.groupValues?.getOrNull(1)
+            ?.replace("-", "")
+            ?.replace(" ", "")
+        if (grouped != null && grouped.length == 6) {
+            return grouped
         }
         val matches = DIGIT_CANDIDATE_REGEX.findAll(combined).map { it.groupValues[1] }.toList()
         // Prefer 6-digit codes first, then 4..8 digit codes that don't look like a 202x year
@@ -176,6 +193,134 @@ object ProximitySecurityProtocol {
     const val CATEGORY_SECURITY: String = "sec"
     const val CMD_WORKSTATION_LOCK: String = "workstation_lock"
     const val CMD_FIND_MY_RING: String = "find_my_ring"
+    const val CMD_UNLOCK_CHALLENGE: String = "unlock_challenge"
+    const val INFO_UNLOCK_RESPONSE: String = "unlock_response"
+    const val BIO_UNLOCK_SIG_TAG: String = "ec0-bio-unlock-v1"
+    const val MAX_CHALLENGE_TTL_SEC: Int = 30
+
+    private val CHALLENGE_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+    private val DEVICE_ID_REGEX = Regex("^[0-9a-f]{64}$")
+
+    fun isValidChallengeHex(hex: String): Boolean = CHALLENGE_HEX_REGEX.matches(hex.lowercase())
+    fun isValidDeviceId(id: String): Boolean = DEVICE_ID_REGEX.matches(id.lowercase())
+
+    /**
+     * Deterministic Ed25519 signature preimage signed by the phone ONLY after hardware
+     * `BiometricPrompt` succeeds, binding the 32-byte single-use challenge to both peers.
+     */
+    fun biometricUnlockPreimage(
+        challengeHex: String,
+        desktopDeviceId: String,
+        phoneDeviceId: String,
+        action: String,
+        timestampMs: Long,
+    ): ByteArray {
+        require(isValidChallengeHex(challengeHex)) { "Invalid unlock challenge hex" }
+        require(isValidDeviceId(desktopDeviceId)) { "Invalid desktop deviceId" }
+        require(isValidDeviceId(phoneDeviceId)) { "Invalid phone deviceId" }
+        require(action in UnlockChallengeCommand.VALID_ACTIONS) { "Unsupported unlock action: '$action'" }
+        return buildString(192) {
+            append(BIO_UNLOCK_SIG_TAG).append('\n')
+            append(challengeHex.lowercase()).append('\n')
+            append(desktopDeviceId.lowercase()).append('\n')
+            append(phoneDeviceId.lowercase()).append('\n')
+            append(action).append('\n')
+            append(timestampMs.toString())
+        }.encodeToByteArray()
+    }
+}
+
+/**
+ * Single-use 32-byte cryptographic challenge sent by the Linux desktop to request
+ * biometric approval (Fingerprint / Face) from the paired Android phone.
+ */
+data class UnlockChallengeCommand(
+    val challengeHex: String,
+    val desktopDeviceId: String,
+    val desktopAlias: String,
+    val action: String = ACTION_UNLOCK_SESSION,
+    val ttlSeconds: Int = ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC,
+    val timestampMs: Long,
+) {
+    init {
+        require(ProximitySecurityProtocol.isValidChallengeHex(challengeHex)) { "challengeHex must be 64 hex chars" }
+        require(ProximitySecurityProtocol.isValidDeviceId(desktopDeviceId)) { "desktopDeviceId must be 64 hex chars" }
+        require(desktopAlias.isNotBlank() && desktopAlias.length <= 64 && desktopAlias.none { it.code < 32 }) {
+            "Invalid desktopAlias"
+        }
+        require(action in VALID_ACTIONS) { "Unsupported unlock challenge action: '$action'" }
+        require(ttlSeconds in 5..ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC) {
+            "ttlSeconds must be in 5..${ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC}"
+        }
+    }
+
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("action", action)
+        put("challenge_hex", challengeHex.lowercase())
+        put("desktop_alias", desktopAlias)
+        put("desktop_id", desktopDeviceId.lowercase())
+        put("ts_ms", timestampMs)
+        put("ttl_sec", ttlSeconds)
+    }
+
+    companion object {
+        const val ACTION_UNLOCK_SESSION: String = "unlock_session"
+        const val ACTION_APPROVE_SUDO: String = "approve_sudo"
+        val VALID_ACTIONS: Set<String> = setOf(ACTION_UNLOCK_SESSION, ACTION_APPROVE_SUDO)
+
+        fun fromJsonObject(obj: JsonObject): UnlockChallengeCommand = UnlockChallengeCommand(
+            challengeHex = (obj["challenge_hex"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing 'challenge_hex' in unlock_challenge"),
+            desktopDeviceId = (obj["desktop_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing 'desktop_id' in unlock_challenge"),
+            desktopAlias = ((obj["desktop_alias"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "Linux Desktop")
+                .take(64),
+            action = (obj["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ACTION_UNLOCK_SESSION,
+            ttlSeconds = ((obj["ttl_sec"] as? JsonPrimitive)?.intOrNull ?: ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC)
+                .coerceIn(5, ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC),
+            timestampMs = (obj["ts_ms"] as? JsonPrimitive)?.longOrNull ?: 0L,
+        )
+    }
+}
+
+/**
+ * Signed response returned by Android after `BiometricPrompt` succeeds or is declined.
+ */
+data class UnlockResponseInfo(
+    val challengeHex: String,
+    val approved: Boolean,
+    val sigB64u: String? = null,
+    val timestampMs: Long,
+    val reason: String = "",
+) {
+    init {
+        require(ProximitySecurityProtocol.isValidChallengeHex(challengeHex)) { "Invalid challengeHex" }
+        if (approved) {
+            require(!sigB64u.isNullOrBlank() && sigB64u.length in 80..96) {
+                "Approved unlock_response requires an Ed25519 signature"
+            }
+        }
+        require(reason.length <= 128 && reason.none { it.code < 32 }) { "Invalid unlock reason" }
+    }
+
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("approved", approved)
+        put("challenge_hex", challengeHex.lowercase())
+        if (reason.isNotBlank()) put("reason", reason)
+        if (!sigB64u.isNullOrBlank()) put("sig", sigB64u)
+        put("ts_ms", timestampMs)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JsonObject): UnlockResponseInfo = UnlockResponseInfo(
+            challengeHex = (obj["challenge_hex"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing 'challenge_hex' in unlock_response"),
+            approved = (obj["approved"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            sigB64u = (obj["sig"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            timestampMs = (obj["ts_ms"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            reason = ((obj["reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "").take(128),
+        )
+    }
 }
 
 data class WorkstationLockCommand(

@@ -180,6 +180,8 @@ data class ScrcpyMirrorStartCommand(
     val startApp: String? = null,
     /** Optional virtual display geometry (`WxH` or `WxH/DPI`, e.g. `1080x1920/420`). */
     val newDisplay: String? = null,
+    /** Optional hardware video codec (`h264`, `h265`, or `av1`); null uses scrcpy default. */
+    val videoCodec: String? = null,
 ) {
     init {
         require(host.isNotBlank()) { "Mirror host must not be blank" }
@@ -192,6 +194,9 @@ data class ScrcpyMirrorStartCommand(
         }
         if (newDisplay != null) {
             require(isValidNewDisplaySpec(newDisplay)) { "Invalid newDisplay geometry: '$newDisplay'" }
+        }
+        if (videoCodec != null) {
+            require(videoCodec in VALID_VIDEO_CODECS) { "Unsupported videoCodec: '$videoCodec'" }
         }
     }
 
@@ -209,10 +214,12 @@ data class ScrcpyMirrorStartCommand(
         if (startApp != null) put("start_app", startApp)
         if (stayAwake) put("stay_awake", true)
         if (turnScreenOff) put("turn_screen_off", true)
+        if (videoCodec != null) put("video_codec", videoCodec)
         put("window_title", windowTitle)
     }
 
     companion object {
+        val VALID_VIDEO_CODECS: Set<String> = setOf("h264", "h265", "av1")
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
         private val NEW_DISPLAY_REGEX = Regex("^[1-9]\\d{2,3}x[1-9]\\d{2,3}(/[1-9]\\d{1,2})?$")
 
@@ -235,6 +242,7 @@ data class ScrcpyMirrorStartCommand(
             val maxSize = (obj["max_size"] as? JsonPrimitive)?.intOrNull ?: 0
             val startApp = (obj["start_app"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             val newDisplay = (obj["new_display"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val videoCodec = (obj["video_codec"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in VALID_VIDEO_CODECS }
             return ScrcpyMirrorStartCommand(
                 host = host,
                 adbPort = adbPort,
@@ -247,6 +255,7 @@ data class ScrcpyMirrorStartCommand(
                 maxSize = maxSize,
                 startApp = startApp,
                 newDisplay = newDisplay,
+                videoCodec = videoCodec,
             )
         }
     }

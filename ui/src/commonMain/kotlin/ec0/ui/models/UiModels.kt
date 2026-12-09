@@ -112,6 +112,51 @@ data class SessionSecurityUi(
     val strictPostQuantumRequired: Boolean = false,
 )
 
+/** Live 2FA / OTP verification code surfaced in the floating pill with auto-expiry countdown. */
+data class PendingOtpUi(
+    val code: String,
+    val sender: String,
+    val expiresAtMs: Long,
+)
+
+/** Instant Screenshot / Photo / Continuity Capture corner preview card state. */
+data class ScreenshotPreviewUi(
+    val fileName: String,
+    val mime: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val sourceKind: String,
+    val previewBytes: ByteArray,
+    val savedLocalPath: String? = null,
+)
+
+/** Two-Way PipeWire Audio Sink, Call Audio, and Wireless Mic Bridge telemetry. */
+data class AudioBridgeUi(
+    val active: Boolean = false,
+    val mode: String = "idle",
+    val sampleRateHz: Int = 48_000,
+    val channels: Int = 2,
+    val virtualMicActive: Boolean = false,
+    val duckedPlayerName: String? = null,
+)
+
+/** Post-Quantum Biometric Desktop Unlock state (desktop awaiting + phone approval prompt). */
+data class BiometricUnlockUi(
+    val awaitingPhoneApproval: Boolean = false,
+    val pendingDesktopAlias: String? = null,
+    val pendingAction: String? = null,
+    val lastOutcomeText: String? = null,
+)
+
+/** Floating Universal Control screen-edge cursor handoff HUD state. */
+data class UniversalControlHudUi(
+    val active: Boolean = false,
+    val peerAlias: String = "",
+    val edge: String = "off",
+    val backend: String = "Pointer Edge Watcher",
+)
+
 /** Live Now-Playing state mirrored from the paired device's media session. */
 data class MediaSessionUi(
     val playerName: String,
@@ -191,6 +236,10 @@ data class SettingsState(
     val autoRelayScreenshots: Boolean = true,
     /** Hard-require NIST FIPS 203 ML-KEM-768 + X25519 hybrid post-quantum key exchange. */
     val requirePostQuantum: Boolean = false,
+    /** Hardware video codec for mirroring & single-app virtual display (`auto`, `h264`, `h265`, `av1`). */
+    val mirrorVideoCodec: String = "h264",
+    /** Virtual display geometry preset for Single-App Mirroring (`phone`, `tablet`, `compact`). */
+    val virtualDisplayPreset: String = "phone",
 )
 
 /** B6: one phone-side file entry rendered by the VFS browser. */

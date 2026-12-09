@@ -18,20 +18,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +46,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -55,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ec0.ui.models.UiBridge
+import ec0.ui.panels.deduplicatePhoneApps
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.ec0Colors
 
@@ -62,7 +72,9 @@ import ec0.ui.theme.ec0Colors
 fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
     val audioSinkActive by bridge.audioSinkActive.collectAsState()
     val callAudioOnPc by bridge.callAudioOnPc.collectAsState()
+    val audioBridge by bridge.audioBridgeUi.collectAsState()
     val pendingOtp by bridge.pendingOtpCode.collectAsState()
+    val pendingCapture by bridge.pendingCaptureMode.collectAsState()
     val activeTab by bridge.activeBrowserTabHandoff.collectAsState()
     val cameraFx by bridge.cameraEffects.collectAsState()
 
@@ -99,7 +111,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(onClick = bridge::autoTypeLatestOtp, shape = Ec0Shapes.pill) {
-                            Text("Auto-Type")
+                            Text("Auto-Type", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -126,7 +138,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val tsText = if (tab.mediaPositionSec > 0L) "Resume at ${tab.mediaPositionSec}s" else tab.url
+                            val tsText = if (tab.mediaPositionSec > 0L) "Resume at ${formatHandoffTimestamp(tab.mediaPositionSec)}" else tab.url
                             Text(
                                 tsText,
                                 style = MaterialTheme.typography.labelSmall,
@@ -135,14 +147,28 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                             )
                         }
                         FilledTonalButton(onClick = bridge::openActiveBrowserTabHandoff, shape = Ec0Shapes.pill) {
-                            Text("Resume")
+                            Text("Resume", maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
 
-            // Feature #2: Insert from Phone
-            Text("Insert from Phone", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            // Feature #2: Insert from Phone (Photo, Document Scan, Live Finger/Stylus Sketch)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Insert from Phone",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                pendingCapture?.let { mode ->
+                    Text(
+                        "Awaiting $mode…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -150,24 +176,44 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 FilledTonalButton(onClick = { bridge.requestPhoneCapture("photo") }, shape = Ec0Shapes.pill) {
                     Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Take Photo")
+                    Text("Take Photo", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(onClick = { bridge.requestPhoneCapture("document_scan") }, shape = Ec0Shapes.pill) {
                     Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Scan Document")
+                    Text("Scan Document", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(onClick = { bridge.requestPhoneCapture("sketch") }, shape = Ec0Shapes.pill) {
                     Icon(Icons.Filled.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Insert Sketch")
+                    Text("Insert Sketch", maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(onClick = bridge::sendCurrentClipboardUrlToPhone, shape = Ec0Shapes.pill) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Send Clipboard URL", maxLines = 1, softWrap = false)
                 }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-            // Feature #1: Audio Handoff & AirPlay-style Sink
-            Text("Desktop Audio Handoff", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            // Pillar 5: Two-Way PipeWire Audio & Wireless Mic Bridge
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Two-Way PipeWire Audio & Wireless Mic",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    buildString {
+                        append("${audioBridge.sampleRateHz / 1000} kHz · ${audioBridge.channels}ch · mode: ${audioBridge.mode}")
+                        if (audioBridge.virtualMicActive) append(" · Virtual Mic live")
+                        audioBridge.duckedPlayerName?.let { append(" · Auto-paused $it for call") }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -181,7 +227,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 ) {
                     Icon(Icons.Filled.Speaker, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (audioSinkActive) "Audio Sink: ON" else "Phone Audio Sink")
+                    Text(if (audioSinkActive) "Audio Sink: ON" else "Phone Audio Sink", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = bridge::toggleCallAudioHandoff,
@@ -192,7 +238,18 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 ) {
                     Icon(Icons.Filled.HeadsetMic, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (callAudioOnPc) "Call Audio on PC" else "Route Call to PC")
+                    Text(if (callAudioOnPc) "Call Audio on PC" else "Route Call to PC", maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = bridge::toggleVirtualMic,
+                    shape = Ec0Shapes.pill,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (audioBridge.virtualMicActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ),
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (audioBridge.virtualMicActive) "Wireless Mic: ON" else "Wireless Mic", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -476,3 +533,197 @@ fun HealthDiagnosticsCard(bridge: UiBridge) {
         }
     }
 }
+
+@Composable
+fun SingleAppVirtualDisplayCard(bridge: UiBridge) {
+    val settings by bridge.settings.collectAsState()
+    val phoneApps by bridge.phoneApps.collectAsState()
+    val uniqueApps = remember(phoneApps) { deduplicatePhoneApps(phoneApps) }
+    var search by remember { mutableStateOf("") }
+    val filteredApps = remember(uniqueApps, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) uniqueApps else uniqueApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
+
+    Card(
+        shape = Ec0Shapes.card,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Single-App Virtual Display & Codec",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Launch any Android app in its own floating Linux window while keeping the phone screen dark",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Virtual Display geometry preset
+            val presets = listOf("phone" to "Phone 1080p", "tablet" to "Tablet 1440p", "compact" to "Compact 720p")
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                presets.forEachIndexed { idx, (wire, label) ->
+                    SegmentedButton(
+                        selected = settings.virtualDisplayPreset.equals(wire, ignoreCase = true),
+                        onClick = { bridge.updateSettings { it.copy(virtualDisplayPreset = wire) } },
+                        shape = SegmentedButtonDefaults.itemShape(idx, presets.size),
+                    ) {
+                        Text(label, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            // Hardware video codec selector
+            val codecs = listOf("h264" to "H.264", "h265" to "H.265 / HEVC", "av1" to "AV1")
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                codecs.forEachIndexed { idx, (wire, label) ->
+                    SegmentedButton(
+                        selected = settings.mirrorVideoCodec.equals(wire, ignoreCase = true),
+                        onClick = { bridge.updateSettings { it.copy(mirrorVideoCodec = wire) } },
+                        shape = SegmentedButtonDefaults.itemShape(idx, codecs.size),
+                    ) {
+                        Text(label, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep phone screen off", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Saves OLED battery while streaming single apps or full mirror",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.mirrorTurnScreenOff,
+                    onCheckedChange = { off -> bridge.updateSettings { it.copy(mirrorTurnScreenOff = off) } },
+                )
+            }
+
+            if (uniqueApps.isNotEmpty()) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Filter phone apps (${uniqueApps.size} installed)…") },
+                    singleLine = true,
+                    shape = Ec0Shapes.chip,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                ) {
+                    filteredApps.take(14).forEach { app ->
+                        FilledTonalButton(
+                            onClick = {
+                                bridge.launchPhoneAppWithPreset(
+                                    packageName = app.packageName,
+                                    preset = settings.virtualDisplayPreset,
+                                    turnScreenOff = settings.mirrorTurnScreenOff,
+                                )
+                            },
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Text(app.label, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "Connect your paired Android phone to populate launchable apps here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BiometricHardwareKeyCard(bridge: UiBridge) {
+    val settings by bridge.settings.collectAsState()
+    val bio by bridge.biometricUnlockUi.collectAsState()
+    val proximity by bridge.proximitySummary.collectAsState()
+
+    Card(
+        shape = Ec0Shapes.card,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = ec0Colors().success, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Proximity Lock & Biometric Unlock",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Use your phone's fingerprint sensor as a single-use signed hardware key over the post-quantum link",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Walk-Away Auto-Lock", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Locks Linux session automatically when phone leaves proximity · $proximity",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.walkAwayAutoLock,
+                    onCheckedChange = bridge::setWalkAwayAutoLock,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = bridge::requestBiometricDesktopUnlock,
+                    enabled = !bio.awaitingPhoneApproval,
+                    shape = Ec0Shapes.pill,
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (bio.awaitingPhoneApproval) "Waiting for phone fingerprint…" else "Unlock with Phone Biometrics",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            bio.lastOutcomeText?.takeIf { it.isNotBlank() }?.let { outcome ->
+                Text(
+                    outcome,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
