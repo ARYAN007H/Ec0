@@ -587,8 +587,9 @@ class Ec0EngineNode(
         }
     }
 
-    fun activeSessionFor(peerDeviceId: String): Ec0Session? =
+    fun activeSessionFor(peerDeviceId: String): Ec0Session? = stateLock.withLock {
         sessionsByPeer[peerDeviceId.lowercase()]?.takeIf { !it.isClosed }
+    }
 
     fun disconnectPeer(peerDeviceId: String) {
         val removed = stateLock.withLock {
@@ -795,12 +796,15 @@ class Ec0EngineNode(
             )
         }
         refreshPinnedPeers()
-        // Publish CONNECTED before exposing the session in sessionsByPeer (both under stateLock)
-        // so observers seeing activeSessionFor(peerId) != null always observe CONNECTED, and a
-        // fast-exiting receive loop can never have its DISCONNECTED state overwritten by CONNECTED.
+        // Register session BEFORE publishing CONNECTED, both atomically under stateLock,
+        // and guard activeSessionFor with stateLock as well. This guarantees:
+        //  1. Reactive connectionStates collectors waking on CONNECTED always see activeSessionFor != null.
+        //  2. Callers observing activeSessionFor != null always see connectionStates == CONNECTED.
+        //  3. A fast-exiting receive loop can never have DISCONNECTED overwritten by CONNECTED.
         val previous = stateLock.withLock {
+            val prev = sessionsByPeer.put(peerId, session)
             setConnectionState(peerId, EngineConnectionState.CONNECTED)
-            sessionsByPeer.put(peerId, session)
+            prev
         }
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
