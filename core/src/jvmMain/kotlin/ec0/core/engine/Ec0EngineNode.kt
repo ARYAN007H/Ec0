@@ -591,9 +591,12 @@ class Ec0EngineNode(
         sessionsByPeer[peerDeviceId.lowercase()]?.takeIf { !it.isClosed }
 
     fun disconnectPeer(peerDeviceId: String) {
-        val removed = sessionsByPeer.remove(peerDeviceId.lowercase())
+        val removed = stateLock.withLock {
+            val s = sessionsByPeer.remove(peerDeviceId.lowercase())
+            setConnectionState(peerDeviceId, EngineConnectionState.DISCONNECTED)
+            s
+        }
         removed?.close()
-        setConnectionState(peerDeviceId, EngineConnectionState.DISCONNECTED)
     }
 
     fun unpairPeer(peerDeviceId: String): Boolean {
@@ -792,15 +795,19 @@ class Ec0EngineNode(
             )
         }
         refreshPinnedPeers()
-        val previous = sessionsByPeer.put(peerId, session)
+        // Publish CONNECTED before exposing the session in sessionsByPeer (both under stateLock)
+        // so observers seeing activeSessionFor(peerId) != null always observe CONNECTED, and a
+        // fast-exiting receive loop can never have its DISCONNECTED state overwritten by CONNECTED.
+        val previous = stateLock.withLock {
+            setConnectionState(peerId, EngineConnectionState.CONNECTED)
+            sessionsByPeer.put(peerId, session)
+        }
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
         }
-        // Start background receive loop BEFORE publishing CONNECTED or flushing outbox
         sessionExecutor.execute {
             runSessionReceiveLoop(session)
         }
-        setConnectionState(peerId, EngineConnectionState.CONNECTED)
 
         // Flush any queued offline clipboard/notification items
         runCatching { flushOfflineOutbox(peerId, session) }
@@ -837,8 +844,10 @@ class Ec0EngineNode(
             // CLOSE_WAIT socket on both ends per churn cycle (observed piling
             // up on the phone's /proc/net/tcp6).
             runCatching { session.close() }
-            if (sessionsByPeer.remove(peerId, session)) {
-                setConnectionState(peerId, EngineConnectionState.DISCONNECTED)
+            stateLock.withLock {
+                if (sessionsByPeer.remove(peerId, session)) {
+                    setConnectionState(peerId, EngineConnectionState.DISCONNECTED)
+                }
             }
         }
     }
