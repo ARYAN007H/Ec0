@@ -78,18 +78,22 @@ import ec0.core.engine.protocol.ContinuityCaptureProtocol
 import ec0.core.engine.protocol.FocusStateInfo
 import ec0.core.engine.protocol.FocusSyncProtocol
 import ec0.core.engine.protocol.OtpCodeExtractor
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.SidecarStartCommand
 import ec0.core.engine.protocol.VfsPathGuard
 import ec0.core.engine.services.BrowserTabHandoffService
 import ec0.core.engine.services.CallMediaDuckingCoordinator
 import ec0.core.engine.services.ClipboardToastEvent
 import ec0.core.engine.services.ContinuityCameraCoordinator
+import ec0.core.engine.services.ContinuityOutboxService
 import ec0.core.engine.services.DesktopNotificationMonitor
 import ec0.core.engine.services.DiagnosticCheckResult
+import ec0.core.engine.services.GitHubReleaseChecker
 import ec0.core.engine.services.LocalDaemonIpcServer
 import ec0.core.engine.services.MprisDesktopMediaSource
 import ec0.core.engine.services.NotificationRelayPolicy
 import ec0.core.engine.services.OtpAutoTypeController
+import ec0.core.engine.services.ReleaseCheckResult
 import ec0.core.engine.services.SmsThreadUiModel
 import ec0.core.engine.services.SupportBundleExporter
 import ec0.core.engine.services.SystemHealthDiagnosticsRunner
@@ -362,6 +366,23 @@ class ContinuityHubController(
     private val _linkRttSamplesMs = MutableStateFlow(listOf(4L, 3L, 4L, 3L, 2L, 3L))
     val linkRttSamplesMs: StateFlow<List<Long>> = _linkRttSamplesMs.asStateFlow()
 
+    val continuityOutbox: ContinuityOutboxService = ContinuityOutboxService()
+    val outboxPendingCount: StateFlow<Int> get() = continuityOutbox.pendingCount
+
+    private val _embeddedMirrorFrame = MutableStateFlow<ByteArray?>(null)
+    val embeddedMirrorFrame: StateFlow<ByteArray?> = _embeddedMirrorFrame.asStateFlow()
+
+    private val _commandPaletteTrigger = MutableStateFlow(0L)
+    val commandPaletteTrigger: StateFlow<Long> = _commandPaletteTrigger.asStateFlow()
+
+    private val _updateStatusText = MutableStateFlow<String?>(null)
+    val updateStatusText: StateFlow<String?> = _updateStatusText.asStateFlow()
+
+    @Volatile
+    private var lastMirrorFps: Int = 60
+    @Volatile
+    private var lastMirrorBitrateKbps: Int = 8_000
+
     val discoveredPeers: StateFlow<List<PeerInfo>> get() = node.discoveredPeers
     val discoveredCamDroidServices: StateFlow<List<DiscoveredCamDroidService>> get() = node.discoveredCamDroidServices
     val pinnedPeers: StateFlow<List<PinnedPeer>> get() = node.pinnedPeers
@@ -493,9 +514,43 @@ class ContinuityHubController(
                 for ((deviceId, state) in states) {
                     if (state == EngineConnectionState.CONNECTED) {
                         broadcastPresenceBeaconTo(deviceId)
+                        drainContinuityOutbox(deviceId)
                     }
                 }
             }
+        }
+    }
+
+    private fun drainContinuityOutbox(deviceId: String) {
+        val session = node.activeSessionFor(deviceId) ?: return
+        val rttMs = _linkRttSamplesMs.value.lastOrNull() ?: 10L
+        val softAp = hotspotStatus.value.enabled
+        val delivered = continuityOutbox.drain(
+            onFile = { file, targetId ->
+                if (targetId != null && targetId != deviceId.lowercase()) {
+                    false
+                } else {
+                    runCatching {
+                        node.sendFileOrDirectory(deviceId, file, rttMs = rttMs, isSoftApLink = softAp)
+                        true
+                    }.getOrDefault(false)
+                }
+            },
+            onUrl = { url, title ->
+                runCatching {
+                    node.handoffAndProximityService.sendHandoffOpen(url = url, title = title, session = session)
+                    true
+                }.getOrDefault(false)
+            },
+            onClipboard = { item ->
+                runCatching {
+                    node.sendOrQueueClipboard(deviceId, item)
+                    true
+                }.getOrDefault(false)
+            },
+        )
+        if (delivered > 0) {
+            _statusBanner.value = "Delivered $delivered offline-queued item(s) on reconnect"
         }
     }
 
@@ -732,6 +787,13 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             try {
                 val session = activeSessionOrNull()
+                if (session == null) {
+                    // Validate URL safety before queueing offline
+                    node.handoffAndProximityService.buildXdgOpenCommand(trimmed)
+                    continuityOutbox.enqueueUrl(trimmed, title)
+                    _statusBanner.value = "Offline — queued link in outbox for auto-delivery on reconnect"
+                    return@launch
+                }
                 node.handoffAndProximityService.sendHandoffOpen(
                     url = trimmed,
                     title = title,
@@ -899,10 +961,15 @@ class ContinuityHubController(
                     }
                 }
             }
-            _statusBanner.value = if (sentCount > 0) {
-                "Sending ${validFiles.size} file(s) over encrypted ec0 link"
+            if (sentCount > 0) {
+                _statusBanner.value = "Sending ${validFiles.size} file(s) over encrypted ec0 link"
+            } else if (node.pinnedPeers.value.isNotEmpty()) {
+                validFiles.forEach { file ->
+                    continuityOutbox.enqueueFile(file = file, targetDeviceId = targetDeviceId)
+                }
+                _statusBanner.value = "Offline — queued ${validFiles.size} file(s) in outbox for auto-delivery on reconnect"
             } else {
-                "Connect a paired device first to send ${validFiles.size} file(s)"
+                _statusBanner.value = "Connect a paired device first to send ${validFiles.size} file(s)"
             }
         }
     }
@@ -1214,11 +1281,14 @@ class ContinuityHubController(
         turnScreenOff: Boolean = false,
         startApp: String? = null,
         newDisplay: String? = null,
+        popOutExternal: Boolean = false,
     ) {
         val mirrorLog = java.util.logging.Logger.getLogger("ec0.hub.mirror")
+        lastMirrorFps = maxFps
+        lastMirrorBitrateKbps = bitrateKbps
         scope.launch(Dispatchers.IO) {
             try {
-                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp)")
+                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp, popOut=$popOutExternal)")
                 val peer = node.pinnedPeers.value
                     .firstOrNull { node.activeSessionFor(it.deviceId) != null }
                     ?: node.pinnedPeers.value.firstOrNull()
@@ -1243,6 +1313,7 @@ class ContinuityHubController(
 
                 // Tier 1 & 2 path: Full interactive scrcpy (supports per-app virtual displays + audio + touch/keyboard)
                 if (serial != null) {
+                    _embeddedMirrorFrame.value = null
                     val cmd = ScrcpyMirrorStartCommand(
                         host = host.ifBlank { peerIp ?: "127.0.0.1" },
                         adbPort = adbPort,
@@ -1263,8 +1334,18 @@ class ContinuityHubController(
                 }
 
                 // Tier 3: Zero-ADB MediaProjection + hardware H.264 instant stream (no USB or ADB required!)
-                if (startApp == null && activeSession != null && _linuxCapabilities.value.hasFfplay) {
-                    val (listenPort, tokenHex) = node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
+                val caps = _linuxCapabilities.value
+                val useEmbedded = !popOutExternal && caps.hasFfmpeg
+                if (startApp == null && activeSession != null && (useEmbedded || caps.hasFfplay)) {
+                    val (listenPort, tokenHex) = if (useEmbedded) {
+                        node.scrcpyCoordinator.startEmbeddedZeroAdbMirrorReceiver(
+                            onFrame = { jpeg -> _embeddedMirrorFrame.value = jpeg },
+                            onEnded = { _embeddedMirrorFrame.value = null },
+                        )
+                    } else {
+                        _embeddedMirrorFrame.value = null
+                        node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
+                    }
                     val localHost = ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses()
                         .firstOrNull { ip ->
                             peerIp != null && ip.substringBeforeLast('.') == peerIp.substringBeforeLast('.')
@@ -1283,7 +1364,11 @@ class ContinuityHubController(
                         category = ec0.core.engine.protocol.PresenceProtocol.CATEGORY_MIRROR,
                         timestampMs = System.currentTimeMillis(),
                     )
-                    _statusBanner.value = "Zero-ADB Mirror requested — approve screen cast on ${peer.alias}"
+                    _statusBanner.value = if (useEmbedded) {
+                        "Interactive Zero-ADB Mirror requested — approve screen cast on ${peer.alias}"
+                    } else {
+                        "Zero-ADB Mirror (external window) requested — approve screen cast on ${peer.alias}"
+                    }
                     return@launch
                 }
 
@@ -1291,12 +1376,60 @@ class ContinuityHubController(
                     if (startApp != null) {
                         "Per-app Virtual Display requires USB-C or Wireless ADB — pair Wireless ADB in Mirror settings"
                     } else {
-                        "Connect USB-C, enable Wireless Debugging, or install ffmpeg (ffplay) for Zero-ADB mirroring"
+                        "Connect USB-C, enable Wireless Debugging, or install ffmpeg for Zero-ADB mirroring"
                     },
                 )
             } catch (e: Exception) {
                 mirrorLog.warning("Mirror failed: ${e.javaClass.simpleName}: ${e.message}")
                 _statusBanner.value = "Screen mirror failed: ${e.message}"
+            }
+        }
+    }
+
+    fun sendPhoneTouch(command: PhoneTouchCommand) {
+        scope.launch(Dispatchers.IO) {
+            val session = activeSessionOrNull() ?: return@launch
+            runCatching { node.inputShareService.sendPhoneTouch(command, session) }
+        }
+    }
+
+    fun saveMirrorScreenshot() {
+        val frame = _embeddedMirrorFrame.value ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                downloadDir.mkdirs()
+                val out = File(downloadDir, "ec0-mirror-${System.currentTimeMillis()}.jpg")
+                out.writeBytes(frame)
+                _statusBanner.value = "Saved mirror screenshot: ${out.name}"
+            }.onFailure { err ->
+                _statusBanner.value = "Screenshot failed: ${err.message}"
+            }
+        }
+    }
+
+    fun popOutMirrorWindow() {
+        startScreenMirror(
+            maxFps = lastMirrorFps,
+            bitrateKbps = lastMirrorBitrateKbps,
+            popOutExternal = true,
+        )
+    }
+
+    fun triggerCommandPalette() {
+        _commandPaletteTrigger.value = _commandPaletteTrigger.value + 1L
+    }
+
+    fun checkForUpdates() {
+        scope.launch(Dispatchers.IO) {
+            _updateStatusText.value = "Checking GitHub Releases…"
+            val result = GitHubReleaseChecker.checkLatestRelease()
+            _updateStatusText.value = when (result) {
+                is ReleaseCheckResult.UpdateAvailable ->
+                    "Update available: ${result.release.tagName} (${result.release.htmlUrl})"
+                is ReleaseCheckResult.UpToDate ->
+                    "Up to date (v${result.currentVersion})"
+                is ReleaseCheckResult.Error ->
+                    "Update check unavailable: ${result.reason}"
             }
         }
     }
@@ -1319,6 +1452,7 @@ class ContinuityHubController(
     }
 
     fun stopScreenMirror() {
+        _embeddedMirrorFrame.value = null
         node.scrcpyCoordinator.stopLocalMirror()
         activeSessionOrNull()?.let { session ->
             runCatching {
@@ -1339,7 +1473,7 @@ class ContinuityHubController(
         backend: CameraBackend = CameraBackend.CAMDROID_NATIVE,
         resolution: String = "1080p",
         fps: Int = 30,
-        codec: String = "mjpeg",
+        codec: String = "h264",
         frontCamera: Boolean = false,
         audio: Boolean = false,
     ) {
@@ -1926,6 +2060,10 @@ class ContinuityHubController(
             "auto_type_otp" -> {
                 val ok = autoTypeLatestOtp()
                 buildJsonObject { put("ok", ok); put("message", _statusBanner.value) }
+            }
+            "open_command_palette" -> {
+                triggerCommandPalette()
+                buildJsonObject { put("ok", true) }
             }
             "set_focus" -> {
                 val mode = (payload["mode"] as? JsonPrimitive)?.content ?: FocusSyncProtocol.MODE_DND

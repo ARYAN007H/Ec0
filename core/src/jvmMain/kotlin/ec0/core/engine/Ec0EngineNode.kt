@@ -769,11 +769,11 @@ class Ec0EngineNode(
             )
         }
         refreshPinnedPeers()
-        setConnectionState(peerId, EngineConnectionState.CONNECTED)
         val previous = sessionsByPeer.put(peerId, session)
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
         }
+        setConnectionState(peerId, EngineConnectionState.CONNECTED)
 
         // Start background receive loop BEFORE flushing outbox
         sessionExecutor.execute {

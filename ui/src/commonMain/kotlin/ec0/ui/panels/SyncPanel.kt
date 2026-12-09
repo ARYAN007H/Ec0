@@ -22,10 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
@@ -35,6 +37,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +77,9 @@ fun SyncPanel(bridge: UiBridge) {
     val notificationRelayEnabled = remember { bridge.notificationRelayEnabled }.collectAsState()
     val usbTunnelActive by bridge.usbTunnelActive.collectAsState()
     val webDavMountUrl by bridge.webDavMountUrl.collectAsState()
+    val audioSinkActive by bridge.audioSinkActive.collectAsState()
+    val outboxPendingCount by bridge.outboxPendingCount.collectAsState()
+    val universalControlBackend by bridge.universalControlBackend.collectAsState()
     val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
     val linkTelemetry by bridge.linkTelemetry.collectAsState()
 
@@ -213,6 +222,81 @@ fun SyncPanel(bridge: UiBridge) {
                 detail = webDavMountUrl?.let { "Mounted at $it — open directly in Dolphin or Nautilus" }
                     ?: "Expose paired phone storage as a local authenticated WebDAV mount",
             )
+
+            // PipeWire Bidirectional Audio Bridge (Phone -> PC live PCM16 sink)
+            FeatureCard(
+                icon = Icons.Filled.GraphicEq,
+                title = "Phone Audio Sink",
+                live = audioSinkActive,
+                checked = audioSinkActive,
+                onToggle = { bridge.togglePhoneAudioSink() },
+                detail = if (audioSinkActive) {
+                    "Streaming 48 kHz phone audio into Linux PipeWire / PulseAudio speakers"
+                } else {
+                    "Stream phone playback or mic audio directly through your PC speakers via PipeWire"
+                },
+            )
+
+            // Universal Control screen-edge cursor handoff with Wayland portal capability status
+            Card(
+                shape = Ec0Shapes.card,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Universal Control Edge",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Slide PC cursor off an edge to control phone · $universalControlBackend",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    val edges = listOf("off" to "Off", "left" to "Left", "right" to "Right", "top" to "Top", "bottom" to "Bottom")
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        edges.forEachIndexed { idx, (wire, label) ->
+                            SegmentedButton(
+                                selected = settings.universalControlEdge.equals(wire, ignoreCase = true),
+                                onClick = { bridge.setUniversalControlEdge(wire) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, edges.size),
+                            ) {
+                                Text(label, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline Continuity Outbox status badge when items are queued for reconnect
+        if (outboxPendingCount > 0) {
+            Surface(
+                shape = Ec0Shapes.card,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = ec0Colors().warning, modifier = Modifier.size(18.dp))
+                    Text(
+                        "$outboxPendingCount item(s) queued in Continuity Outbox — will auto-deliver on reconnect",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
         }
 
         // Desktop-only: USB-C Direct Tunnel (Tier-0 ultra-low-latency transport)

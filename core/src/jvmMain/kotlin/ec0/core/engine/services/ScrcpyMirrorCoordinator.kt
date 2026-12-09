@@ -269,6 +269,28 @@ class ScrcpyMirrorCoordinator(
         port to tokenHex
     }
 
+    /**
+     * Launches an embedded Zero-ADB H.264 receiver that decodes frames via `ffmpeg`
+     * into latest-wins JPEG byte arrays delivered to [onFrame] so desktop renders
+     * the live phone screen inside a native Compose viewport with touch forwarding.
+     */
+    fun startEmbeddedZeroAdbMirrorReceiver(
+        ffmpegBinary: String = "ffmpeg",
+        onFrame: (ByteArray) -> Unit,
+        onEnded: () -> Unit = {},
+    ): Pair<Int, String> = lock.withLock {
+        stopLocalMirrorLocked()
+        val receiver = EmbeddedMirrorFrameReceiver(
+            ffmpegBinary = ffmpegBinary,
+            onFrame = onFrame,
+            onEnded = onEnded,
+        )
+        val (port, tokenHex) = receiver.start()
+        activeProcess = receiver
+        activeSerial = "embedded-zero-adb:$port"
+        port to tokenHex
+    }
+
     fun handleControlEnvelope(envelope: Ec0Envelope): Boolean {
         val body = envelope.innerBodyObject ?: return false
         return when (envelope.bodyType) {
@@ -427,6 +449,176 @@ class ZeroAdbMirrorReceiver(
         clientSocket = null
         serverSocket = null
         playerProcess = null
+    }
+}
+
+/**
+ * Pure, streaming JPEG frame boundary parser (`SOI = FF D8`, `EOI = FF D9`) used by
+ * [EmbeddedMirrorFrameReceiver] to split `ffmpeg -f image2pipe -vcodec mjpeg` output
+ * into complete individual frames with bounded memory usage.
+ */
+class JpegStreamFrameExtractor(
+    private val maxFrameBytes: Int = 4 * 1024 * 1024,
+    private val onFrame: (ByteArray) -> Unit,
+) {
+    private val buffer = java.io.ByteArrayOutputStream(64 * 1024)
+    private var inFrame = false
+    private var prevByte = -1
+
+    fun feed(data: ByteArray, length: Int = data.size) {
+        for (i in 0 until length) {
+            val b = data[i].toInt() and 0xFF
+            if (!inFrame) {
+                if (prevByte == 0xFF && b == 0xD8) {
+                    buffer.reset()
+                    buffer.write(0xFF)
+                    buffer.write(0xD8)
+                    inFrame = true
+                    prevByte = -1
+                    continue
+                }
+            } else {
+                if (buffer.size() >= maxFrameBytes) {
+                    buffer.reset()
+                    inFrame = false
+                    prevByte = b
+                    continue
+                }
+                buffer.write(b)
+                if (prevByte == 0xFF && b == 0xD9) {
+                    val frame = buffer.toByteArray()
+                    buffer.reset()
+                    inFrame = false
+                    prevByte = -1
+                    onFrame(frame)
+                    continue
+                }
+            }
+            prevByte = b
+        }
+    }
+
+    fun reset() {
+        buffer.reset()
+        inFrame = false
+        prevByte = -1
+    }
+}
+
+/**
+ * Embedded Zero-ADB desktop receiver: authenticates `EC0M` + 16-byte one-shot token,
+ * pipes raw H.264 Annex-B into `ffmpeg` (`image2pipe` MJPEG low-delay), and emits
+ * decoded JPEG frames to [onFrame] for direct rendering inside Compose Desktop.
+ */
+class EmbeddedMirrorFrameReceiver(
+    private val ffmpegBinary: String = "ffmpeg",
+    private val onFrame: (ByteArray) -> Unit,
+    private val onEnded: () -> Unit = {},
+) : RunningProcessHandle {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var serverSocket: java.net.ServerSocket? = null
+    @Volatile private var clientSocket: java.net.Socket? = null
+    @Volatile private var decoderProcess: Process? = null
+    @Volatile private var workerThread: Thread? = null
+
+    override val isAlive: Boolean
+        get() = !closed.get() && (decoderProcess?.isAlive == true || serverSocket?.isClosed == false)
+
+    fun start(): Pair<Int, String> {
+        val tokenBytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val tokenHex = ec0.core.engine.EngineEncoding.encodeHex(tokenBytes)
+        val ss = java.net.ServerSocket().apply {
+            reuseAddress = true
+            soTimeout = 30_000
+            bind(java.net.InetSocketAddress(0))
+        }
+        serverSocket = ss
+        val port = ss.localPort
+        workerThread = Thread({
+            try {
+                val sock = ss.accept()
+                clientSocket = sock
+                sock.tcpNoDelay = true
+                sock.soTimeout = 15_000
+                val input = java.io.DataInputStream(java.io.BufferedInputStream(sock.getInputStream(), 256 * 1024))
+                val magic = ByteArray(4)
+                input.readFully(magic)
+                val expectedMagic = byteArrayOf('E'.code.toByte(), 'C'.code.toByte(), '0'.code.toByte(), 'M'.code.toByte())
+                val receivedToken = ByteArray(16)
+                input.readFully(receivedToken)
+                if (!ec0.core.engine.EngineEncoding.constantTimeEquals(magic, expectedMagic) ||
+                    !ec0.core.engine.EngineEncoding.constantTimeEquals(receivedToken, tokenBytes)
+                ) {
+                    sock.close()
+                    return@Thread
+                }
+
+                val proc = ProcessBuilder(
+                    listOf(
+                        ffmpegBinary,
+                        "-hide_banner",
+                        "-loglevel", "error",
+                        "-fflags", "nobuffer",
+                        "-flags", "low_delay",
+                        "-f", "h264",
+                        "-i", "pipe:0",
+                        "-f", "image2pipe",
+                        "-vcodec", "mjpeg",
+                        "-q:v", "5",
+                        "-",
+                    ),
+                ).start()
+                decoderProcess = proc
+
+                // Drain stderr so ffmpeg never blocks
+                Thread({
+                    runCatching { proc.errorStream.copyTo(java.io.OutputStream.nullOutputStream()) }
+                }, "ec0-mirror-ffmpeg-err").apply { isDaemon = true }.start()
+
+                // Read decoded MJPEG frames from ffmpeg stdout
+                val readerThread = Thread({
+                    val extractor = JpegStreamFrameExtractor(onFrame = onFrame)
+                    val outBuf = ByteArray(64 * 1024)
+                    runCatching {
+                        val stdout = proc.inputStream
+                        while (!closed.get()) {
+                            val n = stdout.read(outBuf)
+                            if (n <= 0) break
+                            extractor.feed(outBuf, n)
+                        }
+                    }
+                }, "ec0-mirror-frame-rx").apply { isDaemon = true }
+                readerThread.start()
+
+                val stdin = java.io.BufferedOutputStream(proc.outputStream, 128 * 1024)
+                val inBuf = ByteArray(64 * 1024)
+                while (!closed.get() && proc.isAlive) {
+                    val read = input.read(inBuf)
+                    if (read <= 0) break
+                    stdin.write(inBuf, 0, read)
+                    stdin.flush()
+                }
+                runCatching { stdin.close() }
+                runCatching { readerThread.join(500) }
+            } catch (_: Exception) {
+                // Stream closed or ffmpeg exited
+            } finally {
+                stop()
+                runCatching { onEnded() }
+            }
+        }, "ec0-embedded-mirror").apply { isDaemon = true }
+        workerThread?.start()
+        return port to tokenHex
+    }
+
+    override fun stop() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { clientSocket?.close() }
+        runCatching { serverSocket?.close() }
+        runCatching { decoderProcess?.destroy() }
+        clientSocket = null
+        serverSocket = null
+        decoderProcess = null
     }
 }
 

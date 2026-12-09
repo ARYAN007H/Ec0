@@ -50,6 +50,7 @@ import ec0.core.engine.protocol.MediaSessionInfo
 import ec0.core.engine.protocol.NotificationActionCommand
 import ec0.core.engine.protocol.NotificationPostInfo
 import ec0.core.engine.protocol.NotificationReplyCommand
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.PresenceBeaconInfo
 import ec0.core.engine.protocol.SidecarStartCommand
 import ec0.core.engine.protocol.SmsMessageRecord
@@ -82,6 +83,7 @@ interface AndroidPlatformCallbacks {
     fun onDismissSystemNotification(notifId: String): Boolean = true
     fun onInjectKeyEvent(event: InputKeyEvent): Boolean = true
     fun onInjectPointerEvent(event: InputPointerEvent): Boolean = true
+    fun onPhoneTouch(command: PhoneTouchCommand): Boolean = false
     fun onCursorHandoff(command: CursorHandoffCommand): Boolean = true
     fun onCameraControlCommand(command: CamDroidControlCommand): CameraStatusInfo? = null
     fun onHotspotControlCommand(command: HotspotControlCommand): HotspotStatusInfo? = null
@@ -180,6 +182,10 @@ class AndroidCompanionRuntime(
 
             override fun onPointerEvent(event: InputPointerEvent) {
                 callbacks.onInjectPointerEvent(event)
+            }
+
+            override fun onPhoneTouch(command: PhoneTouchCommand) {
+                callbacks.onPhoneTouch(command)
             }
         },
         onExecuteCameraCommand = { cmd ->

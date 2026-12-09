@@ -77,6 +77,7 @@ fun SettingsPanel(bridge: UiBridge) {
     val settings by bridge.settings.collectAsState()
     val pairingQr by bridge.smartConnectPairingQr.collectAsState()
     val setupChecks by bridge.setupChecks.collectAsState()
+    val updateStatusText by bridge.updateStatusText.collectAsState()
     var aliasDraft by remember(settings.alias) { mutableStateOf(settings.alias) }
 
     Column(
@@ -498,12 +499,40 @@ fun SettingsPanel(bridge: UiBridge) {
         HealthDiagnosticsCard(bridge)
 
         SettingsCard("About") {
-            Text("ec0 — unified cross-device ecosystem", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "Self-contained continuity suite · Ed25519 + X25519 + ChaCha20-Poly1305 end-to-end encryption · GPL-3.0",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "ec0 v0.2.0 — unified cross-device ecosystem",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Self-contained continuity suite · Ed25519 + X25519 + ChaCha20-Poly1305 end-to-end encryption · GPL-3.0",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    updateStatusText?.takeIf { it.isNotBlank() }?.let { status ->
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                if (bridge.hasDesktopIntegration) {
+                    FilledTonalButton(
+                        onClick = bridge::checkForUpdates,
+                        shape = Ec0Shapes.pill,
+                    ) {
+                        Text("Check for updates", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
     }

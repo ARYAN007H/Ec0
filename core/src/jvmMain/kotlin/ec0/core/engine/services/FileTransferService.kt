@@ -53,6 +53,8 @@ data class TransferProgressSnapshot(
     val failureReason: String? = null,
     val displayName: String = "",
     val savedLocalPath: String? = null,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
 )
 
 class FileTransferService(
@@ -117,6 +119,7 @@ class FileTransferService(
         val sourceFilesById: Map<String, File>,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val streamingActive: AtomicBoolean = AtomicBoolean(false),
+        val receiverVerifiedFileIds: MutableSet<String> = java.util.Collections.synchronizedSet(linkedSetOf()),
     )
 
     private data class IncomingFileState(
@@ -785,12 +788,18 @@ class FileTransferService(
             failTransfer(complete.transferId, "Receiver reported mismatched SHA-256 for ${manifest.relativePath}")
             return
         }
+        ctx.receiverVerifiedFileIds.add(manifest.fileId)
         stateLock.withLock {
             val cur = _transfers.value[complete.transferId] ?: return
             if (cur.state.isTerminal) return
-            val allComplete = cur.completedFiles >= cur.totalFiles
+            val allComplete = ctx.receiverVerifiedFileIds.size >= ctx.offer.files.size
             if (allComplete) {
-                updateSnapshotLocked(cur.copy(state = FileTransferState.COMPLETED))
+                updateSnapshotLocked(
+                    cur.copy(
+                        state = FileTransferState.COMPLETED,
+                        completedFiles = ctx.receiverVerifiedFileIds.size,
+                    ),
+                )
             }
         }
     }
@@ -878,9 +887,29 @@ class FileTransferService(
         }
     }
 
+    private val speedTracker = TransferThroughputTracker()
+
     private fun updateSnapshotLocked(snapshot: TransferProgressSnapshot) {
+        val enriched = when {
+            snapshot.state == FileTransferState.TRANSFERRING -> {
+                val sample = speedTracker.recordProgress(
+                    transferId = snapshot.transferId,
+                    transferredBytes = snapshot.transferredBytes,
+                    totalBytes = snapshot.totalBytes,
+                )
+                snapshot.copy(
+                    speedBytesPerSec = sample.bytesPerSecond.toLong(),
+                    etaSeconds = sample.etaSeconds,
+                )
+            }
+            snapshot.state.isTerminal -> {
+                speedTracker.remove(snapshot.transferId)
+                snapshot.copy(speedBytesPerSec = 0L, etaSeconds = 0L)
+            }
+            else -> snapshot
+        }
         val next = LinkedHashMap(_transfers.value)
-        next[snapshot.transferId] = snapshot
+        next[enriched.transferId] = enriched
         _transfers.value = next
     }
 }

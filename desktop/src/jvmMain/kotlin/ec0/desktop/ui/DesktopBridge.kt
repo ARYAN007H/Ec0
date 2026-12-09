@@ -1185,6 +1185,7 @@ class DesktopBridge(
                     pinned = e.pinned,
                     sensitive = e.isSensitive,
                     timestampMs = e.createdAtMs,
+                    imageBytesB64 = e.imageBytesB64,
                 )
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
@@ -1234,5 +1235,56 @@ class DesktopBridge(
 
     override fun exportRedactedSupportBundle() {
         hub?.exportRedactedSupportBundle()
+    }
+
+    override val embeddedMirrorFrame: StateFlow<ByteArray?> =
+        hub?.embeddedMirrorFrame ?: MutableStateFlow(null)
+
+    override fun sendPhoneTouch(
+        action: String,
+        xPermille: Int,
+        yPermille: Int,
+        endXPermille: Int,
+        endYPermille: Int,
+        durationMs: Int,
+        text: String?,
+    ) {
+        hub?.sendPhoneTouch(
+            ec0.core.engine.protocol.PhoneTouchCommand(
+                action = action,
+                xPermille = xPermille,
+                yPermille = yPermille,
+                endXPermille = endXPermille,
+                endYPermille = endYPermille,
+                durationMs = durationMs,
+                text = text,
+            ),
+        )
+    }
+
+    override fun saveMirrorScreenshot() {
+        hub?.saveMirrorScreenshot()
+    }
+
+    override fun popOutMirrorWindow() {
+        hub?.popOutMirrorWindow()
+    }
+
+    override val commandPaletteTrigger: StateFlow<Long> =
+        hub?.commandPaletteTrigger ?: MutableStateFlow(0L)
+
+    override val outboxPendingCount: StateFlow<Int> =
+        hub?.outboxPendingCount ?: MutableStateFlow(0)
+
+    override val universalControlBackend: StateFlow<String> =
+        hub?.linuxCapabilities?.map { it.universalControlBackendLabel }
+            ?.stateIn(bridgeScope, SharingStarted.Eagerly, "Pointer Edge Watcher")
+            ?: MutableStateFlow("Pointer Edge Watcher")
+
+    override val updateStatusText: StateFlow<String?> =
+        hub?.updateStatusText ?: MutableStateFlow(null)
+
+    override fun checkForUpdates() {
+        hub?.checkForUpdates()
     }
 }

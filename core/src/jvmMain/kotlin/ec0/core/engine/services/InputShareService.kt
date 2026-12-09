@@ -14,6 +14,7 @@ import ec0.core.engine.TokenBucketRateLimiter
 import ec0.core.engine.protocol.InputKeyEvent
 import ec0.core.engine.protocol.InputPointerEvent
 import ec0.core.engine.protocol.InputProtocol
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.transport.Ec0Session
 import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.atomic.AtomicLong
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 interface InputEventSink {
     fun onKeyEvent(event: InputKeyEvent)
     fun onPointerEvent(event: InputPointerEvent)
+    fun onPhoneTouch(command: PhoneTouchCommand) = Unit
 }
 
 class InputShareService(
@@ -104,16 +106,38 @@ class InputShareService(
         return true
     }
 
+    fun sendPhoneTouch(
+        command: PhoneTouchCommand,
+        session: Ec0Session,
+        timestampMs: Long = System.currentTimeMillis(),
+    ) = sendPhoneTouch(command) { body ->
+        session.sendCmd(
+            cmdType = InputProtocol.CMD_PHONE_TOUCH,
+            cmdBody = body,
+            category = InputProtocol.CATEGORY_INPUT,
+            timestampMs = timestampMs,
+        )
+    }
+
+    fun sendPhoneTouch(
+        command: PhoneTouchCommand,
+        sendControl: (JsonObject) -> Unit,
+    ): Boolean {
+        if (!enabled) return false
+        sendControl(command.toJsonObject())
+        return true
+    }
+
     /**
-     * Handles an incoming verified `input_key` or `input_pointer` [Ec0Envelope]
-     * (legacy single-node overload: no capability gating, shared limiter key).
+     * Handles an incoming verified `input_key`, `input_pointer`, or `phone_touch`
+     * [Ec0Envelope] (legacy single-node overload: no capability gating, shared limiter key).
      * Returns `true` if handled by this service.
      */
     fun handleControlEnvelope(envelope: Ec0Envelope): Boolean =
         handleControlEnvelope(peerDeviceId = null, envelope = envelope)
 
     /**
-     * Handles an incoming verified `input_key`/`input_pointer` [Ec0Envelope]
+     * Handles an incoming verified `input_key`/`input_pointer`/`phone_touch` [Ec0Envelope]
      * from [peerDeviceId] with rate limiting + capability scoping applied.
      * Returns `true` if handled by this service (dropped events still count as
      * handled — the service owns the input category).
@@ -121,7 +145,10 @@ class InputShareService(
     fun handleControlEnvelope(peerDeviceId: String?, envelope: Ec0Envelope): Boolean {
         val body = envelope.innerBodyObject ?: return false
         return when (envelope.bodyType) {
-            InputProtocol.CMD_INPUT_KEY, InputProtocol.CMD_INPUT_POINTER -> {
+            InputProtocol.CMD_INPUT_KEY,
+            InputProtocol.CMD_INPUT_POINTER,
+            InputProtocol.CMD_PHONE_TOUCH,
+            -> {
                 if (!enabled) return true
                 if (peerDeviceId != null && !capabilityGate(peerDeviceId)) {
                     capabilityDenyCount.incrementAndGet()
@@ -131,10 +158,10 @@ class InputShareService(
                     rateLimitedDropCount.incrementAndGet()
                     return true
                 }
-                if (envelope.bodyType == InputProtocol.CMD_INPUT_KEY) {
-                    sink.onKeyEvent(InputKeyEvent.fromJsonObject(body))
-                } else {
-                    sink.onPointerEvent(InputPointerEvent.fromJsonObject(body))
+                when (envelope.bodyType) {
+                    InputProtocol.CMD_INPUT_KEY -> sink.onKeyEvent(InputKeyEvent.fromJsonObject(body))
+                    InputProtocol.CMD_INPUT_POINTER -> sink.onPointerEvent(InputPointerEvent.fromJsonObject(body))
+                    InputProtocol.CMD_PHONE_TOUCH -> sink.onPhoneTouch(PhoneTouchCommand.fromJsonObject(body))
                 }
                 true
             }

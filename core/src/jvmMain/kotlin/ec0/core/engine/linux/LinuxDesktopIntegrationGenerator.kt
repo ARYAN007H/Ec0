@@ -73,6 +73,9 @@ sealed class Ec0CliCommand {
         val mediaPositionSec: Long = 0L,
     ) : Ec0CliCommand()
 
+    /** Global Linux desktop shortcut trigger: pops open the Quick Command Palette in running ec0. */
+    data object OpenCommandPalette : Ec0CliCommand()
+
     companion object {
         fun parse(args: Array<String>): Ec0CliCommand = parse(args.toList())
 
@@ -249,6 +252,7 @@ sealed class Ec0CliCommand {
                 "--daemon", "-d" -> RunDaemon
                 "--status" -> DaemonStatus
                 "--auto-type-otp" -> AutoTypeOtp
+                "--command-palette", "--palette" -> OpenCommandPalette
                 "--mount-vfs" -> MountVfs(unmount = args.getOrNull(1) == "--unmount")
                 "--focus" -> {
                     val mode = args.getOrNull(1)?.trim()?.lowercase()

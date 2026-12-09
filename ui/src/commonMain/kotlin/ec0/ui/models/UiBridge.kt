@@ -351,4 +351,39 @@ interface UiBridge {
     val diagnosticChecks: StateFlow<List<DiagnosticCheckUi>> get() = MutableStateFlow(emptyList())
     fun runHealthDiagnostics() {}
     fun exportRedactedSupportBundle() {}
+
+    // ---- Wave 2 Production Upgrades ----
+
+    /** Live JPEG frame stream for the embedded Zero-ADB interactive Mirror Viewport. */
+    val embeddedMirrorFrame: StateFlow<ByteArray?> get() = MutableStateFlow(null)
+
+    /** Injects normalized permille (0..1000) touch/swipe/navigation/text into the mirrored phone. */
+    fun sendPhoneTouch(
+        action: String,
+        xPermille: Int = 500,
+        yPermille: Int = 500,
+        endXPermille: Int = 500,
+        endYPermille: Int = 500,
+        durationMs: Int = 60,
+        text: String? = null,
+    ) {}
+
+    /** Saves the current embedded mirror frame as a JPEG screenshot in Downloads. */
+    fun saveMirrorScreenshot() {}
+
+    /** Re-launches the active Zero-ADB mirror stream in an external ffplay window. */
+    fun popOutMirrorWindow() {}
+
+    /** Monotonic trigger incremented when tray or `--command-palette` requests the Quick Command Palette. */
+    val commandPaletteTrigger: StateFlow<Long> get() = MutableStateFlow(0L)
+
+    /** Pending offline-queued actions waiting to auto-deliver on reconnect. */
+    val outboxPendingCount: StateFlow<Int> get() = MutableStateFlow(0)
+
+    /** Active Linux Universal Control backend label (e.g. XDG InputCapture Portal / Pointer Edge Watcher). */
+    val universalControlBackend: StateFlow<String> get() = MutableStateFlow("Pointer Edge Watcher")
+
+    /** Opt-in GitHub Releases update check result text (null until checked). */
+    val updateStatusText: StateFlow<String?> get() = MutableStateFlow(null)
+    fun checkForUpdates() {}
 }

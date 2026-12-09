@@ -148,10 +148,10 @@ data class SettingsState(
     val mirrorAudio: Boolean = true,
     val mirrorTurnScreenOff: Boolean = false,
     val mirrorRotation: String = "auto",
-    /** Continuity Camera default capture profile. */
+    /** Continuity Camera default capture profile (hardware H.264 default with automatic MJPEG fallback). */
     val cameraResolution: String = "1080p",
     val cameraFps: Int = 30,
-    val cameraCodec: String = "mjpeg",
+    val cameraCodec: String = "h264",
     /** Desktop→phone notification relay policy. */
     val notifRelayEnabled: Boolean = false,
     val notifRelayDisabledApps: Set<String> = emptySet(),
@@ -200,6 +200,7 @@ data class ClipboardShelfItemUi(
     val pinned: Boolean,
     val sensitive: Boolean,
     val timestampMs: Long,
+    val imageBytesB64: String? = null,
 )
 
 /** Feature #12: Non-intrusive clipboard arrival toast with 1-click Undo. */

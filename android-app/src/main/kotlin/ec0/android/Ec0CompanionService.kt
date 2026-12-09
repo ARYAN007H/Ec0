@@ -79,7 +79,9 @@ import ec0.core.engine.protocol.InputPointerEvent
 import ec0.core.engine.protocol.MediaControlCommand
 import ec0.core.engine.protocol.MediaSessionInfo
 import ec0.core.engine.protocol.NotificationActionCommand
+import ec0.core.engine.protocol.NotificationPostInfo
 import ec0.core.engine.protocol.NotificationReplyCommand
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.PresenceBeaconInfo
 import ec0.core.engine.protocol.ProximitySecurityProtocol
 import ec0.core.engine.protocol.ScrcpyMirrorStartCommand
@@ -176,16 +178,36 @@ class AndroidHonestPlatformCallbacks(
     private val mediaLog = Logger.getLogger("ec0.android.media")
     private val proLog = Logger.getLogger("ec0.android.pro")
 
+    private val audioCaptureStreamer = Ec0AudioCaptureStreamer(appContext)
+
     @Volatile
     private var currentAudioRoute: AudioRouteStatusInfo = AudioRouteStatusInfo(active = false, mode = "idle")
 
     override fun onApplyRemoteClipboard(item: ClipboardItem): Boolean {
         if (clipboardSyncGate?.enabled == false) return false
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        if (item.mime.startsWith("image/", ignoreCase = true)) {
+            return runCatching {
+                val ext = if (item.mime.contains("jpeg", ignoreCase = true)) "jpg" else "png"
+                val dir = File(appContext.cacheDir, "shared_clipboard").apply { mkdirs() }
+                val outFile = File(dir, "ec0_clip_${item.sha256Hex.take(12)}.$ext")
+                outFile.writeBytes(item.bytes)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    outFile,
+                )
+                val clip = ClipData.newUri(appContext.contentResolver, "ec0 image", uri)
+                cm.setPrimaryClip(clip)
+                clipboardEchoGuard?.lastAppliedFromDesktopSha256 = item.sha256Hex
+                runCatching { onClipboardShelfRecord(item) }
+                true
+            }.getOrDefault(false)
+        }
         if (!item.mime.startsWith("text/", ignoreCase = true)) return false
         val text = runCatching { item.asUtf8Text() }.getOrNull() ?: return false
         return runCatching {
-            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: return false
             val clip = ClipData.newPlainText("ec0", text)
             if (item.isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 clip.description.extras = PersistableBundle().apply {
@@ -210,10 +232,20 @@ class AndroidHonestPlatformCallbacks(
     override fun onDismissSystemNotification(notifId: String): Boolean =
         Ec0NotificationListener.dismissSystemNotification(notifId)
 
-    override fun onInjectKeyEvent(event: InputKeyEvent): Boolean = false
+    override fun onInjectKeyEvent(event: InputKeyEvent): Boolean {
+        val text = event.text ?: return false
+        return if (event.action == ec0.core.engine.protocol.InputProtocol.KEY_ACTION_COMMIT_TEXT) {
+            Ec0UniversalControlAccessibilityService.commitText(text)
+        } else {
+            false
+        }
+    }
 
     override fun onInjectPointerEvent(event: InputPointerEvent): Boolean =
         Ec0UniversalControlAccessibilityService.onRemotePointerEvent(event)
+
+    override fun onPhoneTouch(command: PhoneTouchCommand): Boolean =
+        Ec0UniversalControlAccessibilityService.onPhoneTouchCommand(command)
 
     override fun onCursorHandoff(command: CursorHandoffCommand): Boolean =
         Ec0UniversalControlAccessibilityService.onCursorHandoff(command)
@@ -281,25 +313,54 @@ class AndroidHonestPlatformCallbacks(
 
     override fun onAudioRouteCommand(command: AudioRouteCommand): AudioRouteStatusInfo {
         val next = when (command.action) {
-            AudioRoutingProtocol.ACTION_START_CALL_AUDIO -> AudioRouteStatusInfo(
-                active = true,
-                mode = "call_duplex",
-                codec = command.codec,
-                sampleRateHz = command.sampleRateHz,
-                channels = command.channels,
-            )
-            AudioRoutingProtocol.ACTION_START_MEDIA_SINK -> AudioRouteStatusInfo(
-                active = true,
-                mode = "media_sink",
-                codec = command.codec,
-                sampleRateHz = command.sampleRateHz,
-                channels = command.channels,
-            )
+            AudioRoutingProtocol.ACTION_START_CALL_AUDIO -> {
+                val started = if (!command.streamHost.isNullOrBlank() && command.streamPort > 0 && !command.streamTokenHex.isNullOrBlank()) {
+                    audioCaptureStreamer.start(
+                        host = command.streamHost!!,
+                        port = command.streamPort,
+                        tokenHex = command.streamTokenHex!!,
+                        sampleRateHz = command.sampleRateHz,
+                        channels = command.channels,
+                    )
+                } else {
+                    true
+                }
+                AudioRouteStatusInfo(
+                    active = started,
+                    mode = if (started) "call_duplex" else "idle",
+                    codec = command.codec,
+                    sampleRateHz = command.sampleRateHz,
+                    channels = command.channels,
+                )
+            }
+            AudioRoutingProtocol.ACTION_START_MEDIA_SINK -> {
+                val started = if (!command.streamHost.isNullOrBlank() && command.streamPort > 0 && !command.streamTokenHex.isNullOrBlank()) {
+                    audioCaptureStreamer.start(
+                        host = command.streamHost!!,
+                        port = command.streamPort,
+                        tokenHex = command.streamTokenHex!!,
+                        sampleRateHz = command.sampleRateHz,
+                        channels = command.channels,
+                    )
+                } else {
+                    true
+                }
+                AudioRouteStatusInfo(
+                    active = started,
+                    mode = if (started) "media_sink" else "idle",
+                    codec = command.codec,
+                    sampleRateHz = command.sampleRateHz,
+                    channels = command.channels,
+                )
+            }
             AudioRoutingProtocol.ACTION_STOP_CALL_AUDIO,
-            AudioRoutingProtocol.ACTION_STOP_MEDIA_SINK -> AudioRouteStatusInfo(
-                active = false,
-                mode = "idle",
-            )
+            AudioRoutingProtocol.ACTION_STOP_MEDIA_SINK -> {
+                audioCaptureStreamer.stop()
+                AudioRouteStatusInfo(
+                    active = false,
+                    mode = "idle",
+                )
+            }
             else -> currentAudioRoute
         }
         currentAudioRoute = next

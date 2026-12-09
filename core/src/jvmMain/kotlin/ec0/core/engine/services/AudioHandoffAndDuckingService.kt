@@ -96,6 +96,7 @@ class AudioHandoffService(
     private val lock = ReentrantLock()
     private var loadedSinkModuleId: Int? = null
     private var loadedSourceModuleId: Int? = null
+    private var activePcmReceiver: PhoneAudioStreamReceiver? = null
 
     /** Optional post-construction handler used by AndroidCompanionRuntime to apply remote audio commands. */
     @Volatile
@@ -189,12 +190,34 @@ class AudioHandoffService(
         } else {
             AudioRoutingProtocol.ACTION_START_MEDIA_SINK
         }
+
+        // Start a real token-authenticated PipeWire/PulseAudio PCM receiver when a session is present
+        var receiverPort = 0
+        var receiverToken: String? = null
+        var receiverHost: String? = null
+        if (session != null && !session.isClosed) {
+            runCatching {
+                val receiver = PhoneAudioStreamReceiver(
+                    sampleRateHz = sampleRateHz,
+                    channels = channels,
+                )
+                val (port, token) = receiver.start()
+                activePcmReceiver = receiver
+                receiverPort = port
+                receiverToken = token
+                receiverHost = ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses().firstOrNull()
+            }
+        }
+
         val cmd = AudioRouteCommand(
             action = cmdAction,
             codec = "pcm_s16le",
             sampleRateHz = sampleRateHz,
             channels = channels,
             duplex = mode == "call_duplex",
+            streamHost = receiverHost,
+            streamPort = receiverPort,
+            streamTokenHex = receiverToken,
         )
         var wireSent = false
         if (session != null && !session.isClosed) {
@@ -209,7 +232,7 @@ class AudioHandoffService(
             }.getOrDefault(false)
         }
 
-        val routeStarted = loadedSinkModuleId != null || wireSent
+        val routeStarted = loadedSinkModuleId != null || activePcmReceiver != null || wireSent
         val next = if (routeStarted) {
             AudioRouteStatusInfo(
                 active = true,
@@ -238,6 +261,8 @@ class AudioHandoffService(
         nowMs: Long,
     ): AudioRouteStatusInfo {
         val prevMode = _status.value.mode
+        runCatching { activePcmReceiver?.close() }
+        activePcmReceiver = null
         loadedSinkModuleId?.let { id ->
             runCatching { launcher.runBlockingCommand(listOf(pactlBinary, "unload-module", id.toString()), 2_000L) }
         }
@@ -311,5 +336,132 @@ class AudioHandoffService(
             EncryptedIdentityStore.ensureDirectoryPermissions(dir)
             return dir
         }
+    }
+}
+
+/**
+ * Token-authenticated desktop PipeWire / PulseAudio PCM playback bridge.
+ *
+ * Listens on an ephemeral TCP port, validates a 4-byte magic (`EC0A`) + 16-byte
+ * one-shot token delivered over the encrypted ec0 control session, and pipes
+ * incoming raw S16LE PCM frames into `pw-cat --playback` (falling back to `pacat`)
+ * or into a custom [pcmConsumerFactory] for deterministic JVM unit tests.
+ */
+class PhoneAudioStreamReceiver(
+    val sampleRateHz: Int = 48_000,
+    val channels: Int = 2,
+    private val pcmConsumerFactory: (() -> java.io.OutputStream)? = null,
+    private val playbackCommands: List<List<String>> = listOf(
+        listOf(
+            "pw-cat",
+            "--playback",
+            "--raw",
+            "--rate", sampleRateHz.toString(),
+            "--channels", channels.toString(),
+            "--format", "s16",
+            "--media-name", "ec0 Phone Audio",
+            "-",
+        ),
+        listOf(
+            "pacat",
+            "--playback",
+            "--rate=$sampleRateHz",
+            "--channels=$channels",
+            "--format=s16le",
+            "--stream-name=ec0 Phone Audio",
+        ),
+    ),
+) : Closeable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var serverSocket: java.net.ServerSocket? = null
+    @Volatile private var clientSocket: java.net.Socket? = null
+    @Volatile private var playbackProcess: Process? = null
+    @Volatile private var workerThread: Thread? = null
+
+    val isAlive: Boolean
+        get() = !closed.get() && (playbackProcess?.isAlive == true || serverSocket?.isClosed == false)
+
+    fun start(): Pair<Int, String> {
+        val tokenBytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val tokenHex = ec0.core.engine.EngineEncoding.encodeHex(tokenBytes)
+        val ss = java.net.ServerSocket().apply {
+            reuseAddress = true
+            soTimeout = 30_000
+            bind(java.net.InetSocketAddress(0))
+        }
+        serverSocket = ss
+        val port = ss.localPort
+        workerThread = Thread({
+            try {
+                while (!closed.get()) {
+                    val sock = try {
+                        ss.accept()
+                    } catch (_: java.net.SocketTimeoutException) {
+                        continue
+                    }
+                    sock.tcpNoDelay = true
+                    sock.soTimeout = 15_000
+                    val input = java.io.DataInputStream(java.io.BufferedInputStream(sock.getInputStream(), 32 * 1024))
+                    val magic = ByteArray(4)
+                    val receivedToken = ByteArray(16)
+                    val authOk = runCatching {
+                        input.readFully(magic)
+                        input.readFully(receivedToken)
+                        val expectedMagic = byteArrayOf('E'.code.toByte(), 'C'.code.toByte(), '0'.code.toByte(), 'A'.code.toByte())
+                        ec0.core.engine.EngineEncoding.constantTimeEquals(magic, expectedMagic) &&
+                            ec0.core.engine.EngineEncoding.constantTimeEquals(receivedToken, tokenBytes)
+                    }.getOrDefault(false)
+                    if (!authOk) {
+                        runCatching { sock.close() }
+                        continue
+                    }
+                    clientSocket = sock
+                    val outStream: java.io.OutputStream = pcmConsumerFactory?.invoke() ?: spawnPlaybackProcess() ?: break
+                    val bufferedOut = java.io.BufferedOutputStream(outStream, 16 * 1024)
+                    val buf = ByteArray(8192)
+                    while (!closed.get()) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        bufferedOut.write(buf, 0, n)
+                        bufferedOut.flush()
+                    }
+                    runCatching { bufferedOut.close() }
+                    break
+                }
+            } catch (_: Exception) {
+                // Socket closed or audio backend stopped
+            } finally {
+                close()
+            }
+        }, "ec0-phone-audio-rx").apply { isDaemon = true }
+        workerThread?.start()
+        return port to tokenHex
+    }
+
+    private fun spawnPlaybackProcess(): java.io.OutputStream? {
+        for (argv in playbackCommands) {
+            val proc = runCatching {
+                ProcessBuilder(argv).redirectErrorStream(true).start()
+            }.getOrNull() ?: continue
+            // Brief liveness check so missing/broken PipeWire sink falls back to pacat cleanly
+            Thread.sleep(40L)
+            if (!proc.isAlive) continue
+            playbackProcess = proc
+            Thread({
+                runCatching { proc.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) }
+            }, "ec0-audio-sink-log").apply { isDaemon = true }.start()
+            return proc.outputStream
+        }
+        return null
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { clientSocket?.close() }
+        runCatching { serverSocket?.close() }
+        runCatching { playbackProcess?.destroy() }
+        clientSocket = null
+        serverSocket = null
+        playbackProcess = null
     }
 }

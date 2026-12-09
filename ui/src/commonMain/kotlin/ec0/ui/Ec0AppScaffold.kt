@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,7 @@ import ec0.ui.theme.Ec0Theme
 import ec0.ui.theme.ec0Colors
 import ec0.ui.widgets.ClipboardArrivalToast
 import ec0.ui.widgets.CommandPaletteOverlay
+import ec0.ui.widgets.MirrorViewportOverlay
 
 enum class Section(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Home),
@@ -108,8 +110,16 @@ fun Ec0App(
     val trustedPeerCount by bridge.trustedPeerCount.collectAsState()
     val pairingQrAvailable = bridge.pairingQr.collectAsState().value != null
     val clipboardToast by bridge.clipboardToast.collectAsState()
+    val embeddedMirrorFrame by bridge.embeddedMirrorFrame.collectAsState()
+    val commandPaletteTrigger by bridge.commandPaletteTrigger.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
     var paletteOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(commandPaletteTrigger) {
+        if (commandPaletteTrigger > 0L) {
+            paletteOpen = true
+        }
+    }
 
     val activeTransferCount = transfers.count {
         it.state == TransferState.RUNNING || it.state == TransferState.PENDING
@@ -251,6 +261,14 @@ fun Ec0App(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(20.dp),
+                    )
+                }
+
+                // Embedded Zero-ADB interactive Mirror Viewport
+                if (embeddedMirrorFrame != null) {
+                    MirrorViewportOverlay(
+                        bridge = bridge,
+                        onStop = bridge::stopScreenMirror,
                     )
                 }
 

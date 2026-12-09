@@ -23,10 +23,17 @@ class ContinuitySystemTray(
     private val controller: ContinuityTrayController,
     private val onQuit: () -> Unit,
     private val onSendClipboard: () -> Unit,
+    private val onOpenCommandPalette: () -> Unit = {},
+    private val onToggleMirror: () -> Unit = {},
+    private val onToggleWebcam: () -> Unit = {},
+    private val onRingPhone: () -> Unit = {},
     private val iconResourcePath: String = "/ec0.png",
     private val logger: Logger = Logger.getLogger("ContinuitySystemTray"),
 ) {
     private var trayIcon: TrayIcon? = null
+    private var statusMenuItem: MenuItem? = null
+    private var mirrorMenuItem: MenuItem? = null
+    private var webcamMenuItem: MenuItem? = null
 
     /**
      * Adds the tray icon. Returns `true` when attached, `false` when the
@@ -42,15 +49,40 @@ class ContinuitySystemTray(
             return false
         }
         try {
+            val statusItem = MenuItem("ec0 — waiting for paired phone").apply { isEnabled = false }
+            val mirrorItem = MenuItem("Start Screen Mirror").apply {
+                addActionListener { onToggleMirror() }
+            }
+            val webcamItem = MenuItem("Start Continuity Camera").apply {
+                addActionListener { onToggleWebcam() }
+            }
+            statusMenuItem = statusItem
+            mirrorMenuItem = mirrorItem
+            webcamMenuItem = webcamItem
+
             val popup = PopupMenu().apply {
-                add(MenuItem("Show dashboard").apply {
-                    addActionListener { controller.setWindowVisible(true) }
+                add(statusItem)
+                addSeparator()
+                add(MenuItem("Open Command Palette").apply {
+                    addActionListener {
+                        controller.setWindowVisible(true)
+                        onOpenCommandPalette()
+                    }
                 })
-                add(MenuItem("Send clipboard").apply {
+                add(MenuItem("Show / Hide Dashboard").apply {
+                    addActionListener { controller.setWindowVisible(!controller.windowVisible.value) }
+                })
+                addSeparator()
+                add(mirrorItem)
+                add(webcamItem)
+                add(MenuItem("Ring Phone").apply {
+                    addActionListener { onRingPhone() }
+                })
+                add(MenuItem("Send Clipboard Now").apply {
                     addActionListener { onSendClipboard() }
                 })
                 addSeparator()
-                add(MenuItem("Quit").apply {
+                add(MenuItem("Quit ec0").apply {
                     addActionListener { onQuit() }
                 })
             }
@@ -77,12 +109,25 @@ class ContinuitySystemTray(
         }
     }
 
-    /** Dynamically refreshes the tray tooltip (e.g. live peer name & battery %). */
+    /** Dynamically refreshes the tray tooltip and status header (e.g. live peer name & battery %). */
     fun updateTooltip(text: String) {
         val icon = trayIcon ?: return
         val safe = text.take(128)
         EventQueue.invokeLater {
-            runCatching { icon.toolTip = safe }
+            runCatching {
+                icon.toolTip = safe
+                statusMenuItem?.label = safe
+            }
+        }
+    }
+
+    /** Updates dynamic toggle labels in the tray menu for active Mirror/Webcam state. */
+    fun updateActionStates(mirrorRunning: Boolean, webcamRunning: Boolean) {
+        EventQueue.invokeLater {
+            runCatching {
+                mirrorMenuItem?.label = if (mirrorRunning) "Stop Screen Mirror" else "Start Screen Mirror"
+                webcamMenuItem?.label = if (webcamRunning) "Stop Continuity Camera" else "Start Continuity Camera"
+            }
         }
     }
 
@@ -92,6 +137,9 @@ class ContinuitySystemTray(
             runCatching { SystemTray.getSystemTray().remove(icon) }
         }
         trayIcon = null
+        statusMenuItem = null
+        mirrorMenuItem = null
+        webcamMenuItem = null
     }
 
     private fun loadIcon(): Image? = runCatching {

@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Optional runtime permission for PipeWire Phone Audio Sink / call audio streaming. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Scoped package visibility: ONLY launcher apps for Virtual Display App Streaming (never QUERY_ALL_PACKAGES). -->
     <queries>
@@ -116,5 +118,16 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/ec0_accessibility_config" />
         </service>
+
+        <!-- FileProvider for pasting synced PNG/JPEG images directly into Android's system clipboard. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/ec0_file_paths" />
+        </provider>
     </application>
 </manifest>

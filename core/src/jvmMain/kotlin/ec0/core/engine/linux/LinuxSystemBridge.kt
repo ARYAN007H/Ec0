@@ -99,6 +99,10 @@ data class LinuxSystemCapabilities(
     val hasXdotool: Boolean = false,
     val hasFfmpeg: Boolean = false,
     val hasFfplay: Boolean = false,
+    val hasPwCat: Boolean = false,
+    val hasXdgDesktopPortal: Boolean = false,
+    val hasInputCapturePortal: Boolean = false,
+    val hasLibei: Boolean = false,
 ) {
     val clipboardReady: Boolean
         get() = when (displayServer) {
@@ -121,6 +125,17 @@ data class LinuxSystemCapabilities(
             LinuxDisplayServer.WAYLAND -> uinputWritable || hasYdotool
             LinuxDisplayServer.X11 -> uinputWritable || hasXdotool || hasYdotool
             LinuxDisplayServer.HEADLESS -> uinputWritable
+        }
+
+    val universalControlBackendLabel: String
+        get() = when {
+            displayServer == LinuxDisplayServer.WAYLAND && hasInputCapturePortal && hasLibei ->
+                "Wayland Portal (InputCapture + libei)"
+            displayServer == LinuxDisplayServer.WAYLAND && hasXdgDesktopPortal ->
+                "Wayland Portal (RemoteDesktop)"
+            displayServer == LinuxDisplayServer.X11 ->
+                "X11 Pointer Edge Barrier"
+            else -> "Pointer Edge Watcher"
         }
 
     val remoteInputBackendLabel: String
@@ -189,12 +204,19 @@ class LinuxEnvironmentProbe(
         val display = detectDisplayServer()
         val hasWlCopy = binaryLocator("wl-copy") && binaryLocator("wl-paste")
         val hasXclip = binaryLocator("xclip")
+        val hasGdbus = binaryLocator("gdbus")
+        val hasPortal = hasGdbus && probePortalInterface("org.freedesktop.portal.RemoteDesktop")
+        val hasInputCapture = hasGdbus && probePortalInterface("org.freedesktop.portal.InputCapture")
+        val hasLibei = File("/usr/lib/libei.so.1").exists() ||
+            File("/usr/lib64/libei.so.1").exists() ||
+            File("/usr/lib/x86_64-linux-gnu/libei.so.1").exists() ||
+            File("/usr/lib/aarch64-linux-gnu/libei.so.1").exists()
         return LinuxSystemCapabilities(
             displayServer = display,
             hasWlClipboard = hasWlCopy,
             hasXclip = hasXclip,
             hasNotifySend = binaryLocator("notify-send"),
-            hasGdbus = binaryLocator("gdbus"),
+            hasGdbus = hasGdbus,
             hasAdb = binaryLocator("adb"),
             hasScrcpy = binaryLocator("scrcpy"),
             hasCamDroidCli = binaryLocator("camdroid"),
@@ -205,8 +227,24 @@ class LinuxEnvironmentProbe(
             hasXdotool = binaryLocator("xdotool"),
             hasFfmpeg = binaryLocator("ffmpeg"),
             hasFfplay = binaryLocator("ffplay"),
+            hasPwCat = binaryLocator("pw-cat"),
+            hasXdgDesktopPortal = hasPortal,
+            hasInputCapturePortal = hasInputCapture,
+            hasLibei = hasLibei,
         )
     }
+
+    private fun probePortalInterface(iface: String): Boolean = runCatching {
+        val res = SystemBinaryCommandExecutor.execute(
+            listOf(
+                "gdbus", "introspect", "--session",
+                "--dest", "org.freedesktop.portal.Desktop",
+                "--object-path", "/org/freedesktop/portal/desktop",
+            ),
+            timeoutMs = 1_200L,
+        )
+        res.exitCode == 0 && res.stdoutUtf8.contains(iface)
+    }.getOrDefault(false)
 }
 
 /**

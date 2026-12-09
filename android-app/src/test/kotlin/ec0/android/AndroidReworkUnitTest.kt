@@ -122,4 +122,18 @@ class AndroidReworkUnitTest {
         assertEquals("Aryan's OnePlus", preserved.alias)
         assertEquals(DeviceType.MOBILE, preserved.deviceType)
     }
+
+    @Test
+    fun phoneTouchMapperClampsPermilleToScreenBounds() {
+        assertEquals(0f, PhoneTouchMapper.permilleToPixel(0, 1080), 0.01f)
+        assertEquals(539.5f, PhoneTouchMapper.permilleToPixel(500, 1080), 0.01f)
+        assertEquals(1079f, PhoneTouchMapper.permilleToPixel(1000, 1080), 0.01f)
+        assertEquals(0f, PhoneTouchMapper.permilleToPixel(-200, 1080), 0.01f)
+        assertEquals(1079f, PhoneTouchMapper.permilleToPixel(2500, 1080), 0.01f)
+    }
+
+    @Test
+    fun settingsStateDefaultsToHardwareH264CameraCodec() {
+        assertEquals("h264", SettingsState().cameraCodec)
+    }
 }

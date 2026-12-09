@@ -27,6 +27,10 @@ fun main(args: Array<String>) {
         Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli()
         Ec0CliCommand.DaemonStatus -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("status"))
         Ec0CliCommand.AutoTypeOtp -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("auto_type_otp"))
+        Ec0CliCommand.OpenCommandPalette -> {
+            val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("open_command_palette")
+            if (code == 0) exitProcess(0) else runApp()
+        }
         is Ec0CliCommand.MountVfs -> exitProcess(
             Ec0HeadlessDaemon.sendIpcCommandAndPrint(
                 command = if (cmd.unmount) "unmount_vfs" else "mount_vfs",

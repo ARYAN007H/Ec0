@@ -458,8 +458,8 @@ class AndroidAppState(
             ),
             SetupCheckItem(
                 id = "accessibility",
-                title = "Universal Control Cursor",
-                subtitle = if (accessibilityOk) "Gesture receiver active for PC mouse handoff" else "Optional: enable gesture-only service to slide PC mouse onto phone",
+                title = "Touch & Universal Control",
+                subtitle = if (accessibilityOk) "Active for Zero-ADB Mirror touch control & PC cursor handoff" else "Enable gesture service for Zero-ADB Mirror touch control & Universal Control",
                 ready = accessibilityOk,
                 actionLabel = if (accessibilityOk) null else "Configure",
             ),
@@ -650,6 +650,7 @@ class AndroidAppState(
                         pinned = e.pinned,
                         sensitive = e.isSensitive,
                         timestampMs = e.createdAtMs,
+                        imageBytesB64 = e.imageBytesB64,
                     )
                 }
             }.stateIn(scope, SharingStarted.Eagerly, emptyList())

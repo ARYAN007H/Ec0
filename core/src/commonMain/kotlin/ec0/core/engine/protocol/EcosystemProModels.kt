@@ -61,12 +61,21 @@ data class AudioRouteCommand(
     val sampleRateHz: Int = 48_000,
     val channels: Int = 1,
     val duplex: Boolean = true,
+    val streamHost: String? = null,
+    val streamPort: Int = 0,
+    val streamTokenHex: String? = null,
 ) {
     init {
         require(action in AudioRoutingProtocol.VALID_ACTIONS) { "Unsupported audio route action: '$action'" }
         require(codec in AudioRoutingProtocol.VALID_CODECS) { "Unsupported audio codec: '$codec'" }
         require(sampleRateHz in AudioRoutingProtocol.VALID_SAMPLE_RATES) { "Unsupported sample rate: $sampleRateHz" }
         require(channels in 1..2) { "Audio channels must be 1 or 2 (got $channels)" }
+        require(streamPort in 0..65535) { "Audio streamPort out of range: $streamPort" }
+        if (streamTokenHex != null) {
+            require(streamTokenHex.length in 16..128 && streamTokenHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                "Invalid audio streamTokenHex"
+            }
+        }
     }
 
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -75,6 +84,9 @@ data class AudioRouteCommand(
         put("codec", codec)
         put("duplex", duplex)
         put("sample_rate_hz", sampleRateHz)
+        if (!streamHost.isNullOrBlank()) put("stream_host", streamHost.take(128))
+        if (streamPort > 0) put("stream_port", streamPort)
+        if (!streamTokenHex.isNullOrBlank()) put("stream_token", streamTokenHex.lowercase())
     }
 
     companion object {
@@ -85,6 +97,9 @@ data class AudioRouteCommand(
             sampleRateHz = (obj["sample_rate_hz"] as? JsonPrimitive)?.intOrNull ?: 48_000,
             channels = (obj["channels"] as? JsonPrimitive)?.intOrNull ?: 1,
             duplex = (obj["duplex"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            streamHost = (obj["stream_host"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            streamPort = (obj["stream_port"] as? JsonPrimitive)?.intOrNull ?: 0,
+            streamTokenHex = (obj["stream_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
         )
     }
 }
@@ -719,4 +734,5 @@ data class ClipboardShelfEntry(
     val pinned: Boolean = false,
     val createdAtMs: Long,
     val expiresAtMs: Long? = null,
+    val imageBytesB64: String? = null,
 )

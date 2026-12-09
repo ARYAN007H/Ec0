@@ -183,6 +183,14 @@ internal class HardwareH264Encoder(
                 setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.iFrameIntervalSec)
+                setInteger(
+                    MediaFormat.KEY_BITRATE_MODE,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                )
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                }
             }
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
@@ -369,7 +377,7 @@ class Ec0CameraStreamer(
     private var frontCameraRequested: Boolean = false
 
     @Volatile
-    private var activeCodec: String = "mjpeg"
+    private var activeCodec: String = "h264"
 
     @Volatile
     private var liveSource: CameraXFrameSource? = null

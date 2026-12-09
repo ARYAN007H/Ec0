@@ -82,11 +82,46 @@ fun runApp() {
             runCatching { hub.close() }
             quitRef.get().invoke()
         },
-        onSendClipboard = { hub.setAutoSyncClipboard(true) },
+        onSendClipboard = { hub.syncLocalClipboardNow() },
+        onOpenCommandPalette = { hub.triggerCommandPalette() },
+        onToggleMirror = {
+            if (hub.node.scrcpyCoordinator.isMirroring) {
+                hub.stopScreenMirror()
+            } else {
+                val s = appState.settings.value
+                hub.startScreenMirror(
+                    maxFps = s.mirrorMaxFps,
+                    bitrateKbps = s.mirrorBitrateMbps * 1_000,
+                    audioEnabled = s.mirrorAudio,
+                    turnScreenOff = s.mirrorTurnScreenOff,
+                )
+            }
+        },
+        onToggleWebcam = {
+            if (hub.cameraStatus.value.state == ec0.core.engine.protocol.CameraStreamState.STREAMING) {
+                hub.stopContinuityCamera()
+            } else {
+                val s = appState.settings.value
+                hub.startContinuityCamera(
+                    host = "",
+                    resolution = s.cameraResolution,
+                    fps = s.cameraFps,
+                    codec = s.cameraCodec,
+                )
+            }
+        },
+        onRingPhone = { hub.triggerFindMyPhone(!hub.findMyRinging.value) },
     )
     systemTray.attach()
     scope.launch {
         appState.settings.collect { trayController.setMinimizeToTrayOnClose(it.minimizeToTray) }
+    }
+    scope.launch {
+        hub.commandPaletteTrigger.collect { trigger ->
+            if (trigger > 0L) {
+                trayController.setWindowVisible(true)
+            }
+        }
     }
     application {
         quitRef.set {
@@ -97,6 +132,8 @@ fun runApp() {
         val bridge = remember { DesktopBridge(appState, hub, smartConnectPort, scope) }
         val windowVisible by trayController.windowVisible.collectAsState()
         val connectedPeers by bridge.connectedPeers.collectAsState()
+        val mirrorRunning by bridge.mirrorRunning.collectAsState()
+        val cameraStateText by bridge.cameraStateText.collectAsState()
 
         val peerSummary = connectedPeers.firstOrNull { it.connected }
         val trayTip = if (peerSummary != null) {
@@ -106,6 +143,10 @@ fun runApp() {
             "ec0 — unified ecosystem"
         }
         systemTray.updateTooltip(trayTip)
+        systemTray.updateActionStates(
+            mirrorRunning = mirrorRunning,
+            webcamRunning = cameraStateText?.startsWith("streaming", ignoreCase = true) == true,
+        )
 
         Window(
             onCloseRequest = {
