@@ -79,9 +79,6 @@ import androidx.compose.material.icons.filled.SensorDoor
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -120,7 +117,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Key
 import ec0.core.localsend.DeviceType
-import ec0.ui.models.ActiveCallUi
 import ec0.ui.models.AndroidAppUi
 import ec0.ui.models.CameraControlsState
 import ec0.ui.models.ClipboardShelfItemUi
@@ -201,7 +197,6 @@ fun HomePanel(
         val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
         val tiles by bridge.tiles.collectAsState()
         val phoneApps by bridge.phoneApps.collectAsState()
-        val activeCalls by bridge.activeCalls.collectAsState()
 
         // Adaptive bento: 3-up on wide windows, 2-up on medium, 1-up on phones.
         val tileColumns = if (compact) 1 else if (maxWidth >= 960.dp) 3 else 2
@@ -222,15 +217,6 @@ fun HomePanel(
                 .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            activeCalls.firstOrNull()?.let { call ->
-                IncomingCallBanner(
-                    call = call,
-                    onAnswer = { bridge.sendCallAction(call.callId, "answer_speaker") },
-                    onDecline = { bridge.sendCallAction(call.callId, "reject") },
-                    onQuickSms = { bridge.sendCallAction(call.callId, "reject_sms", "Can't talk right now, calling you back shortly.") },
-                )
-            }
-
             incoming?.let { request ->
                 IncomingRequestCard(
                     request = request,
@@ -714,96 +700,6 @@ private fun HandoffBanner(url: String, onOpen: () -> Unit) {
             }
             Button(onClick = onOpen, shape = Ec0Shapes.pill) {
                 Text("Open")
-            }
-        }
-    }
-}
-
-@Composable
-private fun IncomingCallBanner(
-    call: ActiveCallUi,
-    onAnswer: () -> Unit,
-    onDecline: () -> Unit,
-    onQuickSms: () -> Unit,
-) {
-    Card(
-        shape = Ec0Shapes.hero,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(ec0Colors().success.copy(alpha = 0.2f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Call,
-                        contentDescription = null,
-                        tint = ec0Colors().success,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (call.state.equals("RINGING", ignoreCase = true)) "Incoming call on phone" else "Active call on phone",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                    )
-                    Text(
-                        call.callerName.ifBlank { call.phoneNumber.ifBlank { "Unknown caller" } },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (call.phoneNumber.isNotBlank() && call.callerName.isNotBlank()) {
-                        Text(
-                            call.phoneNumber,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
-                        )
-                    }
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                if (call.state.equals("RINGING", ignoreCase = true)) {
-                    Button(onClick = onAnswer, shape = Ec0Shapes.pill) {
-                        Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Answer")
-                    }
-                }
-                FilledTonalButton(
-                    onClick = onDecline,
-                    shape = Ec0Shapes.pill,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                ) {
-                    Icon(Icons.Filled.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Decline")
-                }
-                FilledTonalButton(onClick = onQuickSms, shape = Ec0Shapes.pill) {
-                    Icon(Icons.Filled.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Quick SMS")
-                }
             }
         }
     }

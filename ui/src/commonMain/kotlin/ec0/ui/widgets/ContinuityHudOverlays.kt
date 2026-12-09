@@ -403,7 +403,7 @@ fun InstantScreenshotPreviewCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap = remember(preview.fileName, preview.sizeBytes, preview.previewBytes.size) {
+    val bitmap = remember(preview.fileName, preview.sizeBytes, preview.previewBytes.contentHashCode()) {
         decodeEncodedImageBytes(preview.previewBytes)
     }
     val kindLabel = when (preview.sourceKind.lowercase()) {

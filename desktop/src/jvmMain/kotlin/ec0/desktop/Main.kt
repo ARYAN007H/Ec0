@@ -25,7 +25,7 @@ fun main(args: Array<String>) {
         Ec0CliCommand.LaunchGui -> runApp()
         Ec0CliCommand.RunDaemon -> Ec0HeadlessDaemon.runHeadless()
         Ec0CliCommand.Version -> {
-            println("ec0 0.2.0 (protocol v2, Ed25519+X25519+ChaCha20-Poly1305)")
+            println("ec0 1.0.0 (protocol v2, ML-KEM-768+X25519+Ed25519, ChaCha20-Poly1305)")
             exitProcess(0)
         }
         Ec0CliCommand.Help -> {

@@ -15,8 +15,11 @@ android {
         // was stale). Samsung A03 (API 33) and the A5x (35) both supported.
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
+        // Ship English only: the app has no localized resource sets, and this
+        // strips ~80 unused AndroidX language packs from the APK.
+        resourceConfigurations += listOf("en")
     }
 
     // Stable debug keystore committed to the repo: every CI runner signs
@@ -61,6 +64,17 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
                 "META-INF/BC1024KE.*",
                 "META-INF/BC2048KE.*",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.version",
+                "META-INF/proguard/**",
+                "META-INF/maven/**",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "google/protobuf/**",
+                "**/*.proto",
             )
         }
     }
@@ -76,7 +90,13 @@ kotlin {
 tasks.configureEach { if (name.startsWith("lint")) enabled = false }
 
 dependencies {
-    implementation(project(":core"))
+    implementation(project(":core")) {
+        // Android never invokes the desktop-only O+ Synergy gRPC stubs —
+        // drop the grpc/protobuf/guava weight from the APK.
+        exclude(group = "io.grpc")
+        exclude(group = "com.google.protobuf")
+        exclude(module = "synergy-proto")
+    }
     implementation(project(":ui")) // shared full-suite UI (Compose Multiplatform)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

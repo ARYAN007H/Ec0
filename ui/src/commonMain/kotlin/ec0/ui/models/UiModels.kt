@@ -129,7 +129,32 @@ data class ScreenshotPreviewUi(
     val sourceKind: String,
     val previewBytes: ByteArray,
     val savedLocalPath: String? = null,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ScreenshotPreviewUi) return false
+        return fileName == other.fileName &&
+            mime == other.mime &&
+            width == other.width &&
+            height == other.height &&
+            sizeBytes == other.sizeBytes &&
+            sourceKind == other.sourceKind &&
+            savedLocalPath == other.savedLocalPath &&
+            previewBytes.contentEquals(other.previewBytes)
+    }
+
+    override fun hashCode(): Int {
+        var r = fileName.hashCode()
+        r = 31 * r + mime.hashCode()
+        r = 31 * r + width
+        r = 31 * r + height
+        r = 31 * r + sizeBytes.hashCode()
+        r = 31 * r + sourceKind.hashCode()
+        r = 31 * r + previewBytes.contentHashCode()
+        r = 31 * r + (savedLocalPath?.hashCode() ?: 0)
+        return r
+    }
+}
 
 /** Two-Way PipeWire Audio Sink, Call Audio, and Wireless Mic Bridge telemetry. */
 data class AudioBridgeUi(
