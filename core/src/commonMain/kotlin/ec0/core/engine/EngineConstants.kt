@@ -65,10 +65,21 @@ object EngineConstants {
     // Cryptographic domain-separation ASCII tags (docs/engine/design.md §3–§4)
     const val HS_RESP_TAG: String = "ec0-hs-resp-v1"
     const val HS_INIT_TAG: String = "ec0-hs-init-v1"
+    const val HS_RESP_PQ_TAG: String = "ec0-hs-resp-pq-v1"
+    const val HS_INIT_PQ_TAG: String = "ec0-hs-init-pq-v1"
+    const val PQC_TRANSCRIPT_TAG: String = "ec0-pqc-mlkem768-v1"
     const val SESSION_INFO_TAG: String = "ec0-v1-session"
+    const val SESSION_PQ_INFO_TAG: String = "ec0-v1-session-pq"
     const val PAIR_PROOF_TAG: String = "ec0-pair-v1"
     const val ENVELOPE_SIG_TAG: String = "ec0-sig-v1"
     const val REKEY_INFO_TAG: String = "ec0-v1-rekey"
+    const val SAFETY_NUMBER_TAG: String = "ec0-sas-v1"
+
+    // NIST FIPS 203 Post-Quantum Hybrid KEM (X25519 + ML-KEM-768)
+    const val PQC_ALG_ML_KEM_768: String = "ML-KEM-768"
+    const val ML_KEM_768_EK_BYTES: Int = 1184
+    const val ML_KEM_768_CT_BYTES: Int = 1088
+    const val ML_KEM_768_SS_BYTES: Int = 32
 
     // Key & nonce byte sizes
     const val ED25519_KEY_BYTES: Int = 32

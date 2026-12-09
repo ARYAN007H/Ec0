@@ -169,6 +169,20 @@ fun CommandPaletteOverlay(
                 run = { bridge.setFocusMode(if (focusMode == "dnd") "off" else "dnd") },
             ),
             PaletteAction(
+                id = "pqc_rekey",
+                title = "Rotate Session Keys Now (Forward Secrecy)",
+                subtitle = "Advance AEAD encryption ratchet epoch over active ML-KEM-768 link",
+                keywords = "rotate rekey security quantum pqc encryption key forward secrecy",
+                run = { bridge.rotateSessionKeysNow() },
+            ),
+            PaletteAction(
+                id = "copy_sas",
+                title = "Copy Post-Quantum Safety Number",
+                subtitle = "Copy 16-digit session verification code to confirm zero-MITM link",
+                keywords = "safety number sas verify quantum pqc fingerprint security",
+                run = { bridge.copySafetyNumber() },
+            ),
+            PaletteAction(
                 id = "usb",
                 title = "Toggle USB-C Direct Link",
                 subtitle = "Establish zero-Wi-Fi gigabit ADB tunnel over USB-C",

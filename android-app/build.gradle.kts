@@ -54,6 +54,16 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/BC1024KE.*",
+                "META-INF/BC2048KE.*",
+            )
+        }
+    }
 }
 
 kotlin {

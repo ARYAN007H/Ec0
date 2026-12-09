@@ -518,19 +518,25 @@ fun Ec0App(
                 }
 
                 // Feature #12: Non-intrusive Clipboard Arrival Toast with 1-click Undo
-                clipboardToast?.let { toast ->
-                    ClipboardArrivalToast(
-                        toast = toast,
-                        onUndo = bridge::undoLastRemoteClipboard,
-                        onDismiss = bridge::dismissClipboardToast,
-                        modifier = Modifier
-                            .align(if (compact) Alignment.BottomCenter else Alignment.BottomEnd)
-                            .padding(
-                                start = 20.dp,
-                                end = 20.dp,
-                                bottom = if (compact) 88.dp else 20.dp,
-                            ),
-                    )
+                AnimatedVisibility(
+                    visible = clipboardToast != null,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(if (compact) Alignment.BottomCenter else Alignment.BottomEnd)
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            bottom = if (compact) 88.dp else 20.dp,
+                        ),
+                ) {
+                    clipboardToast?.let { toast ->
+                        ClipboardArrivalToast(
+                            toast = toast,
+                            onUndo = bridge::undoLastRemoteClipboard,
+                            onDismiss = bridge::dismissClipboardToast,
+                        )
+                    }
                 }
 
                 // Embedded Zero-ADB interactive Mirror Viewport
@@ -771,6 +777,7 @@ private fun DesktopStudioSidebar(
                             Text(
                                 buildString {
                                     append(if (primaryPeer.connected) "Online" else "Offline")
+                                    if (primaryPeer.connected && primaryPeer.postQuantumActive) append(" · PQ")
                                     primaryPeer.batteryPct?.let { append(" · $it%") }
                                 },
                                 style = MaterialTheme.typography.labelSmall,

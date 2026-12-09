@@ -24,7 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -75,6 +78,7 @@ fun SettingsPanel(bridge: UiBridge) {
         emptyList()
     }
     val settings by bridge.settings.collectAsState()
+    val sessionSecurity by bridge.sessionSecurity.collectAsState()
     val pairingQr by bridge.smartConnectPairingQr.collectAsState()
     val setupChecks by bridge.setupChecks.collectAsState()
     val updateStatusText by bridge.updateStatusText.collectAsState()
@@ -437,6 +441,151 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
+        SettingsCard("Post-Quantum Encryption & Session Vault") {
+            val pqAccent = if (sessionSecurity.postQuantumActive) {
+                ec0Colors().success
+            } else if (sessionSecurity.connected) {
+                ec0Colors().warning
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = pqAccent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        when {
+                            sessionSecurity.postQuantumActive -> "Quantum-Resistant Link Active"
+                            sessionSecurity.connected -> "Classical X25519 Link (Peer Legacy)"
+                            else -> "NIST FIPS 203 ML-KEM-768 Ready"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        sessionSecurity.cipherSuite,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = Ec0Shapes.pill,
+                    color = pqAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, pqAccent.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        if (sessionSecurity.postQuantumActive) "PQ · FIPS 203"
+                        else if (sessionSecurity.connected) "Classical"
+                        else "Standby",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pqAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (sessionSecurity.connected && sessionSecurity.safetyNumber.isNotBlank()) {
+                Surface(
+                    shape = Ec0Shapes.chip,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Session Safety Number (verify on both devices)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                sessionSecurity.safetyNumber,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = bridge::copySafetyNumber,
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Forward-Secrecy Key Ratchet · Epoch #${sessionSecurity.rekeyEpoch}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Session keys automatically ratchet every 30 min (or rotate on demand)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = bridge::rotateSessionKeysNow,
+                    enabled = sessionSecurity.connected,
+                    shape = Ec0Shapes.pill,
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rotate Keys", maxLines = 1, softWrap = false)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Strict Post-Quantum Only (ML-KEM-768)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Rejects any device that attempts to downgrade from hybrid ML-KEM-768 + X25519",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.requirePostQuantum,
+                    onCheckedChange = { required ->
+                        bridge.updateSettings { s -> s.copy(requirePostQuantum = required) }
+                    },
+                )
+            }
+        }
+
         SettingsCard("Security") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -511,7 +660,7 @@ fun SettingsPanel(bridge: UiBridge) {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Self-contained continuity suite · Ed25519 + X25519 + ChaCha20-Poly1305 end-to-end encryption · GPL-3.0",
+                        "Self-contained continuity suite · NIST FIPS 203 ML-KEM-768 + X25519 Post-Quantum Hybrid · Ed25519 · ChaCha20-Poly1305 · GPL-3.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

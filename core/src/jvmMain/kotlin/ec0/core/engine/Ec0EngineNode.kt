@@ -381,6 +381,17 @@ class Ec0EngineNode(
         }
     }
 
+    /** When true, rejects any peer attempting to downgrade from Hybrid ML-KEM-768 + X25519 to classical X25519. */
+    @Volatile
+    var requirePostQuantum: Boolean = false
+
+    private fun currentPostQuantumMode(): ec0.core.engine.crypto.PostQuantumMode =
+        if (requirePostQuantum) {
+            ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED
+        } else {
+            ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED
+        }
+
     private val client = Ec0Client(
         localIdentity = localIdentity,
         localAlias = displayName,
@@ -393,6 +404,7 @@ class Ec0EngineNode(
         onEndpointLearned = { deviceId, host, port ->
             (pinStore as? PersistentPinStore)?.recordKnownEndpoint(deviceId, host, port, clockMs())
         },
+        postQuantumModeProvider = ::currentPostQuantumMode,
     )
 
     private val server = Ec0Server(
@@ -406,7 +418,7 @@ class Ec0EngineNode(
         nowMs = clockMs,
         onSessionAuthenticated = { session ->
             engineLog.info(
-                "Session authenticated: peer=${session.peerAlias} id=${session.peerDeviceId}",
+                "Session authenticated: peer=${session.peerAlias} id=${session.peerDeviceId} suite=${session.cipherSuiteLabel}",
             )
             attachAuthenticatedSession(session)
         },
@@ -417,6 +429,7 @@ class Ec0EngineNode(
                 "Server handshake failed: ${t.javaClass.simpleName}: ${t.message}",
             )
         },
+        postQuantumModeProvider = ::currentPostQuantumMode,
     )
 
     private val engineLog = java.util.logging.Logger.getLogger("ec0.engine.node")
@@ -589,6 +602,27 @@ class Ec0EngineNode(
 
     fun activeSessionFor(peerDeviceId: String): Ec0Session? = stateLock.withLock {
         sessionsByPeer[peerDeviceId.lowercase()]?.takeIf { !it.isClosed }
+    }
+
+    fun activeSessions(): List<Ec0Session> = stateLock.withLock {
+        sessionsByPeer.values.filter { !it.isClosed }
+    }
+
+    /**
+     * Rotates forward-secret AEAD session keys (`FRAME_KEY_UPDATE`) across all active
+     * sessions. Returns the highest new epoch reached, or `null` if no session is live.
+     */
+    fun rotateAllSessionKeys(): Int? {
+        val live = activeSessions()
+        if (live.isEmpty()) return null
+        var maxEpoch: Int? = null
+        for (session in live) {
+            val epoch = runCatching { session.rotateSessionKeys() }.getOrNull()
+            if (epoch != null && (maxEpoch == null || epoch > maxEpoch)) {
+                maxEpoch = epoch
+            }
+        }
+        return maxEpoch
     }
 
     fun disconnectPeer(peerDeviceId: String) {

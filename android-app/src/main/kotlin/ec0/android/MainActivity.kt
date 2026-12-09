@@ -400,16 +400,24 @@ class AndroidAppState(
             val beacon = presence[id] ?: presence[peer.deviceId]
             val fp = ec0.core.kdeconnect.Sha256.digest(peer.publicKeyRaw)
                 .joinToString("") { "%02x".format(it) }.take(16)
+            val liveSession = serviceHost.runtime.node.activeSessionFor(peer.deviceId)
+            val pqActive = liveSession?.isPostQuantum == true
             ConnectedPeerSummary(
                 deviceId = peer.deviceId,
                 alias = peer.alias,
-                transport = if (connected) "Wi-Fi Encrypted" else "Offline",
+                transport = when {
+                    connected && pqActive -> "Wi-Fi PQ-Encrypted"
+                    connected -> "Wi-Fi Encrypted"
+                    else -> "Offline"
+                },
                 connected = connected,
                 batteryPct = beacon?.batteryPct,
                 isCharging = beacon?.isCharging == true,
                 screenOn = beacon?.screenOn ?: true,
                 fingerprintPrefix = fp,
                 usbActive = false,
+                postQuantumActive = pqActive,
+                cipherSuite = liveSession?.cipherSuiteLabel ?: "",
             )
         }.sortedByDescending { it.connected }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -740,6 +748,55 @@ class AndroidAppState(
     override val keystoreBackendLabel: StateFlow<String> =
         MutableStateFlow(serviceHost.runtime.activeKeySealerBackend.displayName)
 
+    private val _rekeyTick = MutableStateFlow(0)
+
+    override val sessionSecurity: StateFlow<ec0.ui.models.SessionSecurityUi> =
+        combine(serviceHost.runtime.node.connectionStates, _settings, _rekeyTick) { _, s, _ ->
+            serviceHost.runtime.node.requirePostQuantum = s.requirePostQuantum
+            val session = serviceHost.runtime.node.activeSessions().firstOrNull()
+            if (session != null) {
+                ec0.ui.models.SessionSecurityUi(
+                    connected = true,
+                    postQuantumActive = session.isPostQuantum,
+                    cipherSuite = session.cipherSuiteLabel,
+                    safetyNumber = session.safetyNumber,
+                    rekeyEpoch = session.rekeyEpoch,
+                    strictPostQuantumRequired = s.requirePostQuantum,
+                )
+            } else {
+                ec0.ui.models.SessionSecurityUi(
+                    connected = false,
+                    postQuantumActive = false,
+                    cipherSuite = "ML-KEM-768 + X25519 · ChaCha20-Poly1305 (ready)",
+                    safetyNumber = "",
+                    rekeyEpoch = 0,
+                    strictPostQuantumRequired = s.requirePostQuantum,
+                )
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+
+    override fun rotateSessionKeysNow() {
+        scope.launch(Dispatchers.IO) {
+            val epoch = serviceHost.runtime.node.rotateAllSessionKeys()
+            _rekeyTick.value += 1
+            _statusBanner.value = if (epoch != null) {
+                "Session keys rotated cleanly — forward-secrecy epoch #$epoch active"
+            } else {
+                "Connect to your paired PC first to rotate session keys"
+            }
+        }
+    }
+
+    override fun copySafetyNumber() {
+        val sas = sessionSecurity.value.safetyNumber
+        if (sas.isBlank()) return
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("ec0 Safety Number", sas))
+        }
+        _statusBanner.value = "Safety Number copied: $sas"
+    }
+
     val showRemoteInput = MutableStateFlow(false)
     val showDeviceManagement = MutableStateFlow(false)
 
@@ -1063,6 +1120,7 @@ class AndroidAppState(
             next
         }
         Ec0CompanionService.updateCachedSettings(updatedSnapshot)
+        serviceHost.runtime.node.requirePostQuantum = updatedSnapshot.requirePostQuantum
         scope.launch(Dispatchers.IO) {
             runCatching { settingsStore.save(updatedSnapshot) }
         }

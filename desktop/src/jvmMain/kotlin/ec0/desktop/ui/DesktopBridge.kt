@@ -188,11 +188,15 @@ class DesktopBridge(
                         "%.1f°C".format(b.batteryTempDeciC / 10.0)
                     }
                     val wifiSignal = beacon?.wifiSignalPct?.takeIf { it in 0..100 }
+                    val liveSession = hub.node.activeSessionFor(peer.deviceId)
+                    val pqActive = liveSession?.isPostQuantum == true
                     ConnectedPeerSummary(
                         deviceId = peer.deviceId,
                         alias = peer.alias,
                         transport = when {
+                            tunnel != null && pqActive -> "USB-C PQ-Encrypted"
                             tunnel != null -> "USB-C Direct"
+                            connected && pqActive -> "Wi-Fi PQ-Encrypted"
                             connected -> "Wi-Fi Encrypted"
                             else -> "Offline"
                         },
@@ -205,6 +209,8 @@ class DesktopBridge(
                         storageLabel = storageLabel,
                         tempCelsius = tempCelsius,
                         wifiSignalPct = wifiSignal,
+                        postQuantumActive = pqActive,
+                        cipherSuite = liveSession?.cipherSuiteLabel ?: "",
                     )
                 }.sortedByDescending { it.connected }
             }.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList())
@@ -960,8 +966,10 @@ class DesktopBridge(
         hub?.clearFinishedTransfers()
     }
 
-    override fun updateSettings(transform: (SettingsState) -> SettingsState) =
+    override fun updateSettings(transform: (SettingsState) -> SettingsState) {
         appState.updateSettings(transform)
+        hub?.node?.requirePostQuantum = appState.settings.value.requirePostQuantum
+    }
 
     override val incomingRequest: StateFlow<ec0.ui.models.IncomingRequest?> = appState.incomingRequest
 
@@ -1337,5 +1345,62 @@ class DesktopBridge(
 
     override fun clearUnpinnedClipboard() {
         hub?.clearUnpinnedClipboard()
+    }
+
+    private val _rekeyTick = MutableStateFlow(0)
+    private val _securityNotice = MutableStateFlow<String?>(null)
+
+    override val sessionSecurity: StateFlow<ec0.ui.models.SessionSecurityUi> =
+        if (hub == null) {
+            settings.map { s ->
+                ec0.ui.models.SessionSecurityUi(strictPostQuantumRequired = s.requirePostQuantum)
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+        } else {
+            combine(hub.node.connectionStates, settings, _rekeyTick) { _, s, _ ->
+                hub.node.requirePostQuantum = s.requirePostQuantum
+                val session = hub.node.activeSessions().firstOrNull()
+                if (session != null) {
+                    ec0.ui.models.SessionSecurityUi(
+                        connected = true,
+                        postQuantumActive = session.isPostQuantum,
+                        cipherSuite = session.cipherSuiteLabel,
+                        safetyNumber = session.safetyNumber,
+                        rekeyEpoch = session.rekeyEpoch,
+                        strictPostQuantumRequired = s.requirePostQuantum,
+                    )
+                } else {
+                    ec0.ui.models.SessionSecurityUi(
+                        connected = false,
+                        postQuantumActive = false,
+                        cipherSuite = "ML-KEM-768 + X25519 · ChaCha20-Poly1305 (ready)",
+                        safetyNumber = "",
+                        rekeyEpoch = 0,
+                        strictPostQuantumRequired = s.requirePostQuantum,
+                    )
+                }
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+        }
+
+    override fun rotateSessionKeysNow() {
+        val h = hub ?: return
+        bridgeScope.launch(Dispatchers.IO) {
+            val epoch = h.node.rotateAllSessionKeys()
+            _rekeyTick.value += 1
+            if (epoch != null) {
+                h.postStatusNotice("Session keys rotated cleanly — forward-secrecy epoch #$epoch active")
+            } else {
+                h.postStatusNotice("Connect a paired device first to rotate session keys")
+            }
+        }
+    }
+
+    override fun copySafetyNumber() {
+        val sas = sessionSecurity.value.safetyNumber
+        if (sas.isBlank()) return
+        runCatching {
+            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            cb.setContents(java.awt.datatransfer.StringSelection(sas), null)
+        }
+        hub?.postStatusNotice("Safety Number copied: $sas")
     }
 }

@@ -64,12 +64,17 @@ data class ClientHelloMessage(
     @SerialName("alias") val alias: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("pairing_proof") val pairingProofHex: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("pqc_alg") val pqcAlg: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("pqc_ek") val pqcEkB64u: String? = null,
 ) {
     companion object {
         const val TYPE_CLIENT_HELLO: String = "client_hello"
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ServerHelloMessage(
     @SerialName("type") val type: String = TYPE_SERVER_HELLO,
@@ -80,6 +85,10 @@ data class ServerHelloMessage(
     @SerialName("nonce_r") val nonceRHex: String,
     @SerialName("alias") val alias: String,
     @SerialName("sig") val sigB64u: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("pqc_alg") val pqcAlg: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("pqc_ct") val pqcCtB64u: String? = null,
 ) {
     companion object {
         const val TYPE_SERVER_HELLO: String = "server_hello"
@@ -115,8 +124,17 @@ data class EstablishedHandshakeSession(
     val peerAlias: String,
     val sessionKeys: SessionKeyMaterial,
     val aeadChannel: AeadSessionChannel,
+    val pqcAlgorithm: String? = null,
+    val safetyNumber: String = "",
 ) {
     val sessionIdHex: String get() = sessionKeys.sessionId.toHex()
+    val isPostQuantum: Boolean get() = pqcAlgorithm != null
+    val cipherSuiteLabel: String
+        get() = if (pqcAlgorithm != null) {
+            "$pqcAlgorithm + X25519 · ChaCha20-Poly1305"
+        } else {
+            "X25519 · ChaCha20-Poly1305"
+        }
 }
 
 object X25519Handshake {
@@ -265,6 +283,44 @@ object X25519Handshake {
         EngineConstants.HS_INIT_TAG.encodeToByteArray() +
             transcriptBody(ikPubRaw32, rkPubRaw32, epkIRaw32, epkRRaw32, nonceI16, nonceR16)
 
+    /**
+     * 209-byte Hybrid Post-Quantum Responder signature preimage:
+     * `"ec0-hs-resp-pq-v1" (17B) || transcriptBody (160B) || pqcTranscriptHash (32B)`.
+     */
+    fun responderPqPreimage(
+        ikPubRaw32: ByteArray,
+        rkPubRaw32: ByteArray,
+        epkIRaw32: ByteArray,
+        epkRRaw32: ByteArray,
+        nonceI16: ByteArray,
+        nonceR16: ByteArray,
+        pqcTranscriptHash32: ByteArray,
+    ): ByteArray {
+        require(pqcTranscriptHash32.size == 32) { "pqcTranscriptHash must be 32 bytes" }
+        return EngineConstants.HS_RESP_PQ_TAG.encodeToByteArray() +
+            transcriptBody(ikPubRaw32, rkPubRaw32, epkIRaw32, epkRRaw32, nonceI16, nonceR16) +
+            pqcTranscriptHash32
+    }
+
+    /**
+     * 209-byte Hybrid Post-Quantum Initiator signature preimage:
+     * `"ec0-hs-init-pq-v1" (17B) || transcriptBody (160B) || pqcTranscriptHash (32B)`.
+     */
+    fun initiatorPqPreimage(
+        ikPubRaw32: ByteArray,
+        rkPubRaw32: ByteArray,
+        epkIRaw32: ByteArray,
+        epkRRaw32: ByteArray,
+        nonceI16: ByteArray,
+        nonceR16: ByteArray,
+        pqcTranscriptHash32: ByteArray,
+    ): ByteArray {
+        require(pqcTranscriptHash32.size == 32) { "pqcTranscriptHash must be 32 bytes" }
+        return EngineConstants.HS_INIT_PQ_TAG.encodeToByteArray() +
+            transcriptBody(ikPubRaw32, rkPubRaw32, epkIRaw32, epkRRaw32, nonceI16, nonceR16) +
+            pqcTranscriptHash32
+    }
+
     // -------------------------------------------------------------------------
     // 4-Message Handshake State Machine (Initiator & Responder)
     // -------------------------------------------------------------------------
@@ -275,6 +331,12 @@ object X25519Handshake {
         private val ephemeral: X25519KeyPair = generateEphemeralKeyPair(),
         private val nonceI: ByteArray = randomNonce16(),
         private val qrPairingTarget: Pair<ByteArray, ByteArray>? = null, // (nonceQr16, expectedRkPub32)
+        private val postQuantumMode: PostQuantumMode = PostQuantumMode.DISABLED,
+        private val pqcKeyPair: MlKem768KeyPair? = if (postQuantumMode != PostQuantumMode.DISABLED) {
+            PostQuantumKem.generateMlKem768KeyPair()
+        } else {
+            null
+        },
     ) {
         private var pendingSession: EstablishedHandshakeSession? = null
 
@@ -295,14 +357,16 @@ object X25519Handshake {
                 nonceIHex = nonceI.toHex(),
                 alias = alias,
                 pairingProofHex = proofHex,
+                pqcAlg = if (pqcKeyPair != null) EngineConstants.PQC_ALG_ML_KEM_768 else null,
+                pqcEkB64u = pqcKeyPair?.encapsulationKeyRaw?.toBase64UrlUnpadded(),
             )
             return CanonicalJson.encode(json.encodeToJsonElement(ClientHelloMessage.serializer(), msg))
         }
 
         /**
          * Step 3: Process Responder's `SERVER_HELLO` JSON (WS TEXT), verify peer identity +
-         * `respSig`, derive session keys, and return the AEAD-encrypted `CLIENT_AUTH` binary
-         * frame (`frameType = 0x01`, `counter = 0` under `K_I2R`).
+         * `respSig`, derive session keys (Hybrid X25519 + ML-KEM-768 when negotiated), and
+         * return the AEAD-encrypted `CLIENT_AUTH` binary frame (`frameType = 0x01`, `counter = 0` under `K_I2R`).
          */
         fun processServerHelloAndCreateClientAuth(
             serverHelloJson: String,
@@ -328,6 +392,29 @@ object X25519Handshake {
                 throw HandshakeSecurityException("SERVER_HELLO deviceId does not match SHA-256(rk_pub)")
             }
 
+            // Validate PQC negotiation consistency & downgrade policy
+            val hasPqcAlg = serverHello.pqcAlg != null
+            val hasPqcCt = serverHello.pqcCtB64u != null
+            if (hasPqcAlg != hasPqcCt) {
+                throw HandshakeSecurityException("Malformed SERVER_HELLO: partial PQC fields")
+            }
+            val usePqc = if (hasPqcAlg) {
+                if (serverHello.pqcAlg != EngineConstants.PQC_ALG_ML_KEM_768) {
+                    throw HandshakeSecurityException("Unsupported SERVER_HELLO PQC algorithm: ${serverHello.pqcAlg}")
+                }
+                if (pqcKeyPair == null) {
+                    throw HandshakeSecurityException("Unexpected unsolicited PQC ciphertext in SERVER_HELLO")
+                }
+                true
+            } else {
+                if (postQuantumMode == PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED) {
+                    throw HandshakeSecurityException(
+                        "Strict Post-Quantum policy rejected non-PQ SERVER_HELLO downgrade",
+                    )
+                }
+                false
+            }
+
             // Check TOFU PinStore / QR expected peer public key
             qrPairingTarget?.let { (_, expectedRkPub) ->
                 if (!EngineEncoding.constantTimeEquals(expectedRkPub, rkPubRaw)) {
@@ -336,37 +423,92 @@ object X25519Handshake {
             }
             peerPinVerifier(serverHello.deviceId, rkPubRaw, serverHello.alias)
 
-            val respPre = responderPreimage(
-                ikPubRaw32 = identity.publicKeyRaw,
-                rkPubRaw32 = rkPubRaw,
-                epkIRaw32 = ephemeral.publicKeyRaw,
-                epkRRaw32 = epkRRaw,
-                nonceI16 = nonceI,
-                nonceR16 = nonceR,
-            )
+            val pqcCtRaw = if (usePqc) {
+                decodeKeyB64u("pqc_ct", serverHello.pqcCtB64u!!, EngineConstants.ML_KEM_768_CT_BYTES)
+            } else {
+                null
+            }
+            val pqcHash = if (usePqc) {
+                PostQuantumKem.transcriptCommitment(pqcKeyPair!!.encapsulationKeyRaw, pqcCtRaw!!)
+            } else {
+                null
+            }
+
+            val respPre = if (pqcHash != null) {
+                responderPqPreimage(
+                    ikPubRaw32 = identity.publicKeyRaw,
+                    rkPubRaw32 = rkPubRaw,
+                    epkIRaw32 = ephemeral.publicKeyRaw,
+                    epkRRaw32 = epkRRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                    pqcTranscriptHash32 = pqcHash,
+                )
+            } else {
+                responderPreimage(
+                    ikPubRaw32 = identity.publicKeyRaw,
+                    rkPubRaw32 = rkPubRaw,
+                    epkIRaw32 = ephemeral.publicKeyRaw,
+                    epkRRaw32 = epkRRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                )
+            }
             if (!Ed25519Identity.verify(rkPubRaw, respPre, respSig)) {
                 throw HandshakeSecurityException("SERVER_HELLO Ed25519 signature verification failed")
             }
 
             val z = computeSharedSecret(ephemeral.privateKey, epkRRaw)
-            val keys = HkdfSha256.deriveSessionKeys(
-                sharedSecretZ = z,
-                nonceI = nonceI,
-                nonceR = nonceR,
-                ikPubRaw = identity.publicKeyRaw,
-                rkPubRaw = rkPubRaw,
-                epkIRaw = ephemeral.publicKeyRaw,
-                epkRRaw = epkRRaw,
-            )
+            val ssPq = if (usePqc) pqcKeyPair!!.decapsulate(pqcCtRaw!!) else null
+            val keys = try {
+                if (ssPq != null && pqcHash != null) {
+                    HkdfSha256.deriveHybridPostQuantumSessionKeys(
+                        sharedSecretZ = z,
+                        pqcSharedSecret = ssPq,
+                        pqcTranscriptHash = pqcHash,
+                        nonceI = nonceI,
+                        nonceR = nonceR,
+                        ikPubRaw = identity.publicKeyRaw,
+                        rkPubRaw = rkPubRaw,
+                        epkIRaw = ephemeral.publicKeyRaw,
+                        epkRRaw = epkRRaw,
+                    )
+                } else {
+                    HkdfSha256.deriveSessionKeys(
+                        sharedSecretZ = z,
+                        nonceI = nonceI,
+                        nonceR = nonceR,
+                        ikPubRaw = identity.publicKeyRaw,
+                        rkPubRaw = rkPubRaw,
+                        epkIRaw = ephemeral.publicKeyRaw,
+                        epkRRaw = epkRRaw,
+                    )
+                }
+            } finally {
+                z.fill(0)
+                ssPq?.fill(0)
+            }
 
-            val initPre = initiatorPreimage(
-                ikPubRaw32 = identity.publicKeyRaw,
-                rkPubRaw32 = rkPubRaw,
-                epkIRaw32 = ephemeral.publicKeyRaw,
-                epkRRaw32 = epkRRaw,
-                nonceI16 = nonceI,
-                nonceR16 = nonceR,
-            )
+            val initPre = if (pqcHash != null) {
+                initiatorPqPreimage(
+                    ikPubRaw32 = identity.publicKeyRaw,
+                    rkPubRaw32 = rkPubRaw,
+                    epkIRaw32 = ephemeral.publicKeyRaw,
+                    epkRRaw32 = epkRRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                    pqcTranscriptHash32 = pqcHash,
+                )
+            } else {
+                initiatorPreimage(
+                    ikPubRaw32 = identity.publicKeyRaw,
+                    rkPubRaw32 = rkPubRaw,
+                    epkIRaw32 = ephemeral.publicKeyRaw,
+                    epkRRaw32 = epkRRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                )
+            }
             val initSig = identity.sign(initPre)
 
             val clientAuth = ClientAuthMessage(
@@ -380,12 +522,21 @@ object X25519Handshake {
             val channel = AeadSessionChannel(keys, isInitiator = true)
             val sealedAuthFrame = channel.sealAuthConfirm(clientAuthBytes)
 
+            val safetyNumber = HkdfSha256.computeSafetyNumber(
+                localPubRaw32 = identity.publicKeyRaw,
+                peerPubRaw32 = rkPubRaw,
+                sessionId32 = keys.sessionId,
+                postQuantum = usePqc,
+            )
+
             pendingSession = EstablishedHandshakeSession(
                 peerDeviceId = serverHello.deviceId,
                 peerPublicKeyRaw = rkPubRaw,
                 peerAlias = serverHello.alias,
                 sessionKeys = keys,
                 aeadChannel = channel,
+                pqcAlgorithm = if (usePqc) EngineConstants.PQC_ALG_ML_KEM_768 else null,
+                safetyNumber = safetyNumber,
             )
             return sealedAuthFrame
         }
@@ -424,15 +575,17 @@ object X25519Handshake {
         private val alias: String,
         private val ephemeral: X25519KeyPair = generateEphemeralKeyPair(),
         private val nonceR: ByteArray = randomNonce16(),
+        private val postQuantumMode: PostQuantumMode = PostQuantumMode.DISABLED,
     ) {
         private var clientIkPubRaw: ByteArray? = null
         private var clientEpkIRaw: ByteArray? = null
         private var clientNonceI: ByteArray? = null
+        private var negotiatedPqcHash: ByteArray? = null
         private var pendingSession: EstablishedHandshakeSession? = null
 
         /**
          * Step 2: Process Initiator's `CLIENT_HELLO` JSON (WS TEXT), authorize via [peerAuthorizer],
-         * derive session keys, and return `SERVER_HELLO` JSON (WS TEXT).
+         * derive session keys (Hybrid X25519 + ML-KEM-768 when offered & enabled), and return `SERVER_HELLO` JSON.
          */
         fun processClientHelloAndCreateServerHello(
             clientHelloJson: String,
@@ -463,6 +616,32 @@ object X25519Handshake {
                 throw HandshakeSecurityException("CLIENT_HELLO deviceId does not match SHA-256(ik_pub)")
             }
 
+            val hasPqcAlg = clientHello.pqcAlg != null
+            val hasPqcEk = clientHello.pqcEkB64u != null
+            if (hasPqcAlg != hasPqcEk) {
+                throw HandshakeSecurityException("Malformed CLIENT_HELLO: partial PQC fields")
+            }
+
+            val usePqc = when {
+                postQuantumMode == PostQuantumMode.DISABLED -> false
+                hasPqcAlg -> {
+                    if (clientHello.pqcAlg != EngineConstants.PQC_ALG_ML_KEM_768) {
+                        if (postQuantumMode == PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED) {
+                            throw HandshakeSecurityException("Unsupported CLIENT_HELLO PQC algorithm: ${clientHello.pqcAlg}")
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                }
+                postQuantumMode == PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED -> {
+                    throw HandshakeSecurityException(
+                        "Strict Post-Quantum policy rejected non-PQ CLIENT_HELLO",
+                    )
+                }
+                else -> false
+            }
+
             peerAuthorizer(
                 clientHello.deviceId,
                 ikPubRaw,
@@ -471,36 +650,93 @@ object X25519Handshake {
                 clientHello.pairingProofHex,
             )
 
-            val z = computeSharedSecret(ephemeral.privateKey, epkIRaw)
-            val keys = HkdfSha256.deriveSessionKeys(
-                sharedSecretZ = z,
-                nonceI = nonceI,
-                nonceR = nonceR,
-                ikPubRaw = ikPubRaw,
-                rkPubRaw = identity.publicKeyRaw,
-                epkIRaw = epkIRaw,
-                epkRRaw = ephemeral.publicKeyRaw,
-            )
+            val pqcEkRaw = if (usePqc) {
+                decodeKeyB64u("pqc_ek", clientHello.pqcEkB64u!!, EngineConstants.ML_KEM_768_EK_BYTES)
+            } else {
+                null
+            }
+            val pqcEncap = if (pqcEkRaw != null) {
+                PostQuantumKem.encapsulateMlKem768(pqcEkRaw)
+            } else {
+                null
+            }
+            val pqcHash = if (pqcEkRaw != null && pqcEncap != null) {
+                PostQuantumKem.transcriptCommitment(pqcEkRaw, pqcEncap.ciphertext)
+            } else {
+                null
+            }
 
-            val respPre = responderPreimage(
-                ikPubRaw32 = ikPubRaw,
-                rkPubRaw32 = identity.publicKeyRaw,
-                epkIRaw32 = epkIRaw,
-                epkRRaw32 = ephemeral.publicKeyRaw,
-                nonceI16 = nonceI,
-                nonceR16 = nonceR,
-            )
+            val z = computeSharedSecret(ephemeral.privateKey, epkIRaw)
+            val keys = try {
+                if (pqcEncap != null && pqcHash != null) {
+                    HkdfSha256.deriveHybridPostQuantumSessionKeys(
+                        sharedSecretZ = z,
+                        pqcSharedSecret = pqcEncap.sharedSecret,
+                        pqcTranscriptHash = pqcHash,
+                        nonceI = nonceI,
+                        nonceR = nonceR,
+                        ikPubRaw = ikPubRaw,
+                        rkPubRaw = identity.publicKeyRaw,
+                        epkIRaw = epkIRaw,
+                        epkRRaw = ephemeral.publicKeyRaw,
+                    )
+                } else {
+                    HkdfSha256.deriveSessionKeys(
+                        sharedSecretZ = z,
+                        nonceI = nonceI,
+                        nonceR = nonceR,
+                        ikPubRaw = ikPubRaw,
+                        rkPubRaw = identity.publicKeyRaw,
+                        epkIRaw = epkIRaw,
+                        epkRRaw = ephemeral.publicKeyRaw,
+                    )
+                }
+            } finally {
+                z.fill(0)
+                pqcEncap?.sharedSecret?.fill(0)
+            }
+
+            val respPre = if (pqcHash != null) {
+                responderPqPreimage(
+                    ikPubRaw32 = ikPubRaw,
+                    rkPubRaw32 = identity.publicKeyRaw,
+                    epkIRaw32 = epkIRaw,
+                    epkRRaw32 = ephemeral.publicKeyRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                    pqcTranscriptHash32 = pqcHash,
+                )
+            } else {
+                responderPreimage(
+                    ikPubRaw32 = ikPubRaw,
+                    rkPubRaw32 = identity.publicKeyRaw,
+                    epkIRaw32 = epkIRaw,
+                    epkRRaw32 = ephemeral.publicKeyRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                )
+            }
             val respSig = identity.sign(respPre)
+
+            val safetyNumber = HkdfSha256.computeSafetyNumber(
+                localPubRaw32 = identity.publicKeyRaw,
+                peerPubRaw32 = ikPubRaw,
+                sessionId32 = keys.sessionId,
+                postQuantum = usePqc,
+            )
 
             clientIkPubRaw = ikPubRaw
             clientEpkIRaw = epkIRaw
             clientNonceI = nonceI
+            negotiatedPqcHash = pqcHash
             pendingSession = EstablishedHandshakeSession(
                 peerDeviceId = clientHello.deviceId,
                 peerPublicKeyRaw = ikPubRaw,
                 peerAlias = clientHello.alias,
                 sessionKeys = keys,
                 aeadChannel = AeadSessionChannel(keys, isInitiator = false),
+                pqcAlgorithm = if (usePqc) EngineConstants.PQC_ALG_ML_KEM_768 else null,
+                safetyNumber = safetyNumber,
             )
 
             val serverHello = ServerHelloMessage(
@@ -510,13 +746,15 @@ object X25519Handshake {
                 nonceRHex = nonceR.toHex(),
                 alias = alias,
                 sigB64u = respSig.toBase64UrlUnpadded(),
+                pqcAlg = if (usePqc) EngineConstants.PQC_ALG_ML_KEM_768 else null,
+                pqcCtB64u = pqcEncap?.ciphertext?.toBase64UrlUnpadded(),
             )
             return CanonicalJson.encode(json.encodeToJsonElement(ServerHelloMessage.serializer(), serverHello))
         }
 
         /**
          * Step 3 & 4: Decrypt Initiator's `CLIENT_AUTH` AEAD frame (`counter = 0` under `K_I2R`),
-         * verify `session_id` and `initSig` over the 174-byte `initPreimage`, and return both
+         * verify `session_id` and `initSig` over the transcript preimage, and return both
          * the `SERVER_AUTH_CONFIRM` AEAD binary frame (`counter = 0` under `K_R2I`) and the
          * [EstablishedHandshakeSession].
          */
@@ -528,6 +766,7 @@ object X25519Handshake {
             val ikPubRaw = clientIkPubRaw!!
             val epkIRaw = clientEpkIRaw!!
             val nonceI = clientNonceI!!
+            val pqcHash = negotiatedPqcHash
 
             val plaintext = session.aeadChannel.openAuthConfirm(aeadPacket)
             val clientAuth = try {
@@ -547,14 +786,26 @@ object X25519Handshake {
             }
 
             val initSig = decodeKeyB64u("sig", clientAuth.sigB64u, 64)
-            val initPre = initiatorPreimage(
-                ikPubRaw32 = ikPubRaw,
-                rkPubRaw32 = identity.publicKeyRaw,
-                epkIRaw32 = epkIRaw,
-                epkRRaw32 = ephemeral.publicKeyRaw,
-                nonceI16 = nonceI,
-                nonceR16 = nonceR,
-            )
+            val initPre = if (pqcHash != null) {
+                initiatorPqPreimage(
+                    ikPubRaw32 = ikPubRaw,
+                    rkPubRaw32 = identity.publicKeyRaw,
+                    epkIRaw32 = epkIRaw,
+                    epkRRaw32 = ephemeral.publicKeyRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                    pqcTranscriptHash32 = pqcHash,
+                )
+            } else {
+                initiatorPreimage(
+                    ikPubRaw32 = ikPubRaw,
+                    rkPubRaw32 = identity.publicKeyRaw,
+                    epkIRaw32 = epkIRaw,
+                    epkRRaw32 = ephemeral.publicKeyRaw,
+                    nonceI16 = nonceI,
+                    nonceR16 = nonceR,
+                )
+            }
             if (!Ed25519Identity.verify(ikPubRaw, initPre, initSig)) {
                 throw HandshakeSecurityException("CLIENT_AUTH Ed25519 signature verification failed")
             }

@@ -98,6 +98,18 @@ data class ConnectedPeerSummary(
     val storageLabel: String? = null,
     val tempCelsius: String? = null,
     val wifiSignalPct: Int? = null,
+    val postQuantumActive: Boolean = false,
+    val cipherSuite: String = "",
+)
+
+/** Live cryptographic session status for the Post-Quantum Security Vault. */
+data class SessionSecurityUi(
+    val connected: Boolean = false,
+    val postQuantumActive: Boolean = false,
+    val cipherSuite: String = "ML-KEM-768 + X25519 · ChaCha20-Poly1305",
+    val safetyNumber: String = "",
+    val rekeyEpoch: Int = 0,
+    val strictPostQuantumRequired: Boolean = false,
 )
 
 /** Live Now-Playing state mirrored from the paired device's media session. */
@@ -177,6 +189,8 @@ data class SettingsState(
     val allowVfsUploads: Boolean = false,
     /** Automatically relay newly copied Android screenshots/images to paired PC. */
     val autoRelayScreenshots: Boolean = true,
+    /** Hard-require NIST FIPS 203 ML-KEM-768 + X25519 hybrid post-quantum key exchange. */
+    val requirePostQuantum: Boolean = false,
 )
 
 /** B6: one phone-side file entry rendered by the VFS browser. */

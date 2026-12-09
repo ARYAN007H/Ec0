@@ -32,6 +32,9 @@ class Ec0Client(
     private val pingIntervalMs: Long = 5_000L,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onEndpointLearned: (deviceId: String, host: String, port: Int) -> Unit = { _, _, _ -> },
+    private val postQuantumModeProvider: () -> ec0.core.engine.crypto.PostQuantumMode = {
+        ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED
+    },
 ) {
     /**
      * Connects to [peerDeviceId] by walking candidates from [endpointResolver]
@@ -136,6 +139,7 @@ class Ec0Client(
                 qrPairingTarget = qrPairingTarget,
                 offlineDeduplicator = offlineDeduplicator,
                 nowMs = nowMs,
+                postQuantumMode = postQuantumModeProvider(),
             )
             session.startPingLoop(pingIntervalMs)
             return session

@@ -490,6 +490,24 @@ private fun ConnectedPeerHeroCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         OnlineDot(peer.connected)
+                        if (peer.connected && peer.postQuantumActive) {
+                            Surface(
+                                shape = Ec0Shapes.pill,
+                                color = ec0Colors().success.copy(alpha = 0.13f),
+                                border = BorderStroke(1.dp, ec0Colors().success.copy(alpha = 0.42f)),
+                            ) {
+                                Text(
+                                    "PQ · ML-KEM-768",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ec0Colors().success,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
                     val metaLine = buildString {
                         append(if (peer.connected) peer.transport else "Offline · reconnecting")

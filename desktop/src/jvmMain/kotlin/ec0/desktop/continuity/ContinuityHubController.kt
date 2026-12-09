@@ -359,6 +359,10 @@ class ContinuityHubController(
     private val _statusBanner = MutableStateFlow("Ready — ec0 Continuity active")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
+    fun postStatusNotice(message: String) {
+        _statusBanner.value = message
+    }
+
     private val _autoSyncClipboard = MutableStateFlow(true)
     val autoSyncClipboard: StateFlow<Boolean> = _autoSyncClipboard.asStateFlow()
 

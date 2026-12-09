@@ -153,6 +153,119 @@ object HkdfSha256 {
         )
     }
 
+    /**
+     * Hybrid Post-Quantum session key derivation combining RFC 7748 X25519
+     * (`sharedSecretZ`, 32B) with NIST FIPS 203 ML-KEM-768 (`pqcSharedSecret`, 32B)
+     * and full transcript commitment `pqcTranscriptHash = SHA-256("ec0-pqc-mlkem768-v1" || ek || ct)`:
+     *   `salt = nonce_I (16B) || nonce_R (16B)`
+     *   `ikm  = sharedSecretZ (32B) || pqcSharedSecret (32B)`
+     *   `info = "ec0-v1-session-pq" || ik_pub (32B) || rk_pub (32B) || epk_I (32B) || epk_R (32B) || pqcTranscriptHash (32B)`
+     *
+     * Provides "Harvest Now, Decrypt Later" resistance: session confidentiality holds
+     * as long as EITHER X25519 OR ML-KEM-768 remains secure.
+     */
+    fun deriveHybridPostQuantumSessionKeys(
+        sharedSecretZ: ByteArray,
+        pqcSharedSecret: ByteArray,
+        pqcTranscriptHash: ByteArray,
+        nonceI: ByteArray,
+        nonceR: ByteArray,
+        ikPubRaw: ByteArray,
+        rkPubRaw: ByteArray,
+        epkIRaw: ByteArray,
+        epkRRaw: ByteArray,
+    ): SessionKeyMaterial {
+        require(sharedSecretZ.size == EngineConstants.X25519_KEY_BYTES) { "Z must be 32 bytes" }
+        require(!sharedSecretZ.all { it == 0.toByte() }) { "All-zero X25519 shared secret rejected" }
+        require(pqcSharedSecret.size == EngineConstants.ML_KEM_768_SS_BYTES) { "ML-KEM-768 shared secret must be 32 bytes" }
+        require(!pqcSharedSecret.all { it == 0.toByte() }) { "All-zero ML-KEM-768 shared secret rejected" }
+        require(pqcTranscriptHash.size == HASH_LEN) { "pqcTranscriptHash must be 32 bytes" }
+        require(nonceI.size == EngineConstants.HANDSHAKE_NONCE_BYTES) { "nonce_I must be 16 bytes" }
+        require(nonceR.size == EngineConstants.HANDSHAKE_NONCE_BYTES) { "nonce_R must be 16 bytes" }
+        require(ikPubRaw.size == EngineConstants.ED25519_KEY_BYTES) { "ik_pub must be 32 bytes" }
+        require(rkPubRaw.size == EngineConstants.ED25519_KEY_BYTES) { "rk_pub must be 32 bytes" }
+        require(epkIRaw.size == EngineConstants.X25519_KEY_BYTES) { "epk_I must be 32 bytes" }
+        require(epkRRaw.size == EngineConstants.X25519_KEY_BYTES) { "epk_R must be 32 bytes" }
+
+        val salt = ByteArray(32)
+        nonceI.copyInto(salt, destinationOffset = 0)
+        nonceR.copyInto(salt, destinationOffset = 16)
+
+        val combinedIkm = ByteArray(64)
+        sharedSecretZ.copyInto(combinedIkm, destinationOffset = 0)
+        pqcSharedSecret.copyInto(combinedIkm, destinationOffset = 32)
+
+        val tagBytes = EngineConstants.SESSION_PQ_INFO_TAG.encodeToByteArray()
+        val info = ByteArray(tagBytes.size + 160)
+        var offset = 0
+        tagBytes.copyInto(info, offset); offset += tagBytes.size
+        ikPubRaw.copyInto(info, offset); offset += 32
+        rkPubRaw.copyInto(info, offset); offset += 32
+        epkIRaw.copyInto(info, offset); offset += 32
+        epkRRaw.copyInto(info, offset); offset += 32
+        pqcTranscriptHash.copyInto(info, offset)
+
+        return try {
+            val prk = extract(salt, combinedIkm)
+            val okm = expand(prk, info, 96)
+            SessionKeyMaterial(
+                kInitToResp = okm.copyOfRange(0, 32),
+                kRespToInit = okm.copyOfRange(32, 64),
+                sessionId = okm.copyOfRange(64, 96),
+                prk = prk,
+            )
+        } finally {
+            combinedIkm.fill(0)
+        }
+    }
+
+    /**
+     * Computes a role-symmetric 16-digit human-verifiable Safety Number (SAS)
+     * formatted as `"XXXX · XXXX · XXXX · XXXX"` bound to both Ed25519 identity
+     * keys, the session ID, and whether Post-Quantum ML-KEM-768 was negotiated.
+     * Both Initiator and Responder compute the exact same digits.
+     */
+    fun computeSafetyNumber(
+        localPubRaw32: ByteArray,
+        peerPubRaw32: ByteArray,
+        sessionId32: ByteArray,
+        postQuantum: Boolean,
+    ): String {
+        require(localPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
+        require(peerPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
+        require(sessionId32.size == EngineConstants.SESSION_ID_BYTES)
+        val firstIsLocal = compareUnsignedLex(localPubRaw32, peerPubRaw32) <= 0
+        val k1 = if (firstIsLocal) localPubRaw32 else peerPubRaw32
+        val k2 = if (firstIsLocal) peerPubRaw32 else localPubRaw32
+        val tag = EngineConstants.SAFETY_NUMBER_TAG.encodeToByteArray()
+        val preimage = ByteArray(tag.size + 1 + 32 + 32 + 32)
+        var off = 0
+        tag.copyInto(preimage, off); off += tag.size
+        preimage[off++] = if (postQuantum) 1.toByte() else 0.toByte()
+        k1.copyInto(preimage, off); off += 32
+        k2.copyInto(preimage, off); off += 32
+        sessionId32.copyInto(preimage, off)
+        val digest = Sha256.digest(preimage)
+        val groups = (0 until 4).map { idx ->
+            val base = idx * 4
+            val v = ((digest[base].toInt() and 0x7f) shl 24) or
+                ((digest[base + 1].toInt() and 0xff) shl 16) or
+                ((digest[base + 2].toInt() and 0xff) shl 8) or
+                (digest[base + 3].toInt() and 0xff)
+            (v % 10_000).toString().padStart(4, '0')
+        }
+        return groups.joinToString(" · ")
+    }
+
+    private fun compareUnsignedLex(a: ByteArray, b: ByteArray): Int {
+        for (i in a.indices) {
+            val ai = a[i].toInt() and 0xff
+            val bi = b[i].toInt() and 0xff
+            if (ai != bi) return ai - bi
+        }
+        return 0
+    }
+
     const val BULK_LANE_INFO_TAG: String = "ec0-v1-bulk-lane"
 
     /**

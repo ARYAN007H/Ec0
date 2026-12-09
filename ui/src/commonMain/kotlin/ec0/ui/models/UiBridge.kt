@@ -398,4 +398,15 @@ interface UiBridge {
 
     /** Clears all non-pinned items from the cross-device clipboard shelf. */
     fun clearUnpinnedClipboard() {}
+
+    // ---- Post-Quantum Cryptography & Forward-Secret Session Vault ----
+
+    /** Live cryptographic suite, FIPS 203 ML-KEM-768 status, Safety Number, and rekey epoch. */
+    val sessionSecurity: StateFlow<SessionSecurityUi> get() = MutableStateFlow(SessionSecurityUi())
+
+    /** Rotates forward-secret AEAD session keys immediately over the active encrypted link. */
+    fun rotateSessionKeysNow() {}
+
+    /** Copies the current session's 16-digit Safety Number (SAS) to the local clipboard. */
+    fun copySafetyNumber() {}
 }
