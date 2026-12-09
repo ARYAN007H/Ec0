@@ -172,7 +172,7 @@ data class SettingsState(
     /** Universal Control edge barrier ("off", "left", "right", "top", "bottom"). */
     val universalControlEdge: String = "off",
     /** Android 12+ Material You dynamic wallpaper color palette. */
-    val dynamicColor: Boolean = true,
+    val dynamicColor: Boolean = false,
     /** Phone opt-in gate for desktop-to-phone VFS file uploads. */
     val allowVfsUploads: Boolean = false,
     /** Automatically relay newly copied Android screenshots/images to paired PC. */

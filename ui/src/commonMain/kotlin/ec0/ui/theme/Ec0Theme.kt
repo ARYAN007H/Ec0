@@ -158,21 +158,21 @@ data class Ec0Colors(
 
 private fun semanticColorsFor(dark: Boolean, scheme: ColorScheme): Ec0Colors = if (dark) {
     Ec0Colors(
-        localSend = Color(0xFF67D4FF),
-        synergy = Color(0xFFCFBCFF),
-        kdeConnect = Color(0xFF8CD3A4),
-        success = Color(0xFF5BE095),
-        warning = Color(0xFFFFB947),
+        localSend = Color(0xFF38BDF8),
+        synergy = Color(0xFFC4B5FD),
+        kdeConnect = Color(0xFF6EE7B7),
+        success = Color(0xFF34D399),
+        warning = Color(0xFFFBBF24),
         heroContainer = scheme.primaryContainer,
         onHeroContainer = scheme.onPrimaryContainer,
     )
 } else {
     Ec0Colors(
-        localSend = Color(0xFF00668B),
-        synergy = Color(0xFF6750A4),
-        kdeConnect = Color(0xFF1B6D40),
-        success = Color(0xFF137333),
-        warning = Color(0xFF9A5B00),
+        localSend = Color(0xFF0284C7),
+        synergy = Color(0xFF6D28D9),
+        kdeConnect = Color(0xFF059669),
+        success = Color(0xFF059669),
+        warning = Color(0xFFD97706),
         heroContainer = scheme.primaryContainer,
         onHeroContainer = scheme.onPrimaryContainer,
     )
@@ -180,13 +180,13 @@ private fun semanticColorsFor(dark: Boolean, scheme: ColorScheme): Ec0Colors = i
 
 val LocalEc0Colors = staticCompositionLocalOf {
     Ec0Colors(
-        localSend = Color(0xFF67D4FF),
-        synergy = Color(0xFFCFBCFF),
-        kdeConnect = Color(0xFF8CD3A4),
-        success = Color(0xFF5BE095),
-        warning = Color(0xFFFFB947),
-        heroContainer = Color(0xFF5D4000),
-        onHeroContainer = Color(0xFFFFDDB0),
+        localSend = Color(0xFF38BDF8),
+        synergy = Color(0xFFC4B5FD),
+        kdeConnect = Color(0xFF6EE7B7),
+        success = Color(0xFF34D399),
+        warning = Color(0xFFFBBF24),
+        heroContainer = Color(0xFF18181D),
+        onHeroContainer = Color(0xFFFAFAFA),
     )
 }
 
@@ -204,8 +204,8 @@ private fun darkScheme(
     secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
     tertiary = tertiary, onTertiary = onTertiary,
     tertiaryContainer = tertiaryContainer, onTertiaryContainer = onTertiaryContainer,
-    error = Color(0xFFFFB4AB), onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
+    error = Color(0xFFF87171), onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D), onErrorContainer = Color(0xFFFEE2E2),
     surface = surface, onSurface = onSurface,
     surfaceVariant = containerHighest, onSurfaceVariant = onSurfaceVariant,
     surfaceContainerLowest = containerLowest, surfaceContainerLow = containerLow,
@@ -228,8 +228,8 @@ private fun lightScheme(
     secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
     tertiary = tertiary, onTertiary = onTertiary,
     tertiaryContainer = tertiaryContainer, onTertiaryContainer = onTertiaryContainer,
-    error = Color(0xFFBA1A1A), onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF410002),
+    error = Color(0xFFDC2626), onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2), onErrorContainer = Color(0xFF7F1D1D),
     surface = surface, onSurface = onSurface,
     surfaceVariant = containerHigh, onSurfaceVariant = onSurfaceVariant,
     surfaceContainerLowest = containerLowest, surfaceContainerLow = containerLow,
@@ -240,29 +240,29 @@ private fun lightScheme(
 
 // ---- Monochrome Studio (default): Linear × Raycast obsidian & crisp pure white ----
 private val StudioDark = darkScheme(
-    primary = Color(0xFFF3F4F6), onPrimary = Color(0xFF0B0C0E),
-    primaryContainer = Color(0xFF1F232A), onPrimaryContainer = Color(0xFFF3F4F6),
-    secondary = Color(0xFF9CA3AF), onSecondary = Color(0xFF111316),
-    secondaryContainer = Color(0xFF1A1D22), onSecondaryContainer = Color(0xFFE5E7EB),
+    primary = Color(0xFFFAFAFA), onPrimary = Color(0xFF09090B),
+    primaryContainer = Color(0xFF1F1F26), onPrimaryContainer = Color(0xFFFAFAFA),
+    secondary = Color(0xFFA1A1AA), onSecondary = Color(0xFF09090B),
+    secondaryContainer = Color(0xFF18181D), onSecondaryContainer = Color(0xFFE4E4E7),
     tertiary = Color(0xFF60A5FA), onTertiary = Color(0xFF0B192C),
-    tertiaryContainer = Color(0xFF162032), onTertiaryContainer = Color(0xFFDBEAFE),
-    surface = Color(0xFF0B0C0E), onSurface = Color(0xFFF3F4F6), onSurfaceVariant = Color(0xFF8E95A2),
-    outline = Color(0xFF4B5260), outlineVariant = Color(0xFF23272E),
-    containerLowest = Color(0xFF08090B), containerLow = Color(0xFF101215),
-    container = Color(0xFF14171B), containerHigh = Color(0xFF1B1F25), containerHighest = Color(0xFF232830),
+    tertiaryContainer = Color(0xFF172554), onTertiaryContainer = Color(0xFFDBEAFE),
+    surface = Color(0xFF09090B), onSurface = Color(0xFFFAFAFA), onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF3F3F46), outlineVariant = Color(0xFF232329),
+    containerLowest = Color(0xFF050507), containerLow = Color(0xFF0E0E11),
+    container = Color(0xFF131317), containerHigh = Color(0xFF1B1B21), containerHighest = Color(0xFF24242C),
 )
 
 private val StudioLight = lightScheme(
-    primary = Color(0xFF111318), onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFECEEF2), onPrimaryContainer = Color(0xFF111318),
-    secondary = Color(0xFF4B5563), onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF3F4F6), onSecondaryContainer = Color(0xFF1F2937),
+    primary = Color(0xFF18181B), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFF4F4F5), onPrimaryContainer = Color(0xFF18181B),
+    secondary = Color(0xFF52525B), onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF4F4F5), onSecondaryContainer = Color(0xFF27272A),
     tertiary = Color(0xFF2563EB), onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFDBEAFE), onTertiaryContainer = Color(0xFF1E3A8A),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF111318), onSurfaceVariant = Color(0xFF5C6470),
-    outline = Color(0xFF9CA3AF), outlineVariant = Color(0xFFE5E7EB),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF09090B), onSurfaceVariant = Color(0xFF52525B),
+    outline = Color(0xFFA1A1AA), outlineVariant = Color(0xFFE4E4E7),
     containerLowest = Color(0xFFFFFFFF), containerLow = Color(0xFFFAFAFB),
-    container = Color(0xFFF5F6F8), containerHigh = Color(0xFFEEF0F3), containerHighest = Color(0xFFE5E7EB),
+    container = Color(0xFFF4F4F6), containerHigh = Color(0xFFECEEF1), containerHighest = Color(0xFFE4E4E7),
 )
 
 // ---- Warm Amber: cold void, warm signal ----

@@ -1343,6 +1343,28 @@ class Ec0CompanionService : Service() {
                     masterKeyProvider = hardwareKeySealer,
                 )
                 runtimeHolder = runtime
+                findMyRingController.onStoppedLocally = {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val sessions = runtime.node.pinnedPeers.value.mapNotNull { peer ->
+                            runtime.node.activeSessionFor(peer.deviceId)
+                                ?: runtime.node.activeSessionFor(peer.deviceId.lowercase())
+                        }.ifEmpty {
+                            runtime.node.connectionStates.value
+                                .filterValues { it == EngineConnectionState.CONNECTED }
+                                .keys
+                                .mapNotNull { runtime.node.activeSessionFor(it) }
+                        }
+                        for (session in sessions) {
+                            runCatching {
+                                runtime.node.handoffAndProximityService.triggerFindMyPhoneRing(
+                                    start = false,
+                                    durationSeconds = 1,
+                                    session = session,
+                                )
+                            }
+                        }
+                    }
+                }
                 callMonitor.start()
 
                 // Wire hardened phone-side VFS responder (with bounded photo thumbnails, opt-in uploads, and non-blocking async downloads).
@@ -1602,6 +1624,17 @@ class Ec0CompanionService : Service() {
          */
         fun pushClipboardFromActivity(text: String, isSensitive: Boolean = false) {
             activeClipboardWatcher?.pushText(text, isSensitive)
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) {
+                activeHost?.runtime?.node?.clipboardShelfManager?.recordItem(
+                    item = ec0.core.engine.protocol.ClipboardItem.text(
+                        text = trimmed,
+                        isSensitive = isSensitive,
+                    ),
+                    sourceAlias = "This Phone",
+                    isRemote = false,
+                )
+            }
         }
 
         fun pushClipboardImageFromActivity(uri: Uri, mimeHint: String? = null, isSensitive: Boolean = false) {

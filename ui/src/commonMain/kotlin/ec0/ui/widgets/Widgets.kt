@@ -12,7 +12,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,16 +43,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +68,8 @@ import ec0.ui.models.TransferState
 import ec0.ui.theme.Ec0Motion
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.ec0Colors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 object DeviceTypeIcon {
     fun forDevice(device: ec0.ui.models.UiDevice): ImageVector = when (device.deviceType) {
@@ -183,6 +192,15 @@ fun TransferRow(
         v
     } else 1f
 
+    val previewBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = item.localPath, key2 = item.state) {
+        val path = item.localPath
+        value = if (item.state == TransferState.DONE && !path.isNullOrBlank() && isPreviewableImageName(item.fileName)) {
+            withContext(Dispatchers.IO) { decodeLocalImageThumbnail(path, maxDimPx = 128) }
+        } else {
+            null
+        }
+    }
+
     val metaLine = buildString {
         append(if (item.direction == TransferDirection.INCOMING) "from " else "to ")
         append(item.peerAlias)
@@ -207,21 +225,35 @@ fun TransferRow(
     Surface(
         shape = Ec0Shapes.tile,
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(if (compact) 12.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = Ec0Shapes.chip,
-                    color = accent.copy(alpha = 0.14f),
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.InsertDriveFile,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.padding(9.dp),
+                val thumb = previewBitmap
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = item.fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(Ec0Shapes.chip)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     )
+                } else {
+                    Surface(
+                        shape = Ec0Shapes.chip,
+                        color = accent.copy(alpha = 0.14f),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.InsertDriveFile,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.padding(9.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {

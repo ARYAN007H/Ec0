@@ -212,6 +212,7 @@ object NotificationRelayMapper {
      * user-facing notifications.
      */
     val DEFAULT_MUTED_PACKAGES: Set<String> = setOf(
+        "ec0.android",
         "android",
         "com.android.systemui",
         "com.android.providers.downloads",

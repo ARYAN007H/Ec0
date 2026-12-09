@@ -332,8 +332,16 @@ class DesktopBridge(
 
     override val phoneApps: StateFlow<List<AndroidAppUi>> =
         hub?.peerApps?.map { byPeer ->
-            byPeer.values.firstOrNull().orEmpty().map {
-                AndroidAppUi(packageName = it.packageName, label = it.label)
+            val seenPkg = HashSet<String>()
+            val seenLabel = HashSet<String>()
+            byPeer.values.firstOrNull().orEmpty().mapNotNull { app ->
+                val pkgKey = app.packageName.trim().lowercase()
+                val lblKey = app.label.trim().lowercase()
+                if (pkgKey.isNotEmpty() && lblKey.isNotEmpty() && seenPkg.add(pkgKey) && seenLabel.add(lblKey)) {
+                    AndroidAppUi(packageName = app.packageName, label = app.label)
+                } else {
+                    null
+                }
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
 

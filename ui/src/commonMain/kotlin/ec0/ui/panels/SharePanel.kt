@@ -3,6 +3,7 @@
  */
 package ec0.ui.panels
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,26 +42,35 @@ import ec0.ui.widgets.EmptyState
 import ec0.ui.widgets.SectionHeader
 
 @Composable
-fun SharePanel(bridge: UiBridge, pickFile: (onPicked: (Any?) -> Unit) -> Unit) {
+fun SharePanel(
+    bridge: UiBridge,
+    pickFile: (onPicked: (Any?) -> Unit) -> Unit,
+    compact: Boolean = false,
+) {
     val devices by bridge.devices.collectAsState()
     val connectedPeers by bridge.connectedPeers.collectAsState()
     val scanning by bridge.scanning.collectAsState()
+
+    val livePaired = remember(connectedPeers) { connectedPeers.filter { it.connected } }
+    val extraNearby = remember(devices, connectedPeers) {
+        filterUnpairedNearbyDevices(devices, connectedPeers)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         SectionHeader("Files & Share")
 
         // Paired encrypted peers: 1-tap encrypted resumable transfer
-        val livePaired = connectedPeers.filter { it.connected }
         if (livePaired.isNotEmpty()) {
             Card(
                 shape = Ec0Shapes.card,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -72,7 +83,11 @@ fun SharePanel(bridge: UiBridge, pickFile: (onPicked: (Any?) -> Unit) -> Unit) {
                         )
                     }
                     Text(
-                        "Resumable, SHA-256 verified transfers over your paired device link.",
+                        if (compact) {
+                            "Send photos, videos & files straight to your paired Linux workstation."
+                        } else {
+                            "Resumable, SHA-256 verified transfers — or drag & drop any file onto this window."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -97,7 +112,7 @@ fun SharePanel(bridge: UiBridge, pickFile: (onPicked: (Any?) -> Unit) -> Unit) {
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Send files")
+                                Text("Send files", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -105,12 +120,14 @@ fun SharePanel(bridge: UiBridge, pickFile: (onPicked: (Any?) -> Unit) -> Unit) {
             }
         }
 
-        // Phone storage browser (desktop has active VFS responder on phone)
-        VfsPanel(bridge, pickFile = pickFile)
+        // Phone storage browser: shown on Desktop only (browsing phone storage on the phone itself is redundant)
+        if (!compact) {
+            VfsPanel(bridge, pickFile = pickFile)
+        }
 
         SectionHeader(
             "Nearby on Wi-Fi",
-            badge = devices.size.toString(),
+            badge = extraNearby.size.toString(),
             trailing = {
                 FilledTonalButton(
                     onClick = bridge::startScan,
@@ -119,20 +136,20 @@ fun SharePanel(bridge: UiBridge, pickFile: (onPicked: (Any?) -> Unit) -> Unit) {
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (scanning) "Scanning…" else "Scan")
+                    Text(if (scanning) "Scanning…" else "Scan", maxLines = 1, softWrap = false)
                 }
             },
         )
 
-        if (devices.isEmpty()) {
+        if (extraNearby.isEmpty()) {
             EmptyState(
                 icon = Icons.Filled.Share,
-                title = "No nearby devices found",
-                hint = "Devices running ec0 on your local network appear here automatically",
+                title = if (livePaired.isNotEmpty()) "All nearby paired devices connected" else "No nearby devices found",
+                hint = "Additional devices running ec0 on your local network appear here automatically",
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                devices.forEach { device ->
+                extraNearby.forEach { device ->
                     DeviceCard(device) {
                         pickFile { ref -> ref?.let { bridge.sendFile(it, device) } }
                     }
