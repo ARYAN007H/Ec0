@@ -1,47 +1,33 @@
-# ec0
+# ec0 (Pure Rust Experiment — PR #41)
 
-Native, open-source **Android ↔ Linux** Continuity ecosystem built in Kotlin & Compose Multiplatform — local-first, zero cloud relays, and post-quantum encrypted.
+Full **Pure Rust** port of the **Android ↔ Linux Continuity** ecosystem (`ec0`), preserving all security, protocol, invisible OS integration, and UI capabilities while benchmarking native Rust performance against the Kotlin & Compose Multiplatform baseline (PR #40).
 
-## Highlights
+## Workspace Crates
 
-- **Post-Quantum Security**: Hybrid **NIST FIPS 203 ML-KEM-768 + X25519** key exchange, **Ed25519** mutual peer pinning, **ChaCha20-Poly1305** AEAD transport with forward-secret key ratcheting, 16-digit Safety Numbers, and single-use Ed25519 biometric desktop unlock.
-- **Universal Clipboard & 2FA OTP Sniffer**: Real-time cross-device text/image clipboard sync with a 20-item encrypted shelf, 1-click Undo toast, automatic sensitive-item scrubbing, and floating 60-second 2FA OTP pill with Copy & Auto-Type.
-- **Universal Control & Screen Mirroring**: Slide your Linux cursor across a screen edge into your phone (`Esc` instant return), mirror full screens (Zero-ADB or scrcpy with H.264 / H.265 / AV1), or launch individual Android apps in floating virtual displays while keeping the phone screen dark.
-- **Continuity Camera, Scanner, Sketch & Screenshots**: Stream your phone camera as a Linux webcam (`v4l2loopback`) + wireless PipeWire mic, request photos, high-contrast document scans, or finger/stylus sketches directly from your phone, and get instant corner previews of new phone screenshots.
-- **Live Calls, Notifications, SMS & Handoff**: Floating incoming/active call HUD with live timer, quick-SMS replies, and PipeWire call audio routing; bidirectional notification relay + Focus/DND sync; browser tab & video timestamp handoff; and instant `~/Ec0-Phone` loopback WebDAV mount for Nautilus & Dolphin.
-- **Direct Transfers & Compatibility**: Resumable SHA-256 verified file transfers (drag-and-drop, USB-C direct tunnel, Wi-Fi Direct turbo), plus LocalSend and KDE Connect LAN compatibility.
-
-## Repository Layout
-
-| Path | Description |
+| Crate / Path | Role |
 |---|---|
-| `core/` | Shared Kotlin Multiplatform engine, post-quantum crypto, protocols & Linux/JVM services |
-| `ui/` | Shared Compose Multiplatform UI (Monochrome Studio design system, floating HUDs, Command Palette) |
-| `desktop/` | Linux Desktop app & headless daemon (`ec0d`), `.deb` & `.rpm` native packaging |
-| `android-app/` | Android companion app (API 28+ / Android 9+), Quick Settings tiles, BiometricPrompt, Sketch/Scanner & MediaStore watcher |
-| `synergy-proto/` | Protobuf/gRPC protocol definitions for interoperability tests |
-| `packaging/` | Linux desktop integration (AppImage, Arch PKGBUILD, Flatpak, systemd, udev) |
-| `browser-extension/` & `desktop-extensions/` | Companion browser handoff & desktop shell extensions |
-| `docs/` | Architecture specs (`docs/engine/`), security audit (`docs/security-audit.md`), and ColorOS setup guide (`docs/guides/`) |
+| `crates/ec0-crypto` | Pure-Rust NIST FIPS 203 **ML-KEM-768 + X25519** hybrid handshake, **Ed25519** pinning & 16-digit Safety Numbers, **ChaCha20-Poly1305** AEAD + HKDF-SHA256 key ratcheting, single-use biometric unlock verifier |
+| `crates/ec0-protocol` | Wire envelopes, Universal Clipboard 20-item shelf, sensitive scrubber, 60s 2FA OTP sniffer, VFS path guard, Android `QuickShareRouter`, proximity RSSI Kalman estimator, LocalSend v2 & KDE Connect DTOs, QR matrix |
+| `crates/ec0-engine` | Tokio async encrypted TCP control & bulk transfer plane, loopback WebDAV server (`~/Ec0-Phone`), Unix Domain Socket single-instance IPC, invisible Linux OS integration (`.desktop` Dock Actions, `--tray` Autostart, Nemo/Dolphin menus, `ec0://` handler) |
+| `crates/ec0-ui` | Shared Pure-Rust Monochrome Studio UI (`egui`) for Linux Desktop & Android |
+| `crates/ec0-desktop` | Native Linux binary (`ec0`) + headless daemon (`--daemon`, `--tray`, single-instance IPC) |
+| `crates/ec0-android` | Native Rust Android library (`libec0_android.so`) with `android_main` (`NativeActivity` + `eframe`) and JNI bridge |
+| `crates/ec0-bench` | Deterministic performance & memory benchmark suite |
+| `android-shell/` | Ultra-thin APK shell (Manifest + <220 LOC pure-Java OS hook shims calling `libec0_android.so`, zero Kotlin/Compose runtime) |
 
 ## Build & Test
 
-Requires **JDK 17+** (and Android SDK configured in `local.properties` for `:android-app`).
-
 ```bash
-# Run all unit & protocol tests
-./gradlew :core:jvmTest :desktop:jvmTest :android-app:testDebugUnitTest
+# Run all unit & async tests
+cargo test --workspace
 
-# Run the Linux desktop app
-./gradlew :desktop:run
+# Run native release benchmarks
+cargo run --release -p ec0-bench
 
-# Build optimized, ProGuard-shrunk Linux .deb / .rpm packages
-./gradlew :desktop:packageReleaseDistributionForCurrentOS
+# Build native stripped Linux release binary
+cargo build --release -p ec0-desktop
 
-# Build optimized, R8-shrunk Android APK
-./gradlew :android-app:assembleRelease
+# Cross-compile Android arm64-v8a library & release APK
+cargo ndk -t arm64-v8a -p 28 -o android-shell/app/src/main/jniLibs build --release -p ec0-android
+cd android-shell && gradle :app:assembleRelease
 ```
-
-## License
-
-GPL-3.0-only — see [LICENSE](LICENSE). External tools such as `scrcpy` (Apache-2.0) and `ffmpeg` are invoked as separate system binaries.

@@ -1,0 +1,20 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="push_clipboard"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_clip_short">
+        <intent
+            android:action="ec0.android.action.QUICK_PUSH_CLIPBOARD"
+            android:targetPackage="ec0.android"
+            android:targetClass="ec0.android.Ec0QuickShareActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="toggle_focus"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_focus_short">
+        <intent
+            android:action="ec0.android.action.QUICK_TOGGLE_FOCUS"
+            android:targetPackage="ec0.android"
+            android:targetClass="ec0.android.Ec0QuickShareActivity" />
+    </shortcut>
+</shortcuts>

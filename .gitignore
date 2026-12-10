@@ -1,27 +1,11 @@
-# nested upstream clones — vendored read-only, never tracked
-/android/
-/localsend-upstream/
-
-# huge binaries
-*.exe
+/target
+Cargo.lock
+android-shell/.gradle
+android-shell/build
+android-shell/app/build
+android-shell/app/src/main/jniLibs
+android-shell/local.properties
 *.apk
-
-# extracted/analysis working data (lives in rea-work, not here)
-/exe-extract/
-
-# AI Studio sandbox exports (implementation plans + temp media)
-/.aistudio/
-
-# tooling
-/.zcode/
-/.idea/
-/.kotlin/
-/build/
-/core/build/
-/desktop/build/
-/android-app/build/
-/.gradle/
-local.properties
-*.log
-node_modules/
-*.class
+*.deb
+*.rpm
+*.AppImage

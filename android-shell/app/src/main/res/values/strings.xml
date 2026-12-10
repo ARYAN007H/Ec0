@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">ec0</string>
+    <string name="send_to_pc">Send to PC</string>
+    <string name="tile_focus">Focus sync</string>
+    <string name="tile_clipboard">Send to PC</string>
+    <string name="shortcut_clip_short">Send clipboard</string>
+    <string name="shortcut_focus_short">Toggle Focus</string>
+</resources>
