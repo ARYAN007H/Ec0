@@ -27,15 +27,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm fakeroot binutils
 
-      - name: Build Linux .deb, .rpm, and Android APK
+      - name: Build Linux .deb, .rpm, and Android APK (optimized release)
         run: |
-          gradle :desktop:packageDeb :desktop:packageRpm :android-app:assembleDebug --no-daemon --stacktrace
+          gradle :desktop:packageReleaseDeb :desktop:packageReleaseRpm :android-app:assembleRelease --no-daemon --stacktrace
 
       - name: Collect release artifacts & generate SHA256SUMS.txt
         run: |
           mkdir -p release-artifacts
-          find desktop/build/compose/binaries -type f \( -name "*.deb" -o -name "*.rpm" \) -exec cp {} release-artifacts/ \;
-          cp android-app/build/outputs/apk/debug/android-app-debug.apk release-artifacts/ec0-android.apk
+          find desktop/build/compose/binaries/main-release -type f \( -name "*.deb" -o -name "*.rpm" \) -exec cp {} release-artifacts/ \;
+          cp android-app/build/outputs/apk/release/android-app-release.apk release-artifacts/ec0-android.apk
           (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
           ls -lh release-artifacts
           cat release-artifacts/SHA256SUMS.txt

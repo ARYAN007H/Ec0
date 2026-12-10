@@ -42,7 +42,7 @@ class VfsLoopbackWebDavServer(
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private var httpServer: HttpServer? = null
-    private val executor = Executors.newFixedThreadPool(4) { r ->
+    private val executor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "ec0-vfs-webdav").apply { isDaemon = true }
     }
 

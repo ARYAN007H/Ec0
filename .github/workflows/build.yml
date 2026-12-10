@@ -36,62 +36,33 @@ jobs:
             **/build/test-results/**
           if-no-files-found: ignore
 
-      - name: Package desktop (Linux)
+      - name: Package desktop (Linux, ProGuard-shrunk release)
         run: |
-          gradle :desktop:packageDistributionForCurrentOS --rerun
-          (cd desktop/build/compose/binaries && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS.txt) || true
-          find desktop/build/compose/binaries -type f 2>/dev/null | head -20 || true
+          gradle :desktop:packageReleaseDistributionForCurrentOS --rerun
+          (cd desktop/build/compose/binaries/main-release && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS.txt) || true
+          ls -lh desktop/build/compose/binaries/main-release/deb/ desktop/build/compose/binaries/main-release/rpm/ 2>/dev/null || true
 
-      - name: Build AppImage
+      - name: Build Android APK (R8-shrunk release)
         run: |
-          set -euo pipefail
-          # Compose Multiplatform 1.9.3 has no AppImage target (Linux formats are only
-          # Deb/Rpm). Build the raw jpackage app image explicitly, then wrap it in a
-          # real AppImage ourselves.
-          gradle :desktop:createDistributable
-          curl -sL -o "$RUNNER_TEMP/appimagetool" \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x "$RUNNER_TEMP/appimagetool"
-          APPDIR="$RUNNER_TEMP/ec0.AppDir"
-          rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr"
-          cp -a desktop/build/compose/binaries/main/app/ec0/. "$APPDIR/usr/"
-          cp desktop/build/compose/binaries/main/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
-          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
-          cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/ec0" "$@"\n' > "$APPDIR/AppRun"
-          chmod +x "$APPDIR/AppRun"
-          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
-          cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
-          mkdir -p desktop/build/compose/binaries/main/appimage
-          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
-            "$APPDIR" desktop/build/compose/binaries/main/appimage/ec0-1.0.0-x86_64.AppImage
-          (cd desktop/build/compose/binaries && find . -type f -name '*.AppImage' -exec sha256sum {} \; >> SHA256SUMS.txt)
-
-      - name: Upload AppImage
-        uses: actions/upload-artifact@v4
-        with:
-          name: ec0-appimage
-          path: desktop/build/compose/binaries/main/appimage/*.AppImage
-          if-no-files-found: error
-
-      - name: Build Android APK
-        run: |
-          gradle :android-app:assembleDebug
-          (cd android-app/build/outputs/apk/debug && sha256sum *.apk > SHA256SUMS.txt)
+          gradle :android-app:assembleRelease
+          (cd android-app/build/outputs/apk/release && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh android-app/build/outputs/apk/release/
 
       - name: Upload desktop binaries
         uses: actions/upload-artifact@v4
         with:
           name: ec0-desktop-linux
-          path: desktop/build/compose/binaries/**
-          if-no-files-found: warn
+          path: |
+            desktop/build/compose/binaries/main-release/deb/*.deb
+            desktop/build/compose/binaries/main-release/rpm/*.rpm
+            desktop/build/compose/binaries/main-release/SHA256SUMS.txt
+          if-no-files-found: error
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: ec0-android-debug
+          name: ec0-android-release
           path: |
-            android-app/build/outputs/apk/debug/*.apk
-            android-app/build/outputs/apk/debug/SHA256SUMS.txt
+            android-app/build/outputs/apk/release/*.apk
+            android-app/build/outputs/apk/release/SHA256SUMS.txt
           if-no-files-found: error

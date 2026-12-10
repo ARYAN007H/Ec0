@@ -1,3 +1,8 @@
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.composeMultiplatform)
@@ -9,12 +14,16 @@ kotlin {
 
     sourceSets {
         jvmMain.dependencies {
-            implementation(project(":core"))
+            implementation(project(":core")) {
+                // Desktop app uses pure-Kotlin sockets/WS/Ktor — drop unused gRPC/protobuf/guava bloat (~10 MB).
+                exclude(group = "io.grpc")
+                exclude(group = "com.google.protobuf")
+                exclude(module = "synergy-proto")
+            }
             implementation(project(":ui"))
             implementation(compose.desktop.currentOs)
-            implementation(compose.material)
             implementation(libs.kotlinx.coroutines.swing)
-            implementation(libs.kotlinx.serialization.json) // desktop-side DTO codec (T13 discovery)
+            implementation(libs.kotlinx.serialization.json)
         }
         jvmTest.dependencies {
             implementation(kotlin("test"))
@@ -28,11 +37,28 @@ kotlin {
 compose.desktop {
     application {
         mainClass = "ec0.desktop.MainKt"
+        jvmArgs(
+            "-XX:+UseG1GC",
+            "-XX:+UseStringDeduplication",
+            "-XX:MaxRAMPercentage=25.0",
+        )
+        buildTypes.release.proguard {
+            isEnabled.set(true)
+            optimize.set(true)
+            obfuscate.set(false)
+            configurationFiles.from(project.file("proguard-rules.pro"))
+        }
         nativeDistributions {
-            // The receiver uses com.sun.net.httpserver (jdk.httpserver) —
-            // CMP's suggested-module detection misses it, so the packaged
-            // runtime must include it explicitly.
-            modules("jdk.httpserver")
+            // Minimal jlink runtime modules required by Compose Desktop + HTTP receiver + crypto.
+            modules(
+                "java.desktop",
+                "java.logging",
+                "java.naming",
+                "java.prefs",
+                "jdk.crypto.ec",
+                "jdk.httpserver",
+                "jdk.unsupported",
+            )
             targetFormats(
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb,
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Rpm,
@@ -45,6 +71,66 @@ compose.desktop {
                 debMaintainer = "ARYAN007H <ARYAN007H@users.noreply.github.com>"
                 menuGroup = "Network"
                 appCategory = "Network"
+            }
+        }
+    }
+}
+
+// ProGuard rewrites bytecode inside signed third-party JARs (notably bcprov-jdk18on for ML-KEM-768),
+// invalidating their original META-INF/*.SF/*.DSA signatures. Strip stale signatures and manifest
+// digests from ProGuard output JARs so the JVM JarVerifier loads lightweight ML-KEM classes cleanly.
+tasks.matching { it.name == "proguardReleaseJars" }.configureEach {
+    doLast {
+        val proguardDir = layout.buildDirectory.dir("compose/tmp/main-release/proguard").get().asFile
+        if (!proguardDir.isDirectory) return@doLast
+        proguardDir.listFiles { f -> f.isFile && f.extension == "jar" }?.forEach { jarFile ->
+            val hasSignature = ZipFile(jarFile).use { zf ->
+                zf.entries().asSequence().any { e ->
+                    val name = e.name.uppercase()
+                    name.startsWith("META-INF/") && (
+                        name.endsWith(".SF") || name.endsWith(".DSA") || name.endsWith(".RSA") || name.endsWith(".EC")
+                    )
+                }
+            }
+            if (!hasSignature) return@forEach
+            val tmpFile = File(jarFile.parentFile, "${jarFile.name}.unsigned.tmp")
+            ZipFile(jarFile).use { zf ->
+                ZipOutputStream(tmpFile.outputStream().buffered()).use { zos ->
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        val upper = entry.name.uppercase()
+                        if (upper.startsWith("META-INF/") && (
+                                upper.endsWith(".SF") ||
+                                    upper.endsWith(".DSA") ||
+                                    upper.endsWith(".RSA") ||
+                                    upper.endsWith(".EC") ||
+                                    upper == "META-INF/SERVICES/JAVA.SECURITY.PROVIDER"
+                            )
+                        ) {
+                            continue
+                        }
+                        if (upper == "META-INF/MANIFEST.MF") {
+                            // Keep only the main manifest section (drop per-entry SHA-256-Digest stanzas).
+                            val raw = zf.getInputStream(entry).bufferedReader().readText()
+                            val mainSection = raw.split(Regex("\r?\n\r?\n"), limit = 2).first().trimEnd() + "\r\n\r\n"
+                            zos.putNextEntry(ZipEntry(entry.name))
+                            zos.write(mainSection.toByteArray(Charsets.UTF_8))
+                            zos.closeEntry()
+                            continue
+                        }
+                        val copy = ZipEntry(entry.name)
+                        zos.putNextEntry(copy)
+                        if (!entry.isDirectory) {
+                            zf.getInputStream(entry).use { it.copyTo(zos) }
+                        }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            if (!tmpFile.renameTo(jarFile)) {
+                tmpFile.copyTo(jarFile, overwrite = true)
+                tmpFile.delete()
             }
         }
     }

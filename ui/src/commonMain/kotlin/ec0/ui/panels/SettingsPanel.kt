@@ -655,7 +655,7 @@ fun SettingsPanel(bridge: UiBridge) {
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "ec0 v0.2.0 — unified cross-device ecosystem",
+                        "ec0 v1.0.0 — unified cross-device ecosystem",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )

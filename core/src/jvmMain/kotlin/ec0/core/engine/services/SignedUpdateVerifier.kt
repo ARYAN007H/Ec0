@@ -223,7 +223,7 @@ sealed class ReleaseCheckResult {
  */
 object GitHubReleaseChecker {
     const val DEFAULT_RELEASES_API_URL: String = "https://api.github.com/repos/ARYAN007H/Ec0/releases/latest"
-    const val CURRENT_APP_VERSION: String = "0.2.0"
+    const val CURRENT_APP_VERSION: String = "1.0.0"
 
     fun parseReleaseJson(rawJson: String): GitHubReleaseInfo? = runCatching {
         val obj = kotlinx.serialization.json.Json.parseToJsonElement(rawJson) as? JsonObject ?: return null

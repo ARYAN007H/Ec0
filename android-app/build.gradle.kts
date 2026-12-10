@@ -11,28 +11,38 @@ android {
     defaultConfig {
         applicationId = "ec0.android"
         // Floor is Android 9: the engine client rides hand-rolled sockets + RFC 6455
-        // and Ktor CIO — no java.net.http.HttpClient anywhere (the old API-34 floor
-        // was stale). Samsung A03 (API 33) and the A5x (35) both supported.
+        // and Ktor CIO — no java.net.http.HttpClient anywhere.
         minSdk = 28
         targetSdk = 35
         versionCode = 2
         versionName = "1.0.0"
-        // Ship English only: the app has no localized resource sets, and this
-        // strips ~80 unused AndroidX language packs from the APK.
+        // Strip ~80 unused AndroidX language packs to shrink APK resources cleanly.
         resourceConfigurations += listOf("en")
     }
 
     // Stable debug keystore committed to the repo: every CI runner signs
-    // identically, so `adb install -r` updates work across runs (a fresh
-    // runner-generated debug key would break every update with
-    // INSTALL_FAILED_UPDATE_INCOMPATIBLE). Debug-only — release signing
-    // stays separate and is NOT in the repo.
+    // identically, so `adb install -r` updates work across runs without
+    // INSTALL_FAILED_UPDATE_INCOMPATIBLE.
     signingConfigs {
         getByName("debug") {
             storeFile = rootProject.file("android-app/debug.keystore")
             storePassword = "ec0debugpass"
             keyAlias = "ec0debug"
             keyPassword = "ec0debugpass"
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Use the stable repo signing key by default so CI release APKs install
+            // cleanly over previous builds via `adb install -r`.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -46,10 +56,8 @@ android {
     }
 
     lint {
-        // CI speed/robustness over lint purity for v0.1.
         // AGP 8.7.3 lint crashes (IncompatibleClassChangeError in
-        // NonNullableMutableLiveDataDetector) against the newer compose classpath that
-        // material3 1.10.0-alpha pulls in — revisit lint when AGP is bumped.
+        // NonNullableMutableLiveDataDetector) against material3 1.10.0-alpha.
         abortOnError = false
         checkReleaseBuilds = false
     }
@@ -84,15 +92,12 @@ kotlin {
     jvmToolchain(17)
 }
 
-// Lint's analyzer crashes (not reports — crashes) against the material3-alpha classpath
-// with AGP 8.7.3; the lint tool itself needs the next AGP bump. Same-commit unit tests
-// remain the quality gate. Kill every lint* task (lint, lintAnalyze*, lintVital*, lintReport*).
+// AGP 8.7.3 lint analyzer crashes against material3-alpha; unit tests remain the quality gate.
 tasks.configureEach { if (name.startsWith("lint")) enabled = false }
 
 dependencies {
     implementation(project(":core")) {
-        // Android never invokes the desktop-only O+ Synergy gRPC stubs —
-        // drop the grpc/protobuf/guava weight from the APK.
+        // Android never invokes desktop O+ Synergy gRPC stubs — drop ~10 MB of grpc/protobuf/guava.
         exclude(group = "io.grpc")
         exclude(group = "com.google.protobuf")
         exclude(module = "synergy-proto")
@@ -104,13 +109,13 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.datastore.preferences.core)
-    // Feature 2: in-app QR scanner (CameraX analysis + zxing-core decode)
+    // In-app QR scanner (CameraX analysis + zxing-core decode)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
-    // Android receiver (T14 contract over Ktor CIO — com.sun.net.httpserver is JVM-desktop only)
+    // Android receiver (LocalSend v2 over Ktor CIO)
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
 
