@@ -116,7 +116,7 @@ impl Ec0AppUi {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(otp) = &snap.latest_otp {
-                        self.card(ui, bg_card, accent, |ui| {
+                        studio_card(ui, bg_card, accent, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(format!("2FA CODE: {}", otp.code)).size(15.0).strong().color(accent));
                                 if ui.button("Auto-Type").clicked() || ui.button("Dismiss").clicked() {
@@ -127,7 +127,7 @@ impl Ec0AppUi {
                         ui.add_space(10.0);
                     }
                     if let Some(call) = &snap.active_call {
-                        self.card(ui, bg_card, accent, |ui| {
+                        studio_card(ui, bg_card, accent, |ui| {
                             ui.horizontal(|ui| {
                                 let state_txt = match call.state {
                                     CallState::Ringing => "Incoming Call",
@@ -200,7 +200,7 @@ impl Ec0AppUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_home(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32, accent: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new(&snap.peer_alias).size(22.0).strong().color(text_primary));
             ui.label(RichText::new(format!("Connected via {:?} · {} · Battery {}%", snap.transport, snap.pq_cipher_suite, snap.peer_battery_pct)).size(12.5).color(text_muted));
             ui.add_space(10.0);
@@ -214,7 +214,7 @@ impl Ec0AppUi {
         });
         ui.add_space(12.0);
         if let Some(ho) = &snap.active_handoff {
-            self.card(ui, bg_card, border, |ui| {
+            studio_card(ui, bg_card, border, |ui| {
                 ui.label(RichText::new("HANDOFF READY").size(10.5).strong().color(accent));
                 ui.label(RichText::new(&ho.title).size(14.0).strong().color(text_primary));
                 ui.label(RichText::new(&ho.url).size(12.0).color(text_muted));
@@ -224,7 +224,7 @@ impl Ec0AppUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_sync(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32, accent: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Universal Clipboard & 2FA OTP Sniffer").size(16.0).strong().color(text_primary));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -245,7 +245,7 @@ impl Ec0AppUi {
             }
         });
         ui.add_space(12.0);
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Browser & Video Handoff").size(15.0).strong().color(text_primary));
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.handoff_url_draft);
@@ -256,7 +256,7 @@ impl Ec0AppUi {
             });
         });
         ui.add_space(12.0);
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Relayed Notifications").size(15.0).strong().color(text_primary));
             for n in &snap.notifications {
                 ui.label(RichText::new(format!("{} · {}", n.app_name, n.title)).strong().color(accent));
@@ -266,7 +266,7 @@ impl Ec0AppUi {
     }
 
     fn render_share(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Continuity Capture, Mirror & Direct Share").size(16.0).strong().color(text_primary));
             ui.label(RichText::new("Encrypted TCP bulk plane + LocalSend v2 + KDE Connect LAN compatibility").size(12.0).color(text_muted));
             ui.add_space(10.0);
@@ -282,7 +282,7 @@ impl Ec0AppUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_transfers(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32, accent: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Resumable SHA-256 Verified Transfers").size(16.0).strong().color(text_primary));
             ui.add_space(8.0);
             for tx in &snap.transfers {
@@ -300,7 +300,7 @@ impl Ec0AppUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_files(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32, accent: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Phone Storage (Loopback WebDAV)").size(16.0).strong().color(text_primary));
                 if ui.button(if snap.webdav_mount_url.is_some() { "Unmount" } else { "Mount ~/Ec0-Phone" }).clicked() {
@@ -327,7 +327,7 @@ impl Ec0AppUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_settings(&mut self, ui: &mut egui::Ui, snap: &ec0_engine::HubSnapshot, bg_card: Color32, border: Color32, text_primary: Color32, text_muted: Color32, accent: Color32) {
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Post-Quantum Identity & Pairing").size(16.0).strong().color(text_primary));
             ui.label(RichText::new(format!("Safety Number: {}", snap.safety_number)).size(14.0).strong().color(accent));
             ui.label(RichText::new(format!("Cipher: {}", snap.pq_cipher_suite)).size(12.0).color(text_muted));
@@ -335,7 +335,7 @@ impl Ec0AppUi {
             self.draw_qr(ui, &snap.pairing_uri);
         });
         ui.add_space(12.0);
-        self.card(ui, bg_card, border, |ui| {
+        studio_card(ui, bg_card, border, |ui| {
             ui.label(RichText::new("Invisible System Integration").size(15.0).strong().color(text_primary));
             if self.is_android {
                 ui.label(RichText::new("Android zero-UI presence active: Share sheet, 'Send to PC' text selection, Quick Settings tiles, Boot auto-start, and quiet notification shade.").size(12.0).color(text_muted));
@@ -375,14 +375,7 @@ impl Ec0AppUi {
         }
     }
 
-    fn card(&self, ui: &mut egui::Ui, fill: Color32, stroke: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
-        Frame::NONE
-            .fill(fill)
-            .stroke(Stroke::new(1.0, stroke))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(14))
-            .show(ui, add_contents);
-    }
+
 
     fn palette(&self) -> (Color32, Color32, Color32, Color32, Color32, Color32) {
         match self.theme {
@@ -411,4 +404,18 @@ impl Ec0AppUi {
             StudioTheme::CrispWhite => ctx.set_visuals(egui::Visuals::light()),
         }
     }
+}
+
+fn studio_card(
+    ui: &mut egui::Ui,
+    fill: Color32,
+    stroke: Color32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+        .show(ui, add_contents);
 }
