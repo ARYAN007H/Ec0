@@ -1,5 +1,19 @@
 #!/usr/bin/env sh
 # Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
+# Single source of truth used by build.yml and release.yml when assembling ec0.AppImage.
 set -eu
 HERE="$(dirname "$(readlink -f "$0")")"
+
+case "${1:-}" in
+  --daemon|--status|--toggle-dnd|--sync-clipboard)
+    if [ -x "$HERE/usr/bin/ec0d" ]; then
+      exec "$HERE/usr/bin/ec0d" "$@"
+    fi
+    ;;
+  --full-daemon)
+    shift
+    exec "$HERE/usr/bin/ec0" --daemon "$@"
+    ;;
+esac
+
 exec "$HERE/usr/bin/ec0" "$@"

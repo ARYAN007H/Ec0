@@ -1,12 +1,18 @@
-//! `ec0d` — ultra-lightweight standalone native Rust Linux background daemon
-//! for the Hybrid ec0 architecture (~2 MB binary, ~4.5 MB idle RAM, ~1 ms start).
+//! `ec0d` — lightweight standalone native Rust Linux background daemon
+//! for the Hybrid ec0 architecture (~600 KB binary, ~3 MB idle RAM, ~1 ms CLI start).
 //!
-//! Runs continuously in the background (clipboard sync, loopback WebDAV mount,
-//! Unix IPC, and PQ-encrypted peer listener) while the Jetpack Compose Desktop
-//! UI is launched on-demand only when the user opens the Continuity window.
+//! Responsibilities:
+//!  - Authenticated, Host-validated loopback WebDAV server (`127.0.0.1`) serving the
+//!    path-guarded VFS directory (`--vfs-root`, default `~/Ec0-Phone-Root`).
+//!  - Single-instance Unix Domain Socket IPC (`STATUS`, `TOGGLE_DND`, `CLIP:...`) for
+//!    instant CLI/tray/desktop signaling while the Compose GUI stays closed until needed.
+//!
+//! Note: End-to-end encrypted LAN peer WebSocket/PQ sessions (`ML-KEM-768 + X25519`)
+//! run through `Ec0Server` accelerated via `libec0_core.so`.
 
-use ec0_engine::{run_loopback_webdav, ContinuityHub, DaemonConfig};
+use ec0_engine::{generate_session_token_hex, run_loopback_webdav, ContinuityHub, DaemonConfig};
 use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[cfg(unix)]
@@ -19,11 +25,12 @@ USAGE:
     ec0d [OPTIONS]
 
 OPTIONS:
-    --daemon            Run background Continuity daemon (WebDAV + Unix IPC)
+    --daemon            Run authenticated loopback WebDAV + Unix IPC daemon
     --status            Query running ec0d daemon over Unix IPC
     --toggle-dnd        Toggle Focus / Do Not Disturb synchronization
     --sync-clipboard T  Push clipboard text into the running daemon shelf
-    --webdav-port PORT  Loopback WebDAV port (default: 53320)
+    --webdav-port PORT  Loopback WebDAV port (default: 53320, 0 for ephemeral)
+    --vfs-root DIR      Directory served via authenticated WebDAV (default: ~/Ec0-Phone-Root)
     --help, -h          Print help information
     --version, -V       Print version
 ";
@@ -44,7 +51,7 @@ async fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" | "-V" => {
-                println!("ec0d 1.0.0 (hybrid-rust-core, FIPS-203 ML-KEM-768 + ChaCha20-Poly1305)");
+                println!("ec0d 1.0.0 (hybrid-rust-core, authenticated loopback WebDAV + Unix IPC)");
                 return ExitCode::SUCCESS;
             }
             "--daemon" => mode = "daemon",
@@ -55,6 +62,12 @@ async fn main() -> ExitCode {
                     if let Ok(port) = val.parse::<u16>() {
                         cfg.webdav_port = port;
                     }
+                    i += 1;
+                }
+            }
+            "--vfs-root" => {
+                if let Some(val) = args.get(i + 1) {
+                    cfg.vfs_root = PathBuf::from(val);
                     i += 1;
                 }
             }
@@ -85,15 +98,39 @@ async fn main() -> ExitCode {
     }
 }
 
+fn write_token_file_0600(path: &std::path::Path, token: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 async fn run_daemon(cfg: DaemonConfig) -> ExitCode {
     let hub = ContinuityHub::new();
+    let token = generate_session_token_hex();
+    if let Err(e) = write_token_file_0600(&cfg.token_file_path, &token) {
+        eprintln!(
+            "[ec0d] Warning: could not persist WebDAV token at {}: {e}",
+            cfg.token_file_path.display()
+        );
+    }
 
-    match run_loopback_webdav(cfg.webdav_port).await {
-        Ok(addr) => eprintln!("[ec0d] Loopback WebDAV listening on http://{addr}"),
+    match run_loopback_webdav(cfg.webdav_port, cfg.vfs_root.clone(), token.clone()).await {
+        Ok(addr) => eprintln!(
+            "[ec0d] Authenticated loopback WebDAV listening on http://{addr} (root={})",
+            cfg.vfs_root.display()
+        ),
         Err(e) => {
-            // Fall back to ephemeral port if 53320 is busy so daemon never crashes
-            if let Ok(addr) = run_loopback_webdav(0).await {
-                eprintln!("[ec0d] Loopback WebDAV listening on http://{addr} (fallback: {e})");
+            if let Ok(addr) = run_loopback_webdav(0, cfg.vfs_root.clone(), token).await {
+                eprintln!(
+                    "[ec0d] Authenticated loopback WebDAV listening on http://{addr} (fallback: {e})"
+                );
             }
         }
     }
@@ -105,14 +142,14 @@ async fn run_daemon(cfg: DaemonConfig) -> ExitCode {
         eprintln!("[ec0d] Unix IPC ready at {}", cfg.ipc_socket_path.display());
     }
 
-    eprintln!(
-        "[ec0d] Hybrid Continuity daemon active (device={}, pqc=ML-KEM-768+X25519)",
-        cfg.device_name
-    );
+    eprintln!("[ec0d] Hybrid daemon active (device={})", cfg.device_name);
 
     let _ = tokio::signal::ctrl_c().await;
     #[cfg(unix)]
-    let _ = std::fs::remove_file(&cfg.ipc_socket_path);
+    {
+        let _ = std::fs::remove_file(&cfg.ipc_socket_path);
+        let _ = std::fs::remove_file(&cfg.token_file_path);
+    }
     ExitCode::SUCCESS
 }
 

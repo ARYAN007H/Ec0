@@ -17,7 +17,7 @@ authors = ["ARYAN007H <ARYAN007H@users.noreply.github.com>"]
 [workspace.dependencies]
 chacha20poly1305 = "0.10"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
-fips203 = "0.4.3"
+fips203 = "=0.4.3"
 hkdf = "0.12"
 jni = "0.21"
 rand = "0.8"

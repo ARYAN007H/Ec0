@@ -101,17 +101,33 @@ class InvisibleAndroidIntegrationTest {
     }
 
     @Test
-    fun bootPolicyAutoStartsOnlyWhenPinnedPeersExist() {
+    fun bootPolicyAutoStartsOnlyWhenRealPersistentPinStoreHasPeers() {
         val dir = createTempDirectory("ec0-boot-test").toFile()
         try {
             assertFalse(Ec0BootPolicy.shouldAutoStartOnBoot(dir))
 
-            val peersFile = File(dir, "pinned_peers.json")
-            peersFile.writeText("[]")
+            // Empty real store must NOT trigger boot auto-start
+            val storeFile = File(dir, "pinned_peers.json")
+            val pinStore = ec0.core.engine.crypto.PersistentPinStore(storeFile = storeFile)
             assertFalse(Ec0BootPolicy.shouldAutoStartOnBoot(dir))
 
-            peersFile.writeText("""[{"deviceId":"desktop-abc123","alias":"ThinkPad"}]""")
-            assertTrue(Ec0BootPolicy.shouldAutoStartOnBoot(dir))
+            // Real PersistentPinStore writes {"version":1,"peers":[{"device_id":...}]}
+            val peerIdentity = ec0.core.engine.crypto.Ed25519Identity.generate()
+            pinStore.verifyOrPin(
+                deviceId = peerIdentity.deviceId,
+                publicKeyRaw = peerIdentity.publicKeyRaw,
+                alias = "ThinkPad-Linux",
+                trustLevel = ec0.core.engine.crypto.TrustLevel.TRUSTED_QR,
+            )
+            assertTrue(storeFile.isFile, "PersistentPinStore should persist pinned_peers.json")
+            assertTrue(
+                Ec0BootPolicy.shouldAutoStartOnBoot(dir),
+                "Boot policy must detect real snake_case device_id records written by PersistentPinStore",
+            )
+
+            // Unpairing the last peer must disable boot auto-start again
+            pinStore.unpair(peerIdentity.deviceId)
+            assertFalse(Ec0BootPolicy.shouldAutoStartOnBoot(dir))
         } finally {
             dir.deleteRecursively()
         }

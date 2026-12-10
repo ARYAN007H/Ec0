@@ -25,4 +25,4 @@ node_modules/
 /rust-core/target/
 /core/src/jvmMain/resources/native/
 /android-app/src/main/jniLibs/
-
+/desktop/resources/

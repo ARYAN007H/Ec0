@@ -287,6 +287,13 @@ class Ec0Session internal constructor(
 
     companion object {
         /**
+         * Tight pre-auth WebSocket frame/message limit (64 KiB) — plenty for ML-KEM-768
+         * (1,184 B key / 1,088 B ciphertext) + X25519 + Ed25519 JSON handshake envelopes,
+         * while preventing unauthenticated LAN peers from allocating multi-megabyte buffers.
+         */
+        const val PRE_AUTH_MAX_MESSAGE_BYTES: Int = 64 * 1024
+
+        /**
          * Runs the 4-message Initiator handshake (`CLIENT_HELLO` -> `SERVER_HELLO` ->
          * `CLIENT_AUTH` -> `SERVER_AUTH_CONFIRM`) over an upgraded WebSocket connection.
          */
@@ -320,7 +327,7 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 2: Read SERVER_HELLO (WS TEXT)
-            val serverHelloMsg = Ec0WsCodec.readMessage(input)
+            val serverHelloMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for SERVER_HELLO")
             if (serverHelloMsg.opcode != Ec0WsOpcode.TEXT) {
                 throw HandshakeSecurityException("Expected TEXT frame for SERVER_HELLO (got ${serverHelloMsg.opcode})")
@@ -344,7 +351,7 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 4: Read & verify SERVER_AUTH_CONFIRM (WS BINARY AEAD 0x01 counter=0)
-            val serverConfirmMsg = Ec0WsCodec.readMessage(input)
+            val serverConfirmMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for SERVER_AUTH_CONFIRM")
             if (serverConfirmMsg.opcode != Ec0WsOpcode.BINARY) {
                 throw HandshakeSecurityException(
@@ -393,17 +400,18 @@ class Ec0Session internal constructor(
             )
 
             // Message 1: Read CLIENT_HELLO (WS TEXT)
-            val clientHelloMsg = Ec0WsCodec.readMessage(input)
+            val clientHelloMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for CLIENT_HELLO")
             if (clientHelloMsg.opcode != Ec0WsOpcode.TEXT) {
                 throw HandshakeSecurityException("Expected TEXT frame for CLIENT_HELLO (got ${clientHelloMsg.opcode})")
             }
 
-            // Message 2: Authorize client & send SERVER_HELLO (WS TEXT)
+            // Message 2: Validate CLIENT_HELLO (defer pin commit & QR token burn until CLIENT_AUTH verifies)
+            var commitPinAfterAuth: (() -> ec0.core.engine.crypto.PinnedPeer)? = null
             val serverHelloJson = responder.processClientHelloAndCreateServerHello(
                 clientHelloJson = clientHelloMsg.asUtf8String(),
                 peerAuthorizer = { deviceId, ikPubRaw32, epkIRaw32, alias, pairingProofHex ->
-                    pairingCoordinator.authorizeIncomingClientHello(
+                    commitPinAfterAuth = pairingCoordinator.prepareIncomingClientHello(
                         clientDeviceId = deviceId,
                         ikPubRaw32 = ikPubRaw32,
                         epkIRaw32 = epkIRaw32,
@@ -422,14 +430,15 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 3: Read CLIENT_AUTH (WS BINARY AEAD 0x01 counter=0)
-            val clientAuthMsg = Ec0WsCodec.readMessage(input)
+            val clientAuthMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for CLIENT_AUTH")
             if (clientAuthMsg.opcode != Ec0WsOpcode.BINARY) {
                 throw HandshakeSecurityException("Expected BINARY frame for CLIENT_AUTH (got ${clientAuthMsg.opcode})")
             }
 
-            // Message 4: Verify CLIENT_AUTH & send SERVER_AUTH_CONFIRM (WS BINARY AEAD 0x01 counter=0)
+            // Message 4: Verify CLIENT_AUTH Ed25519 signature FIRST, then commit peer pin & consume QR token
             val (confirmPacket, established) = responder.verifyClientAuthAndCreateServerConfirm(clientAuthMsg.payload)
+            commitPinAfterAuth?.invoke()
             output.write(Ec0WsCodec.encodeServerFrame(Ec0WsOpcode.BINARY, confirmPacket))
             output.flush()
 

@@ -81,6 +81,10 @@ class VfsLoopbackWebDavServer(
 
     private fun handleRequest(exchange: HttpExchange) {
         try {
+            if (!isAllowedLoopbackHost(exchange.requestHeaders.getFirst("Host"))) {
+                sendText(exchange, 403, "Forbidden Host header")
+                return
+            }
             if (!isAuthorized(exchange)) {
                 exchange.responseHeaders.set("WWW-Authenticate", "Basic realm=\"ec0-phone-vfs\"")
                 sendText(exchange, 401, "Unauthorized")
@@ -256,6 +260,24 @@ class VfsLoopbackWebDavServer(
     }
 
     companion object {
+        /**
+         * Defense-in-depth against DNS rebinding: allows only loopback Host headers
+         * (`127.0.0.1`, `localhost`, or `[::1]`, with optional `:port`).
+         */
+        fun isAllowedLoopbackHost(hostHeader: String?): Boolean {
+            if (hostHeader == null) return true // HTTP/1.0 or minimal local clients without Host
+            val trimmed = hostHeader.trim().lowercase()
+            if (trimmed.isEmpty()) return false
+            val hostOnly = if (trimmed.startsWith("[")) {
+                val closeIdx = trimmed.indexOf(']')
+                if (closeIdx < 0) return false
+                trimmed.substring(0, closeIdx + 1)
+            } else {
+                trimmed.substringBefore(':')
+            }
+            return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "[::1]"
+        }
+
         fun defaultPhoneDriveLinkPath(): java.nio.file.Path =
             java.nio.file.Paths.get(System.getProperty("user.home", "."), "Ec0-Phone")
 

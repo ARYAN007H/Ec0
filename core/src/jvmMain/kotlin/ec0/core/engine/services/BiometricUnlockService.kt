@@ -78,6 +78,7 @@ class BiometricUnlockService(
         ttlSeconds: Int = ProximitySecurityProtocol.MAX_CHALLENGE_TTL_SEC,
     ): UnlockChallengeCommand {
         pruneExpired()
+        enforcePendingCap()
         val now = clockMs()
         val challengeHex = ByteArray(32).also { rng.nextBytes(it) }.toHex()
         val cmd = UnlockChallengeCommand(
@@ -102,6 +103,21 @@ class BiometricUnlockService(
             timestampMs = now,
         )
         return cmd
+    }
+
+    internal fun pendingChallengeCount(): Int = pendingDesktopChallenges.size
+
+    private fun enforcePendingCap() {
+        while (pendingDesktopChallenges.size >= MAX_PENDING_CHALLENGES) {
+            val oldestKey = pendingDesktopChallenges.entries
+                .minByOrNull { it.value.expiresAtMs }
+                ?.key ?: break
+            pendingDesktopChallenges.remove(oldestKey)
+        }
+    }
+
+    companion object {
+        const val MAX_PENDING_CHALLENGES: Int = 32
     }
 
     /**

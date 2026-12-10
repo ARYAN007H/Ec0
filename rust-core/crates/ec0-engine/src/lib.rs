@@ -1,9 +1,12 @@
-//! Tokio-powered background Continuity engine for the native `ec0d` Linux daemon:
-//! - Encrypted TCP control & bulk listener (X25519 + FIPS 203 ML-KEM-768 + ChaCha20-Poly1305)
-//! - Loopback WebDAV bridge (127.0.0.1) for transparent `~/Ec0-Phone` mounting
-//! - Single-instance Unix Domain Socket IPC (`SHOW`, `HIDE`, `STATUS`, `SYNC_CLIPBOARD`, `SHUTDOWN`)
+//! Tokio-powered native Linux background engine for `ec0d`:
+//! - Real authenticated, Host-validated loopback WebDAV server (`127.0.0.1`) serving
+//!   files inside a strictly path-guarded VFS root (`~/Ec0-Phone-Root` or `--vfs-root`)
+//! - Single-instance Unix Domain Socket IPC (`PING`, `STATUS`, `TOGGLE_DND`, `CLIP:...`)
+//! - Thread-safe `ContinuityHub` clipboard shelf and Focus/DND state
 
-use ec0_protocol::{ClipboardEntry, ClipboardShelf, WireEnvelope};
+use ec0_protocol::{vfs_is_inside_root, ClipboardEntry, ClipboardShelf, WireEnvelope};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -15,23 +18,204 @@ use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
-    pub tcp_port: u16,
     pub webdav_port: u16,
+    pub vfs_root: PathBuf,
     pub ipc_socket_path: PathBuf,
+    pub token_file_path: PathBuf,
     pub device_name: String,
 }
 
 impl Default for DaemonConfig {
     fn default() -> Self {
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| "/tmp".to_string());
+        let runtime_dir =
+            std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         Self {
-            tcp_port: 53318,
             webdav_port: 53320,
-            ipc_socket_path: PathBuf::from(runtime_dir).join("ec0d.sock"),
+            vfs_root: PathBuf::from(&home_dir).join("Ec0-Phone-Root"),
+            ipc_socket_path: PathBuf::from(&runtime_dir).join("ec0d.sock"),
+            token_file_path: PathBuf::from(&runtime_dir).join("ec0d-webdav.token"),
             device_name: std::env::var("HOSTNAME").unwrap_or_else(|_| "Linux-Desktop".to_string()),
         }
     }
+}
+
+/// Generates a 256-bit CSPRNG hex session token for loopback WebDAV authentication.
+pub fn generate_session_token_hex() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
+
+/// Constant-time byte slice equality to avoid timing leaks on Bearer/Basic tokens.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Validates that an HTTP `Host` header refers strictly to loopback (`127.0.0.1`, `localhost`, `[::1]`).
+pub fn is_allowed_loopback_host(host_header: Option<&str>) -> bool {
+    let Some(raw) = host_header else {
+        return true;
+    };
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host_only = if trimmed.starts_with('[') {
+        let Some(end) = trimmed.find(']') else {
+            return false;
+        };
+        &trimmed[..=end]
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    matches!(host_only, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn decode_basic_base64(input: &str) -> Option<String> {
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_authorized(auth_header: Option<&str>, expected_token: &str) -> bool {
+    let Some(header) = auth_header else {
+        return false;
+    };
+    let trimmed = header.trim();
+    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        return constant_time_eq(trimmed[7..].trim().as_bytes(), expected_token.as_bytes());
+    }
+    if trimmed.len() > 6 && trimmed[..6].eq_ignore_ascii_case("basic ") {
+        if let Some(decoded) = decode_basic_base64(trimmed[6..].trim()) {
+            if let Some((_, pass)) = decoded.split_once(':') {
+                return constant_time_eq(pass.as_bytes(), expected_token.as_bytes());
+            }
+        }
+    }
+    false
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn infer_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("txt" | "md" | "log") => "text/plain; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Resolves a WebDAV URI path strictly inside `canonical_root`, rejecting `..`,
+/// control characters, NUL bytes, and symlink escapes.
+fn resolve_contained_path(canonical_root: &Path, uri_path: &str) -> Result<PathBuf, u16> {
+    let decoded = percent_decode(uri_path.split('?').next().unwrap_or("/")).ok_or(400u16)?;
+    if decoded.bytes().any(|b| b < 32 || b == 127) {
+        return Err(403);
+    }
+    let mut rel = PathBuf::new();
+    for seg in decoded.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => return Err(403),
+            other => {
+                if other.contains('\\') {
+                    return Err(403);
+                }
+                rel.push(other);
+            }
+        }
+    }
+    let candidate = canonical_root.join(rel);
+    let canonical_target = std::fs::canonicalize(&candidate).map_err(|_| 404u16)?;
+    let root_str = canonical_root.to_string_lossy();
+    let target_str = canonical_target.to_string_lossy();
+    if !vfs_is_inside_root(&root_str, &target_str) {
+        return Err(403);
+    }
+    Ok(canonical_target)
 }
 
 pub struct ContinuityHub {
@@ -63,7 +247,7 @@ impl ContinuityHub {
         let shelf_len = self.shelf.lock().await.len();
         let dnd = *self.dnd_enabled.lock().await;
         format!(
-            "{{\"engine\":\"ec0d-rust\",\"pqc\":\"ML-KEM-768+X25519\",\"aead\":\"ChaCha20-Poly1305\",\"clipboard_items\":{shelf_len},\"dnd\":{dnd}}}"
+            "{{\"engine\":\"ec0d-rust\",\"webdav\":\"authenticated-loopback\",\"clipboard_items\":{shelf_len},\"dnd\":{dnd}}}"
         )
     }
 }
@@ -75,33 +259,287 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Runs the loopback WebDAV server on `127.0.0.1:<port>` so Nautilus/Dolphin can browse `~/Ec0-Phone`.
-pub async fn run_loopback_webdav(port: u16) -> std::io::Result<std::net::SocketAddr> {
+/// Runs a real, authenticated, Host-validated loopback WebDAV server on `127.0.0.1:<port>`
+/// serving `root_dir` with strict symlink and path traversal containment.
+pub async fn run_loopback_webdav(
+    port: u16,
+    root_dir: PathBuf,
+    auth_token: String,
+) -> std::io::Result<std::net::SocketAddr> {
+    std::fs::create_dir_all(&root_dir)?;
+    let canonical_root = Arc::new(std::fs::canonicalize(&root_dir)?);
+    let token = Arc::new(auth_token);
+
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let local_addr = listener.local_addr()?;
+
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
+            let root = Arc::clone(&canonical_root);
+            let tok = Arc::clone(&token);
             tokio::spawn(async move {
-                let mut reader = BufReader::new(&mut stream);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).await.is_err() {
-                    return;
-                }
-                let response = if req_line.starts_with("OPTIONS ") {
-                    "HTTP/1.1 200 OK\r\nDAV: 1, 2\r\nAllow: OPTIONS, PROPFIND, GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                } else if req_line.starts_with("PROPFIND ") {
-                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: 147\r\nConnection: close\r\n\r\n<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/</D:href></D:response></D:multistatus>"
-                } else {
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\n\r\nec0d-webdav-ok\n"
-                };
-                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = handle_webdav_conn(&mut stream, &root, &tok).await;
             });
         }
     });
     Ok(local_addr)
+}
+
+async fn write_simple_resp(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    extra_headers: &str,
+    content_type: &str,
+    body: &[u8],
+    head_only: bool,
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\n{extra_headers}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    if !head_only && !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    Ok(())
+}
+
+async fn handle_webdav_conn(
+    stream: &mut tokio::net::TcpStream,
+    canonical_root: &Path,
+    expected_token: &str,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(&mut *stream);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).await? == 0 {
+        return Ok(());
+    }
+    let mut parts = req_line.trim().split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let raw_target = parts.next().unwrap_or("/").to_string();
+
+    let mut host_hdr: Option<String> = None;
+    let mut auth_hdr: Option<String> = None;
+    let mut depth_hdr = String::from("1");
+
+    let mut header_bytes = req_line.len();
+    for _ in 0..64 {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        header_bytes += n;
+        if n == 0 || line == "\r\n" || line == "\n" || header_bytes > 16_384 {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("host") {
+                host_hdr = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("authorization") {
+                auth_hdr = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("depth") {
+                depth_hdr = val.to_string();
+            }
+        }
+    }
+    drop(reader);
+
+    if !is_allowed_loopback_host(host_hdr.as_deref()) {
+        return write_simple_resp(
+            stream,
+            "403 Forbidden",
+            "",
+            "text/plain; charset=utf-8",
+            b"Forbidden Host header",
+            false,
+        )
+        .await;
+    }
+
+    if !is_authorized(auth_hdr.as_deref(), expected_token) {
+        return write_simple_resp(
+            stream,
+            "401 Unauthorized",
+            "WWW-Authenticate: Basic realm=\"ec0d-vfs\"\r\n",
+            "text/plain; charset=utf-8",
+            b"Unauthorized",
+            false,
+        )
+        .await;
+    }
+
+    let target = match resolve_contained_path(canonical_root, &raw_target) {
+        Ok(p) => p,
+        Err(400) => {
+            return write_simple_resp(
+                stream,
+                "400 Bad Request",
+                "",
+                "text/plain; charset=utf-8",
+                b"Bad Request",
+                false,
+            )
+            .await;
+        }
+        Err(403) => {
+            return write_simple_resp(
+                stream,
+                "403 Forbidden",
+                "",
+                "text/plain; charset=utf-8",
+                b"Forbidden path",
+                false,
+            )
+            .await;
+        }
+        Err(_) => {
+            return write_simple_resp(
+                stream,
+                "404 Not Found",
+                "",
+                "text/plain; charset=utf-8",
+                b"Not Found",
+                false,
+            )
+            .await;
+        }
+    };
+
+    match method.as_str() {
+        "OPTIONS" => {
+            write_simple_resp(
+                stream,
+                "200 OK",
+                "DAV: 1, 2\r\nAllow: OPTIONS, PROPFIND, GET, HEAD\r\n",
+                "text/plain; charset=utf-8",
+                b"",
+                false,
+            )
+            .await
+        }
+        "PROPFIND" => {
+            let base_href = if raw_target.ends_with('/') {
+                raw_target.clone()
+            } else if target.is_dir() {
+                format!("{raw_target}/")
+            } else {
+                raw_target.clone()
+            };
+            let mut xml = String::from(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">",
+            );
+            let root_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Ec0-Phone");
+            if target.is_dir() {
+                xml.push_str(&format!(
+                    "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                    xml_escape(&base_href),
+                    xml_escape(root_name)
+                ));
+                if depth_hdr != "0" {
+                    if let Ok(entries) = std::fs::read_dir(&target) {
+                        for entry in entries.flatten() {
+                            let name_os = entry.file_name();
+                            let Some(name) = name_os.to_str() else {
+                                continue;
+                            };
+                            if name.starts_with('.') || name.contains("..") {
+                                continue;
+                            }
+                            let Ok(meta) = entry.metadata() else {
+                                continue;
+                            };
+                            let child_href = if meta.is_dir() {
+                                format!("{base_href}{name}/")
+                            } else {
+                                format!("{base_href}{name}")
+                            };
+                            if meta.is_dir() {
+                                xml.push_str(&format!(
+                                    "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                                    xml_escape(&child_href),
+                                    xml_escape(name)
+                                ));
+                            } else {
+                                xml.push_str(&format!(
+                                    "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                                    xml_escape(&child_href),
+                                    xml_escape(name),
+                                    meta.len()
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else if let Ok(meta) = std::fs::metadata(&target) {
+                xml.push_str(&format!(
+                    "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                    xml_escape(&base_href),
+                    xml_escape(root_name),
+                    meta.len()
+                ));
+            }
+            xml.push_str("</D:multistatus>");
+            write_simple_resp(
+                stream,
+                "207 Multi-Status",
+                "",
+                "application/xml; charset=utf-8",
+                xml.as_bytes(),
+                false,
+            )
+            .await
+        }
+        "GET" | "HEAD" => {
+            if target.is_dir() {
+                return write_simple_resp(
+                    stream,
+                    "400 Bad Request",
+                    "",
+                    "text/plain; charset=utf-8",
+                    b"Cannot GET directory collection",
+                    false,
+                )
+                .await;
+            }
+            let Ok(bytes) = std::fs::read(&target) else {
+                return write_simple_resp(
+                    stream,
+                    "404 Not Found",
+                    "",
+                    "text/plain; charset=utf-8",
+                    b"Not Found",
+                    false,
+                )
+                .await;
+            };
+            write_simple_resp(
+                stream,
+                "200 OK",
+                "",
+                infer_mime(&target),
+                &bytes,
+                method == "HEAD",
+            )
+            .await
+        }
+        _ => {
+            write_simple_resp(
+                stream,
+                "405 Method Not Allowed",
+                "Allow: OPTIONS, PROPFIND, GET, HEAD\r\n",
+                "text/plain; charset=utf-8",
+                b"Method Not Allowed",
+                false,
+            )
+            .await
+        }
+    }
 }
 
 /// Runs the single-instance Unix Domain Socket IPC server for instant UI/CLI signaling.
@@ -165,19 +603,73 @@ pub async fn send_ipc_command(socket_path: &Path, command: &str) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    async fn raw_http(addr: std::net::SocketAddr, req: &str) -> String {
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).to_string()
+    }
 
     #[tokio::test]
-    async fn loopback_webdav_binds_and_answers_options() {
-        let addr = run_loopback_webdav(0).await.expect("bind");
-        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        client
-            .write_all(b"OPTIONS / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    async fn webdav_enforces_auth_host_traversal_and_serves_real_files() {
+        let dir = std::env::temp_dir().join(format!("ec0d-dav-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"hello-real-webdav").unwrap();
+
+        let token = generate_session_token_hex();
+        let addr = run_loopback_webdav(0, dir.clone(), token.clone())
             .await
-            .unwrap();
-        let mut reader = BufReader::new(&mut client);
-        let mut status = String::new();
-        reader.read_line(&mut status).await.unwrap();
-        assert!(status.contains("200 OK"), "unexpected status: {status}");
+            .expect("bind");
+
+        // 1. Missing Authorization -> 401
+        let unauth = raw_http(addr, "GET /notes.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"), "{unauth}");
+
+        // 2. DNS rebinding evil Host -> 403
+        let evil_host = raw_http(
+            addr,
+            &format!("GET /notes.txt HTTP/1.1\r\nHost: evil.example.com\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(evil_host.starts_with("HTTP/1.1 403 Forbidden"), "{evil_host}");
+
+        // 3. Path traversal -> 403
+        let trav = raw_http(
+            addr,
+            &format!("GET /../../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(trav.starts_with("HTTP/1.1 403 Forbidden"), "{trav}");
+
+        // 4. PROPFIND lists real file with exact Content-Length
+        let prop = raw_http(
+            addr,
+            &format!("PROPFIND / HTTP/1.1\r\nHost: 127.0.0.1\r\nDepth: 1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(prop.starts_with("HTTP/1.1 207 Multi-Status"), "{prop}");
+        assert!(prop.contains("notes.txt"), "{prop}");
+        let (hdrs, body) = prop.split_once("\r\n\r\n").unwrap();
+        assert!(
+            hdrs.contains(&format!("Content-Length: {}", body.len())),
+            "Content-Length mismatch: hdrs={hdrs} actual={}",
+            body.len()
+        );
+
+        // 5. GET serves exact file bytes
+        let get_ok = raw_http(
+            addr,
+            &format!("GET /notes.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(get_ok.starts_with("HTTP/1.1 200 OK"), "{get_ok}");
+        assert!(get_ok.ends_with("hello-real-webdav"), "{get_ok}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

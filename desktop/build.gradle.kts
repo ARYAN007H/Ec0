@@ -67,6 +67,9 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Apple-grade Continuity Ecosystem for Android and Linux"
             vendor = "ec0"
+            // Packages platform-specific native resources (e.g. desktop/resources/linux-x64/ec0d)
+            // directly into /opt/ec0/lib/app/resources/ inside .deb, .rpm, and distributables.
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             linux {
                 debMaintainer = "ARYAN007H <ARYAN007H@users.noreply.github.com>"
                 menuGroup = "Network"

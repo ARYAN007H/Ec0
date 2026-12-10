@@ -35,9 +35,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --manifest-path rust-core/Cargo.toml -p ec0-ffi -p ec0-daemon
-          mkdir -p core/src/jvmMain/resources/native/linux-x86_64
+          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64
           cp rust-core/target/release/libec0_core.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
-          ls -lh core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so rust-core/target/release/ec0d
+          cp rust-core/target/release/ec0d desktop/resources/linux-x64/ec0d
+          chmod +x desktop/resources/linux-x64/ec0d
+          ls -lh core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so desktop/resources/linux-x64/ec0d
 
       - name: Cross-Compile Rust Core JNI for Android (arm64-v8a)
         run: |
@@ -60,8 +62,8 @@ jobs:
           EC0D_BYTES=$(stat -c%s "$EC0D_BIN")
           LIB_LINUX_BYTES=$(stat -c%s core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so)
           LIB_ANDROID_BYTES=$(stat -c%s android-app/src/main/jniLibs/arm64-v8a/libec0_core.so)
-          # Measure median cold-start over 15 runs
-          COLD_MS=$(python3 - <<'PY'
+          # Measure median CLI --help startup over 15 runs
+          CLI_HELP_MS=$(python3 - <<'PY'
           import subprocess, time, statistics
           times = []
           for _ in range(15):
@@ -78,7 +80,7 @@ jobs:
           RSS_KB=$(awk '/VmRSS:/ {print $2}' /proc/$DPID/status || echo 0)
           kill -INT $DPID || true
           wait $DPID || true
-          echo "EC0D_BENCH_JSON={\"ec0d_bytes\":${EC0D_BYTES},\"lib_linux_bytes\":${LIB_LINUX_BYTES},\"lib_android_bytes\":${LIB_ANDROID_BYTES},\"ec0d_cold_start_ms\":${COLD_MS},\"ec0d_idle_rss_kb\":${RSS_KB}}"
+          echo "EC0D_BENCH_JSON={\"ec0d_bytes\":${EC0D_BYTES},\"lib_linux_bytes\":${LIB_LINUX_BYTES},\"lib_android_bytes\":${LIB_ANDROID_BYTES},\"ec0d_cli_help_ms\":${CLI_HELP_MS},\"ec0d_idle_rss_kb\":${RSS_KB}}"
 
       - name: Setup Gradle (cached)
         uses: gradle/actions/setup-gradle@v4
@@ -90,6 +92,9 @@ jobs:
           EC0_REQUIRE_NATIVE_RUST: "1"
         run: gradle build --stacktrace
 
+      - name: Test Web Showcase Pure Logic
+        run: node --test web/core-logic.test.mjs
+
       - name: Upload test reports (on any outcome)
         if: always()
         uses: actions/upload-artifact@v4
@@ -100,11 +105,13 @@ jobs:
             **/build/test-results/**
           if-no-files-found: ignore
 
-      - name: Package desktop (Linux, ProGuard-shrunk Hybrid release)
+      - name: Package desktop (Linux, ProGuard-shrunk Hybrid release + bundled ec0d)
         run: |
+          set -euo pipefail
           gradle :desktop:packageReleaseDistributionForCurrentOS :desktop:createReleaseDistributable
           (cd desktop/build/compose/binaries/main-release && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS.txt) || true
           ls -lh desktop/build/compose/binaries/main-release/deb/ desktop/build/compose/binaries/main-release/rpm/ 2>/dev/null || true
+          dpkg -c desktop/build/compose/binaries/main-release/deb/*.deb | grep -E 'resources/ec0d$'
 
       - name: Build AppImage (ProGuard-shrunk Hybrid release + ec0d daemon)
         run: |
@@ -121,7 +128,7 @@ jobs:
           cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
           cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nif [ "$1" = "--daemon" ] || [ "$1" = "--status" ]; then\n  exec "$HERE/usr/bin/ec0d" "$@"\nfi\nexec "$HERE/usr/bin/ec0" "$@"\n' > "$APPDIR/AppRun"
+          cp packaging/appimage/AppRun "$APPDIR/AppRun"
           chmod +x "$APPDIR/AppRun"
           printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
           cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
@@ -140,10 +147,21 @@ jobs:
 
       - name: Build Android APK (R8-shrunk Hybrid release with arm64-v8a libec0_core.so)
         run: |
+          set -euo pipefail
           gradle :android-app:assembleRelease
           (cd android-app/build/outputs/apk/release && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh android-app/build/outputs/apk/release/
           unzip -l android-app/build/outputs/apk/release/*.apk | grep libec0_core.so
+
+      - name: Emit Raw Artifact Sizes JSON
+        run: |
+          set -euo pipefail
+          APK_BYTES=$(stat -c%s android-app/build/outputs/apk/release/android-app-release.apk)
+          APPIMAGE_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage)
+          DEB_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/deb/*.deb)
+          RPM_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/rpm/*.rpm)
+          EC0D_BYTES=$(stat -c%s rust-core/target/release/ec0d)
+          echo "ARTIFACT_SIZES_JSON={\"apk_bytes\":${APK_BYTES},\"appimage_bytes\":${APPIMAGE_BYTES},\"deb_bytes\":${DEB_BYTES},\"rpm_bytes\":${RPM_BYTES},\"ec0d_bytes\":${EC0D_BYTES}}"
 
       - name: Upload desktop binaries + ec0d daemon
         uses: actions/upload-artifact@v4

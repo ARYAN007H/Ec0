@@ -267,6 +267,8 @@ class PersistentPinStore(
         delegate.get(deviceId.lowercase())
     }
 
+    override fun allowsAutoTofu(): Boolean = delegate.allowsAutoTofu()
+
     override fun all(): List<PinnedPeer> = lock.withLock {
         delegate.all()
     }

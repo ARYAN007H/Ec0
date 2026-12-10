@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strict Android Network Security Policy (P0-5):
+  - Global cleartext HTTP is DISABLED (`cleartextTrafficPermitted="false"`).
+  - Cleartext is permitted ONLY for loopback (`127.0.0.1` / `localhost`) IPC/WebDAV.
+  - LAN peer communication uses ec0's own end-to-end encrypted ChaCha20-Poly1305 +
+    ML-KEM-768 protocol over sockets, never cleartext internet HTTP.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

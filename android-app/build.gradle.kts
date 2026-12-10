@@ -20,15 +20,26 @@ android {
         resourceConfigurations += listOf("en")
     }
 
-    // Stable debug keystore committed to the repo: every CI runner signs
-    // identically, so `adb install -r` updates work across runs without
-    // INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+    // Stable debug keystore for PR/CI dev installs; production tag releases read
+    // real signing credentials from CI secrets (`EC0_RELEASE_KEYSTORE_*`).
     signingConfigs {
         getByName("debug") {
             storeFile = rootProject.file("android-app/debug.keystore")
             storePassword = "ec0debugpass"
             keyAlias = "ec0debug"
             keyPassword = "ec0debugpass"
+        }
+        val releaseStorePath = System.getenv("EC0_RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        val releaseStorePass = System.getenv("EC0_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        val releaseKeyAlias = System.getenv("EC0_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        val releaseKeyPass = System.getenv("EC0_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        if (releaseStorePath != null && releaseStorePass != null && releaseKeyAlias != null && releaseKeyPass != null) {
+            create("release") {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
         }
     }
 
@@ -40,9 +51,18 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Use the stable repo signing key by default so CI release APKs install
-            // cleanly over previous builds via `adb install -r`.
-            signingConfig = signingConfigs.getByName("debug")
+            val prodSigning = signingConfigs.findByName("release")
+            if (prodSigning != null) {
+                signingConfig = prodSigning
+            } else {
+                if (System.getenv("EC0_REQUIRE_RELEASE_SIGNING") == "true") {
+                    error(
+                        "EC0_REQUIRE_RELEASE_SIGNING=true but EC0_RELEASE_KEYSTORE_* env vars are missing; refusing to sign production release with debug keystore.",
+                    )
+                }
+                // PR / dev CI fallback so `adb install -r` stays stable across PR runs.
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 

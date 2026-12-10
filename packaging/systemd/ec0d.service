@@ -1,17 +1,20 @@
 [Unit]
-Description=ec0 Continuity Background Daemon
+Description=ec0 Continuity Background Daemon (ec0d)
 After=network-online.target graphical-session.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ec0 --daemon
+# Native Rust authenticated loopback WebDAV + Unix IPC daemon bundled in .deb/.rpm:
+ExecStart=/opt/ec0/lib/app/resources/ec0d --daemon
+# To instead run the full JVM + Rust-JNI LAN peer headless daemon, replace ExecStart with:
+# ExecStart=/opt/ec0/bin/ec0 --daemon
 Restart=on-failure
 RestartSec=3s
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=%h/.config/ec0 %h/Downloads %t/ec0
+ReadWritePaths=%h/.config/ec0 %h/Downloads %h/Ec0-Phone-Root %t
 
 [Install]
 WantedBy=default.target
