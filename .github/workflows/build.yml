@@ -38,9 +38,41 @@ jobs:
 
       - name: Package desktop (Linux, ProGuard-shrunk release)
         run: |
-          gradle :desktop:packageReleaseDistributionForCurrentOS --rerun
+          gradle :desktop:packageReleaseDistributionForCurrentOS :desktop:createReleaseDistributable
           (cd desktop/build/compose/binaries/main-release && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS.txt) || true
           ls -lh desktop/build/compose/binaries/main-release/deb/ desktop/build/compose/binaries/main-release/rpm/ 2>/dev/null || true
+
+      - name: Build AppImage (ProGuard-shrunk release)
+        run: |
+          set -euo pipefail
+          # Compose Multiplatform 1.9.3 has no AppImage target (Linux formats are only
+          # Deb/Rpm). Wrap the ProGuard-shrunk jpackage app image in a real AppImage.
+          curl -sL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPDIR="$RUNNER_TEMP/ec0.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr"
+          cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
+          cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+          cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/ec0" "$@"\n' > "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
+          cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
+          mkdir -p desktop/build/compose/binaries/main-release/appimage
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
+            "$APPDIR" desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage
+          (cd desktop/build/compose/binaries/main-release && find . -type f -name '*.AppImage' | sed 's|^\./||' | sort | xargs sha256sum >> SHA256SUMS.txt)
+          ls -lh desktop/build/compose/binaries/main-release/appimage/
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-appimage
+          path: desktop/build/compose/binaries/main-release/appimage/*.AppImage
+          if-no-files-found: error
 
       - name: Build Android APK (R8-shrunk release)
         run: |
