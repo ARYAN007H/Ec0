@@ -122,7 +122,7 @@ jobs:
           EC0_REQUIRE_NATIVE_RUST: "1"
         run: |
           set -euo pipefail
-          gradle :core:jvmTest :desktop:test :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
+          gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
           node --test web/core-logic.test.mjs
 
       - name: Prepare Release Android Keystore (if configured)

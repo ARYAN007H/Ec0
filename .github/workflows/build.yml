@@ -168,7 +168,7 @@ jobs:
       - name: Run Hybrid Engine, Android & Desktop Unit Tests (EC0_REQUIRE_NATIVE_RUST=1)
         env:
           EC0_REQUIRE_NATIVE_RUST: "1"
-        run: gradle :core:jvmTest :desktop:test :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
+        run: gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
 
       - name: Test Web Showcase Pure Logic
         run: node --test web/core-logic.test.mjs
