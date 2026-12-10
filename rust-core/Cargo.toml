@@ -6,20 +6,21 @@ members = [
     "crates/ec0-engine",
     "crates/ec0-ffi",
     "crates/ec0-daemon",
+    "crates/ec0-relay",
 ]
 
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-only"
-authors = ["ARYAN007H <ARYAN007H@users.noreply.github.com>"]
 
 [workspace.dependencies]
 chacha20poly1305 = "0.10"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
-fips203 = "=0.4.3"
 hkdf = "0.12"
+hmac = "0.12"
 jni = "0.21"
+libcrux-ml-kem = "=0.0.12"
 rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

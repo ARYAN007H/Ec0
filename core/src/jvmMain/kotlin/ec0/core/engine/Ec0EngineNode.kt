@@ -158,6 +158,12 @@ class OfflineOutboxQueue(
         q.size
     }
 
+    fun clearPeer(peerDeviceId: String) = lock.withLock {
+        val key = peerDeviceId.lowercase()
+        queuesByPeer.remove(key)
+        offlineSeqByPeer.remove(key)
+    }
+
     private fun pruneExpiredLocked(q: ArrayDeque<Ec0Envelope>, nowMs: Long) {
         val iter = q.iterator()
         while (iter.hasNext()) {
@@ -667,10 +673,54 @@ class Ec0EngineNode(
     }
 
     fun unpairPeer(peerDeviceId: String): Boolean {
-        disconnectPeer(peerDeviceId)
-        val removed = pinStore.unpair(peerDeviceId.lowercase())
+        return revokePeerAndKillSession(peerDeviceId)
+    }
+
+    /**
+     * One-click "Lost Phone" revocation: immediately kills any active session with
+     * [peerDeviceId] (sending a best-effort signed `peer_revoked` notice before closing),
+     * deletes the peer pin from [pinStore], clears queued offline items for that peer,
+     * and refreshes state so the lost device cannot reconnect without fresh physical QR pairing.
+     */
+    fun revokePeerAndKillSession(peerDeviceId: String): Boolean {
+        val normalizedId = peerDeviceId.lowercase()
+        val liveSession = stateLock.withLock {
+            val s = sessionsByPeer.remove(normalizedId)
+            setConnectionState(normalizedId, EngineConnectionState.DISCONNECTED)
+            s
+        }
+        if (liveSession != null) {
+            runCatching {
+                liveSession.sendCmd(
+                    cmdType = "peer_revoked",
+                    reason = "Revoked by local owner",
+                    category = "security",
+                    timestampMs = clockMs(),
+                )
+            }
+            runCatching { liveSession.close() }
+        }
+        runCatching { outboxQueue.clearPeer(normalizedId) }
+        val removed = pinStore.unpair(normalizedId)
         refreshPinnedPeers()
-        return removed
+        return removed || liveSession != null
+    }
+
+    /**
+     * Emergency kill-all: terminates every live session and removes all pinned peers
+     * (used during local Ed25519 identity key rotation).
+     */
+    fun revokeAllPeersAndKillSessions(): Int {
+        val targets = (activeSessions().map { it.peerDeviceId } + pinStore.all().map { it.deviceId })
+            .map { it.lowercase() }
+            .distinct()
+        var revokedCount = 0
+        for (peerId in targets) {
+            if (revokePeerAndKillSession(peerId)) {
+                revokedCount++
+            }
+        }
+        return revokedCount
     }
 
     /**

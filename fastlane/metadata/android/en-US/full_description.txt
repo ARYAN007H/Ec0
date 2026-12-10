@@ -1,0 +1,13 @@
+ec0 brings seamless, private Android-to-Linux continuity over your local Wi-Fi, USB-C tunnel, or self-hostable zero-knowledge blind relay.
+
+Security first:
+- Hybrid Post-Quantum key exchange: Cryspen formally verified libcrux ML-KEM-768 + X25519 + Ed25519 mutual authentication
+- ChaCha20-Poly1305 AEAD with forward-secret session key rotation
+- Physical QR pairing with one-click Lost Device Revocation and instant session kill
+- Zero third-party cloud tracking or telemetry
+
+Continuity features:
+- Instant universal clipboard & 2FA OTP handoff
+- Notification mirroring with inline replies and dismiss sync
+- High-speed file drop, phone VFS browser, and desktop media/call controls
+- Continuity Camera, Quick Settings tiles, Share Sheet integration, and SMS Inbox sync (Direct/F-Droid build)

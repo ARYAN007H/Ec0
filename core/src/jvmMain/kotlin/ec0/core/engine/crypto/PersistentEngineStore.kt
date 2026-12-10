@@ -76,6 +76,17 @@ class EncryptedIdentityStore(
         saveIdentityLocked(keyPair)
     }
 
+    /**
+     * Generates a brand-new Ed25519 identity keypair and atomically replaces the sealed
+     * `identity.enc.json` on disk. Callers must also revoke/clear all existing peer pins
+     * and terminate active sessions before re-pairing.
+     */
+    fun rotateIdentity(): Ed25519KeyPair = lock.withLock {
+        val fresh = Ed25519Identity.generate()
+        saveIdentityLocked(fresh)
+        fresh
+    }
+
     private fun saveIdentityLocked(keyPair: Ed25519KeyPair) {
         ensureDirectoryPermissions(configDir)
         val masterSecret = resolveMasterSecretLocked()

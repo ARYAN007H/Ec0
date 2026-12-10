@@ -1,0 +1,6 @@
+v1.0.0:
+- Cryspen formally verified libcrux ML-KEM-768 post-quantum key exchange inside Rust JNI core
+- Self-hostable zero-knowledge blind ciphertext relay (ec0-relay) for off-LAN continuity
+- One-click Lost Phone revocation and atomic Ed25519 identity rotation
+- Android Doze & OEM battery-optimization survival guidance
+- Dual Direct (full SMS/VFS APK) and Google Play (policy-safe AAB) builds

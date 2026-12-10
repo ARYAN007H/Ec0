@@ -1,5 +1,5 @@
 //! Zero-allocation protocol helpers, 2FA OTP sniffer, VFS path containment guard,
-//! 20-item clipboard shelf, and Continuity wire envelopes for ec0.
+//! 20-item clipboard shelf, and bounded Continuity wire envelopes for ec0.
 //!
 //! Semantically identical to Kotlin `OtpCodeExtractor` and `VfsPathGuard`.
 
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub const MAX_VFS_PATH_CHARS: usize = 4096;
+pub const MAX_WIRE_ENVELOPE_BYTES: usize = 64 * 1024;
 
 const OTP_CONTEXT_KEYWORDS: &[&str] = &[
     "code",
@@ -151,12 +152,12 @@ pub fn vfs_is_inside_root(canonical_root: &str, canonical_candidate: &str) -> bo
         && candidate.as_bytes()[root.len()] == b'/'
 }
 
-/// Validates a VFS request path against granted roots without allowing `..` escape.
+/// Validates a VFS request path against granted roots without allowing `..` escape or backslashes.
 pub fn vfs_is_request_inside_granted_roots(raw_path: &str, granted_roots: &[&str]) -> bool {
     if raw_path.is_empty() || raw_path.len() > MAX_VFS_PATH_CHARS {
         return false;
     }
-    if raw_path.bytes().any(|b| b < 32 || b == 127) {
+    if raw_path.bytes().any(|b| b < 32 || b == 127 || b == b'\\') {
         return false;
     }
     let Some(normalized) = normalize_lexical(raw_path) else {
@@ -202,6 +203,37 @@ pub struct WireEnvelope {
     pub device_id: String,
     pub timestamp_ms: u64,
     pub payload_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvelopeParseError {
+    TooLarge,
+    InvalidUtf8,
+    InvalidJson,
+    InvalidField(&'static str),
+}
+
+/// Parses and validates a wire envelope with strict byte-size and field-length bounds.
+pub fn parse_wire_envelope(raw: &[u8]) -> Result<WireEnvelope, EnvelopeParseError> {
+    if raw.is_empty() || raw.len() > MAX_WIRE_ENVELOPE_BYTES {
+        return Err(EnvelopeParseError::TooLarge);
+    }
+    let text = std::str::from_utf8(raw).map_err(|_| EnvelopeParseError::InvalidUtf8)?;
+    let env: WireEnvelope =
+        serde_json::from_str(text).map_err(|_| EnvelopeParseError::InvalidJson)?;
+    if env.id.is_empty() || env.id.len() > 128 {
+        return Err(EnvelopeParseError::InvalidField("id"));
+    }
+    if env.kind.is_empty() || env.kind.len() > 64 {
+        return Err(EnvelopeParseError::InvalidField("kind"));
+    }
+    if env.device_id.is_empty() || env.device_id.len() > 128 {
+        return Err(EnvelopeParseError::InvalidField("device_id"));
+    }
+    if env.payload_json.len() > MAX_WIRE_ENVELOPE_BYTES {
+        return Err(EnvelopeParseError::InvalidField("payload_json"));
+    }
+    Ok(env)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -254,6 +286,22 @@ impl ClipboardShelf {
 mod tests {
     use super::*;
 
+    fn next_u64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn fuzz_iters(default_n: usize) -> usize {
+        std::env::var("EC0_FUZZ_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default_n)
+    }
+
     #[test]
     fn otp_extractor_matches_all_formats() {
         assert_eq!(
@@ -285,9 +333,70 @@ mod tests {
             "/storage/emulated/0/DCIM/../../etc/passwd",
             &roots
         ));
+        assert!(!vfs_is_request_inside_granted_roots(
+            "/storage/emulated/0/DCIM\\..\\etc\\passwd",
+            &roots
+        ));
         assert!(!vfs_is_inside_root(
             "/home/u/Downloads",
             "/home/u/Downloads_evil/x"
         ));
+    }
+
+    #[test]
+    fn fuzz_vfs_guard_blocks_all_escape_vectors() {
+        let roots = ["/srv/ec0/DCIM", "/srv/ec0/Download"];
+        let tokens = [
+            "..", ".", "etc", "passwd", "DCIM", "DCIM_evil", "Download", "\\", "\0", "\n",
+            "Camera", "a", "", "sub",
+        ];
+        let mut seed = 0x5EED_9911_AABB_CCDDu64;
+        for _ in 0..fuzz_iters(10_000) {
+            let segs = 1 + (next_u64(&mut seed) as usize % 10);
+            let mut candidate = String::from("/");
+            for s in 0..segs {
+                if s > 0 {
+                    candidate.push('/');
+                }
+                let tok = tokens[(next_u64(&mut seed) as usize) % tokens.len()];
+                candidate.push_str(tok);
+            }
+            let allowed = vfs_is_request_inside_granted_roots(&candidate, &roots);
+            if allowed {
+                // Invariant: any allowed path MUST have no control bytes, no backslashes,
+                // and its normalized form MUST start with a granted root + '/' or equal it.
+                assert!(!candidate.contains('\\'));
+                assert!(!candidate.bytes().any(|b| b < 32 || b == 127));
+                let norm = normalize_lexical(&candidate).expect("allowed path normalizes");
+                assert!(
+                    roots.iter().any(|r| norm == *r || norm.starts_with(&format!("{r}/"))),
+                    "VFS invariant violated for {candidate} -> {norm}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_otp_and_envelope_parser_are_panic_free_and_bounded() {
+        let mut seed = 0xBEEF_F00D_1234_5678u64;
+        let alphabet = b"0123456789abcdefG- {}[]\":,codeotpverify\n\r\t\0$%";
+        for _ in 0..fuzz_iters(10_000) {
+            let len = (next_u64(&mut seed) as usize) % 256;
+            let mut raw = Vec::with_capacity(len);
+            for _ in 0..len {
+                let idx = (next_u64(&mut seed) as usize) % alphabet.len();
+                raw.push(alphabet[idx]);
+            }
+            let _ = parse_wire_envelope(&raw);
+
+            let s = String::from_utf8_lossy(&raw);
+            if let Some(code) = extract_otp_code("verify", &s) {
+                assert!((4..=8).contains(&code.len()));
+                assert!(code.bytes().all(|b| b.is_ascii_digit()));
+            }
+        }
+        // Oversized envelope must always be rejected
+        let huge = vec![b'a'; MAX_WIRE_ENVELOPE_BYTES + 1];
+        assert_eq!(parse_wire_envelope(&huge), Err(EnvelopeParseError::TooLarge));
     }
 }

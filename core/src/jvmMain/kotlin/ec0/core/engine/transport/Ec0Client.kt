@@ -47,6 +47,7 @@ class Ec0Client(
         explicitHost: String? = null,
         explicitPort: Int? = null,
         includeGatewayFallback: Boolean = true,
+        blindRelayConfig: BlindRelayConfig? = null,
     ): Ec0Session {
         val candidates = endpointResolver.resolveCandidates(
             deviceId = peerDeviceId,
@@ -56,7 +57,7 @@ class Ec0Client(
             includeGatewayFallback = includeGatewayFallback,
             nowMs = nowMs(),
         )
-        if (candidates.isEmpty()) {
+        if (candidates.isEmpty() && blindRelayConfig?.isConfigured != true) {
             throw IOException("No endpoint candidates available for peer $peerDeviceId")
         }
 
@@ -88,11 +89,52 @@ class Ec0Client(
             }
         }
 
+        // Priority 2 fallback: Zero-knowledge blind relay for off-LAN / cellular / isolated Wi-Fi
+        if (blindRelayConfig != null && blindRelayConfig.isConfigured) {
+            try {
+                return connectViaBlindRelay(
+                    peerDeviceId = peerDeviceId,
+                    relayConfig = blindRelayConfig,
+                    qrPairingTarget = qrTarget,
+                )
+            } catch (e: KeyMismatchException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+
         when (val err = lastError) {
             is HandshakeSecurityException -> throw err
             is IOException -> throw err
             else -> throw IOException("Exhausted ${candidates.size} endpoint candidates for $peerDeviceId", err)
         }
+    }
+
+    /**
+     * Connects through a stateless blind `ec0-relay` server and runs the exact same
+     * end-to-end WebSocket upgrade + 4-message PQ ML-KEM-768 handshake inside the relayed pipe.
+     */
+    fun connectViaBlindRelay(
+        peerDeviceId: String,
+        relayConfig: BlindRelayConfig,
+        qrPairingTarget: Pair<ByteArray, ByteArray>? = null,
+        pairTimeoutMs: Int = 30_000,
+    ): Ec0Session {
+        val roomToken = BlindRelayTransport.deriveRoomToken(localIdentity.deviceId, peerDeviceId)
+        val socket = BlindRelayTransport.connectAndPair(
+            config = relayConfig,
+            roomToken = roomToken,
+            role = RelayRole.INITIATOR,
+            connectTimeoutMs = connectTimeoutMs,
+            pairTimeoutMs = pairTimeoutMs,
+        )
+        return connectOverSocket(
+            socket = socket,
+            hostLabel = relayConfig.host,
+            portLabel = relayConfig.port,
+            qrPairingTarget = qrPairingTarget,
+        )
     }
 
     /**
@@ -109,24 +151,50 @@ class Ec0Client(
         try {
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            return connectOverSocket(
+                socket = socket,
+                hostLabel = host,
+                portLabel = port,
+                qrPairingTarget = qrPairingTarget,
+                path = path,
+            )
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw e
+        }
+    }
+
+    /**
+     * Runs the RFC 6455 WebSocket upgrade and 4-message mutual PQ authentication handshake
+     * over an already-connected [Socket] (used by both direct LAN/USB and Blind Relay sessions).
+     */
+    fun connectOverSocket(
+        socket: Socket,
+        hostLabel: String,
+        portLabel: Int,
+        qrPairingTarget: Pair<ByteArray, ByteArray>? = null,
+        path: String = EngineConstants.WS_PATH,
+    ): Ec0Session {
+        try {
+            socket.tcpNoDelay = true
             socket.soTimeout = ioTimeoutMs
 
             val input = DataInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
 
             val clientKey = Ec0WsCodec.newClientKey()
-            val req = Ec0WsCodec.buildClientUpgradeRequest(host, port, path, clientKey)
+            val req = Ec0WsCodec.buildClientUpgradeRequest(hostLabel, portLabel, path, clientKey)
             output.write(req.toByteArray(Charsets.US_ASCII))
             output.flush()
 
             val respHeader = Ec0WsCodec.readHttpHeaderBlock(input)
             val (statusCode, headers) = Ec0WsCodec.parseServerUpgradeResponse(respHeader)
             if (statusCode != 101) {
-                throw IOException("WebSocket upgrade rejected by $host:$port with HTTP $statusCode")
+                throw IOException("WebSocket upgrade rejected by $hostLabel:$portLabel with HTTP $statusCode")
             }
             val expectedAccept = Ec0WsCodec.acceptKey(clientKey)
             if (headers["sec-websocket-accept"] != expectedAccept) {
-                throw IOException("WebSocket upgrade Sec-WebSocket-Accept mismatch from $host:$port")
+                throw IOException("WebSocket upgrade Sec-WebSocket-Accept mismatch from $hostLabel:$portLabel")
             }
 
             val session = Ec0Session.performInitiatorHandshake(

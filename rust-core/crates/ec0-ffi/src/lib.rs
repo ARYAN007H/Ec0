@@ -17,7 +17,7 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEn
     let arch = std::env::consts::ARCH;
     let os = std::env::consts::OS;
     let info = format!(
-        "ec0-rust-core 1.0.0 ({os}/{arch}, FIPS-203 ML-KEM-768 + RFC-8439 ChaCha20-Poly1305)"
+        "ec0-rust-core 1.0.0 ({os}/{arch}, Cryspen libcrux FIPS-203 ML-KEM-768 + RFC-8439 ChaCha20-Poly1305)"
     );
     match env.new_string(info) {
         Ok(s) => s.into_raw(),

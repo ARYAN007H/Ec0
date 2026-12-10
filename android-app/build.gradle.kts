@@ -66,6 +66,25 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        // Full direct / F-Droid APK: includes SMS Inbox Continuity & All-Files VFS access.
+        create("direct") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SMS_CONTINUITY", "true")
+            buildConfigField("boolean", "ENABLE_ALL_FILES_STORAGE", "true")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"direct\"")
+        }
+        // Google Play AAB: strips restricted READ_SMS, SEND_SMS, and MANAGE_EXTERNAL_STORAGE
+        // permissions via src/play/AndroidManifest.xml so Play policy review passes cleanly.
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SMS_CONTINUITY", "false")
+            buildConfigField("boolean", "ENABLE_ALL_FILES_STORAGE", "false")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -73,6 +92,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {

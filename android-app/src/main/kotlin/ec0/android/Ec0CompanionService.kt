@@ -406,19 +406,25 @@ class AndroidHonestPlatformCallbacks(
         }
     }
 
-    private fun hasSmsReadPermission(): Boolean = runCatching {
-        androidx.core.content.ContextCompat.checkSelfPermission(
-            appContext,
-            android.Manifest.permission.READ_SMS,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    private fun hasSmsReadPermission(): Boolean {
+        if (!BuildConfig.ENABLE_SMS_CONTINUITY) return false
+        return runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.READ_SMS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
 
-    private fun hasSmsSendPermission(): Boolean = runCatching {
-        androidx.core.content.ContextCompat.checkSelfPermission(
-            appContext,
-            android.Manifest.permission.SEND_SMS,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    private fun hasSmsSendPermission(): Boolean {
+        if (!BuildConfig.ENABLE_SMS_CONTINUITY) return false
+        return runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.SEND_SMS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
 
     override fun onSmsSyncRequested(): List<SmsMessageRecord> {
         if (!hasSmsReadPermission()) return emptyList()
@@ -586,6 +592,7 @@ class AndroidHonestPlatformCallbacks(
      * future VFS executor agree.
      */
     private fun hasVfsReadAccess(): Boolean {
+        if (!BuildConfig.ENABLE_ALL_FILES_STORAGE) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
         }
