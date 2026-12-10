@@ -79,6 +79,16 @@ compose.desktop {
     }
 }
 
+// Ensure bundled native resources (e.g. ec0d) retain +x permissions inside .deb/.rpm packages.
+tasks.matching { it.name.contains("AppResources", ignoreCase = true) }.configureEach {
+    doLast {
+        layout.buildDirectory.dir("compose/tmp").get().asFile
+            .walkTopDown()
+            .filter { it.isFile && it.name == "ec0d" }
+            .forEach { it.setExecutable(true, false) }
+    }
+}
+
 // ProGuard rewrites bytecode inside signed third-party JARs (notably bcprov-jdk18on for ML-KEM-768),
 // invalidating their original META-INF/*.SF/*.DSA signatures. Strip stale signatures and manifest
 // digests from ProGuard output JARs so the JVM JarVerifier loads lightweight ML-KEM classes cleanly.

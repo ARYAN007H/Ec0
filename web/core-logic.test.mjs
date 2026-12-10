@@ -7,6 +7,7 @@ import {
   pushClipboardShelf,
   computeHybridDelta,
   computeBarWidths,
+  CI_RUN_META,
   VERIFIED_BENCHMARK_GROUPS,
 } from "./core-logic.mjs";
 
@@ -39,22 +40,36 @@ test("pushClipboardShelf deduplicates and caps at 20 items", () => {
   }
   assert.equal(shelf.length, 20);
   assert.equal(shelf[0].text, "clip-24");
-  // Duplicate top entry does not grow or reorder
   const same = pushClipboardShelf(shelf, { text: "clip-24", origin: "Android" });
   assert.equal(same.length, 20);
   assert.equal(same[0].text, "clip-24");
 });
 
-test("verified benchmark deltas and bar widths stay honest and bounded", () => {
+test("verified benchmark deltas and raw MiB sizes match Run #48646746242 without zip/raw mixing", () => {
+  assert.equal(CI_RUN_META.hybridRunId, "48646746242");
+
   const aead = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "aead");
-  const delta = computeHybridDelta(aead);
-  assert.equal(delta.improved, true);
-  assert.equal(delta.label, "4.98× faster");
+  const aeadDelta = computeHybridDelta(aead);
+  assert.equal(aeadDelta.improved, true);
+  assert.equal(aeadDelta.label, "4.66× faster");
+
+  const sha = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "sha256");
+  const shaDelta = computeHybridDelta(sha);
+  assert.equal(shaDelta.improved, true);
+  assert.equal(shaDelta.label, "8.17× faster");
 
   const apk = VERIFIED_BENCHMARK_GROUPS.packages.metrics.find((m) => m.id === "android_apk");
   const apkDelta = computeHybridDelta(apk);
+  assert.equal(apk.unit, "MiB");
+  assert.equal(apk.hybrid.value, 9.04);
+  assert.equal(apk.rust.value, 3.92);
   assert.equal(apkDelta.improved, false);
-  assert.match(apkDelta.label, /^\+4\.6%$/);
+  assert.equal(apkDelta.label, "+3.9%");
+
+  const appimage = VERIFIED_BENCHMARK_GROUPS.packages.metrics.find((m) => m.id === "appimage");
+  assert.equal(appimage.unit, "MiB");
+  assert.equal(appimage.hybrid.value, 55.36);
+  assert.equal(appimage.rust.value, 3.82);
 
   const widths = computeBarWidths(aead);
   assert.equal(widths.hybrid, 100);

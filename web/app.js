@@ -12,527 +12,376 @@ import {
 const GRANTED_VFS_ROOTS = ["/storage/emulated/0/DCIM", "/storage/emulated/0/Download"];
 
 const state = {
-  theme: "dark",
-  frameCounter: 1,
-  dnd: false,
-  vfsMounted: true,
-  activeBenchTab: "crypto",
-  otpCode: null,
-  otpTimerSec: 0,
-  otpInterval: null,
-  shelf: [
-    {
-      text: "cargo build --release --manifest-path rust-core/Cargo.toml -p ec0-ffi",
-      origin: "ThinkPad Linux",
-      sensitive: false,
-    },
-    {
-      text: "https://github.com/ARYAN007H/Ec0/pull/40",
-      origin: "Pixel 9 Pro",
-      sensitive: false,
-    },
-  ],
-  audits: [
-    {
-      kind: "ok",
-      text: "HANDSHAKE ML-KEM-768 + X25519 verified (274.0 µs Rust JNI)",
-      meta: "counter=0",
-    },
-    {
-      kind: "ok",
-      text: "MOUNT ~/Ec0-Phone loopback WebDAV ready via ec0d (2.74 MB RSS)",
-      meta: "127.0.0.1:53320",
-    },
-  ],
+  focusDnd: false,
+  frameCount: 0,
+  activeOtp: null,
+  shelf: [],
+  activeBenchGroup: "crypto",
+  theme: localStorage.getItem("ec0-theme") || "light",
 };
 
-// --- DOM refs ---
-const el = {
-  themeToggle: document.getElementById("themeToggle"),
-  heroFrameBadge: document.getElementById("heroFrameBadge"),
-  heroSasCode: document.getElementById("heroSasCode"),
-  copySasBtn: document.getElementById("copySasBtn"),
-  heroSendOtpBtn: document.getElementById("heroSendOtpBtn"),
-  heroToggleDndBtn: document.getElementById("heroToggleDndBtn"),
-  heroStatusLine: document.getElementById("heroStatusLine"),
-  wireCounter: document.getElementById("wireCounter"),
-  wireTag: document.getElementById("wireTag"),
-  wireDndState: document.getElementById("wireDndState"),
-  androidDndTile: document.getElementById("androidDndTile"),
-  androidDndLabel: document.getElementById("androidDndLabel"),
-  androidWebdavTile: document.getElementById("androidWebdavTile"),
-  androidWebdavLabel: document.getElementById("androidWebdavLabel"),
-  linuxDndBtn: document.getElementById("linuxDndBtn"),
-  androidComposerForm: document.getElementById("androidComposerForm"),
-  androidMessageInput: document.getElementById("androidMessageInput"),
-  linuxOtpHud: document.getElementById("linuxOtpHud"),
-  otpHudCode: document.getElementById("otpHudCode"),
-  otpHudSource: document.getElementById("otpHudSource"),
-  otpCountdown: document.getElementById("otpCountdown"),
-  otpCopyBtn: document.getElementById("otpCopyBtn"),
-  otpAutoTypeBtn: document.getElementById("otpAutoTypeBtn"),
-  otpDismissBtn: document.getElementById("otpDismissBtn"),
-  shelfCount: document.getElementById("shelfCount"),
-  clipboardShelfList: document.getElementById("clipboardShelfList"),
-  wireAuditList: document.getElementById("wireAuditList"),
-  resetDemoBtn: document.getElementById("resetDemoBtn"),
-  benchGrid: document.getElementById("benchGrid"),
-  benchGroupSummary: document.getElementById("benchGroupSummary"),
-  paletteBackdrop: document.getElementById("paletteBackdrop"),
-  paletteInput: document.getElementById("paletteInput"),
-  paletteList: document.getElementById("paletteList"),
-  openPaletteHero: document.getElementById("openPaletteHero"),
-  openPaletteDemo: document.getElementById("openPaletteDemo"),
-};
+const $ = (id) => document.getElementById(id);
 
-function setHeroStatus(msg) {
-  if (el.heroStatusLine) el.heroStatusLine.textContent = msg;
+function escapeHtml(str) {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
-function advanceWireFrame(summary, kind = "ok") {
-  state.frameCounter += 1;
-  const counterLabel = `#${String(state.frameCounter).padStart(4, "0")}`;
-  const tag = deterministicHexTag(`${state.frameCounter}:${summary}`, 8);
-  el.wireCounter.textContent = counterLabel;
-  el.wireTag.textContent = tag;
-  el.heroFrameBadge.innerHTML = `Frame ${counterLabel}<br />AEAD OK`;
-  state.audits.unshift({
-    kind,
-    text: summary,
-    meta: `tag:${tag.slice(0, 8)}`,
-  });
-  state.audits = state.audits.slice(0, 8);
-  renderAudits();
+function applyTheme(theme) {
+  state.theme = theme;
+  if (theme === "dark") {
+    document.documentElement.setAttribute("data-theme", "dark");
+    $("themeToggleLabel").textContent = "Paper";
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    $("themeToggleLabel").textContent = "Ink";
+  }
+  localStorage.setItem("ec0-theme", theme);
+}
+
+function setAndroidToast(msg) {
+  $("androidToast").textContent = msg;
+}
+
+function logWireFrame(kind, detail) {
+  state.frameCount += 1;
+  const tag = deterministicHexTag(`${state.frameCount}:${kind}:${detail}`, 6);
+  const el = document.createElement("div");
+  el.className = "wire-entry";
+
+  const head = document.createElement("span");
+  head.className = "mono";
+  head.textContent = `#${String(state.frameCount).padStart(4, "0")} · ${kind}`;
+
+  const body = document.createElement("span");
+  body.textContent = `${detail} · tag:${tag}`;
+
+  el.append(head, body);
+  const log = $("wireLog");
+  log.prepend(el);
+  while (log.children.length > 18) {
+    log.lastElementChild.remove();
+  }
+  $("frameCounter").textContent = `FRAMES: ${state.frameCount}`;
+}
+
+function handleIncomingSms(sender, body) {
+  const code = extractOtpCode(sender, body);
+  logWireFrame("NOTIFY_SYNC", `${sender}: ${body.slice(0, 44)}`);
+  if (code) {
+    state.activeOtp = code;
+    $("otpHudCode").textContent = code;
+    $("otpHud").classList.remove("hidden");
+    setAndroidToast(`2FA OTP "${code}" extracted from ${sender} notification -> HUD shown on Linux.`);
+  } else {
+    setAndroidToast(`Notification from ${sender} ignored by OTP sniffer (no 2FA context/code).`);
+  }
+}
+
+function autoTypeActiveOtp() {
+  if (!state.activeOtp) return;
+  const target = $("linuxOtpTarget");
+  const code = state.activeOtp;
+  target.value = "";
+  target.focus();
+  let i = 0;
+  const tick = () => {
+    if (i < code.length) {
+      target.value += code[i];
+      i += 1;
+      setTimeout(tick, 45);
+    } else {
+      logWireFrame("OTP_AUTOTYPE", `Typed ${code.length} digits into active Linux window`);
+      $("otpHud").classList.add("hidden");
+      state.activeOtp = null;
+      setAndroidToast("2FA code auto-typed on Linux and dismissed from HUD.");
+    }
+  };
+  tick();
 }
 
 function renderShelf() {
-  el.shelfCount.textContent = String(state.shelf.length);
-  el.clipboardShelfList.innerHTML = "";
-  state.shelf.forEach((item) => {
+  const list = $("clipboardShelf");
+  $("shelfCount").textContent = `${state.shelf.length} / 20`;
+  if (state.shelf.length === 0) {
+    list.innerHTML = '<div class="shelf-empty">No clipboard items synced yet.</div>';
+    return;
+  }
+  list.innerHTML = "";
+  for (const item of state.shelf) {
     const row = document.createElement("div");
-    row.className = "shelf-item";
+    row.className = item.sensitive ? "shelf-item sensitive" : "shelf-item";
 
-    const left = document.createElement("div");
-    left.style.minWidth = "0";
+    const txt = document.createElement("span");
+    txt.className = "shelf-text mono";
+    txt.textContent = item.sensitive ? `${item.text.slice(0, 14)}•••• (scrubbed in 45s)` : item.text;
 
-    const textEl = document.createElement("div");
-    textEl.className = "shelf-text mono";
-    textEl.textContent = item.sensitive
-      ? "•••••••••••••••••••• (scrubbed sensitive token)"
-      : item.text;
-
-    const originEl = document.createElement("div");
-    originEl.className = "shelf-origin";
-    originEl.textContent = item.sensitive
-      ? `${item.origin} · auto-cleared from cross-device sync`
-      : `${item.origin} · synced over AEAD`;
-
-    left.appendChild(textEl);
-    left.appendChild(originEl);
-
-    const btn = document.createElement("button");
-    btn.className = "btn btn-ghost";
-    btn.type = "button";
-    btn.textContent = item.sensitive ? "Blocked" : "Copy";
-    btn.disabled = item.sensitive;
-    btn.addEventListener("click", () => {
-      copyText(item.text, "Copied shelf item to clipboard.");
-    });
-
-    row.appendChild(left);
-    row.appendChild(btn);
-    el.clipboardShelfList.appendChild(row);
-  });
-}
-
-function renderAudits() {
-  el.wireAuditList.innerHTML = "";
-  state.audits.forEach((a) => {
-    const row = document.createElement("div");
-    row.className = `audit-row ${a.kind}`;
-    const msg = document.createElement("span");
-    msg.textContent = a.text;
     const meta = document.createElement("span");
-    meta.style.opacity = "0.75";
-    meta.style.whiteSpace = "nowrap";
-    meta.textContent = a.meta;
-    row.appendChild(msg);
-    row.appendChild(meta);
-    el.wireAuditList.appendChild(row);
-  });
+    meta.className = "shelf-meta mono";
+    meta.textContent = item.sensitive ? "SECRET" : item.origin;
+
+    row.append(txt, meta);
+    list.append(row);
+  }
 }
 
-function renderDnd() {
-  el.androidDndTile.setAttribute("aria-pressed", String(state.dnd));
-  el.androidDndLabel.textContent = state.dnd ? "ON" : "OFF";
-  el.linuxDndBtn.textContent = state.dnd ? "Focus DND: On" : "Focus DND: Off";
-  el.wireDndState.textContent = state.dnd ? "On (Synced)" : "Off";
-}
-
-function toggleDnd(source = "Android") {
-  state.dnd = !state.dnd;
-  renderDnd();
-  advanceWireFrame(`FOCUS_SYNC from ${source} → DND=${state.dnd ? "ENABLED" : "DISABLED"}`);
-  setHeroStatus(`Focus / Do Not Disturb ${state.dnd ? "enabled" : "disabled"} across both devices.`);
-}
-
-function showOtpHud(code, sourceLabel) {
-  state.otpCode = code;
-  state.otpTimerSec = 60;
-  el.otpHudCode.textContent = code;
-  el.otpHudSource.innerHTML = `${sourceLabel} · Auto-clearing in <span class="mono" id="otpCountdown">60s</span>`;
-  el.linuxOtpHud.classList.add("visible");
-
-  if (state.otpInterval) clearInterval(state.otpInterval);
-  state.otpInterval = setInterval(() => {
-    state.otpTimerSec -= 1;
-    const cd = document.getElementById("otpCountdown");
-    if (cd) cd.textContent = `${Math.max(0, state.otpTimerSec)}s`;
-    if (state.otpTimerSec <= 0) {
-      dismissOtpHud("OTP HUD expired after 60s window.");
-    }
-  }, 1000);
-}
-
-function dismissOtpHud(reason) {
-  if (state.otpInterval) clearInterval(state.otpInterval);
-  state.otpInterval = null;
-  state.otpCode = null;
-  el.linuxOtpHud.classList.remove("visible");
-  if (reason) setHeroStatus(reason);
-}
-
-function sendFromAndroid(title, body) {
-  const raw = body.trim();
-  if (!raw) return;
-
-  const sensitive = isSensitiveClipboard(raw);
-  const otp = sensitive ? null : extractOtpCode(title, raw);
-
-  state.shelf = pushClipboardShelf(state.shelf, {
-    text: raw,
-    origin: title || "Pixel 9 Pro",
-    sensitive,
-  });
+function pushClipboard(rawText, origin = "Android") {
+  const text = rawText.trim();
+  if (!text) return;
+  const sensitive = isSensitiveClipboard(text);
+  const entry = { id: `${Date.now()}-${Math.random()}`, text, origin, sensitive };
+  state.shelf = pushClipboardShelf(state.shelf, entry, 20);
   renderShelf();
-
+  logWireFrame(
+    sensitive ? "CLIP_SENSITIVE" : "CLIP_SYNC",
+    sensitive ? "Secret flagged (45 s auto-scrub)" : text.slice(0, 42)
+  );
   if (sensitive) {
-    advanceWireFrame(`SCRUBBER blocked sensitive secret from Android clipboard sync`, "blocked");
-    setHeroStatus("Sensitive token detected — kept local on Android and masked on Linux.");
-    return;
-  }
-
-  if (otp) {
-    showOtpHud(otp, `2FA Code from ${title || "Android"}`);
-    advanceWireFrame(`OTP_SNIFFER extracted ${otp} via zero-regex Rust parser`);
-    setHeroStatus(`Encrypted 2FA code ${otp} delivered to Linux Auto-Type HUD.`);
+    setAndroidToast("Sensitive API key/secret detected — scheduled for 45 s auto-scrub.");
+    setTimeout(() => {
+      state.shelf = state.shelf.filter((item) => item.id !== entry.id);
+      renderShelf();
+      logWireFrame("CLIP_SCRUB", "Expired secret purged from Linux clipboard shelf");
+    }, 45_000);
   } else {
-    advanceWireFrame(`CLIPBOARD_SYNC (${raw.length} bytes) Android → Linux`);
-    setHeroStatus(`Synced ${raw.length} bytes from Android to Linux clipboard shelf.`);
+    setAndroidToast(`Clipboard synced over AEAD channel (${text.length} chars).`);
   }
 }
 
-function handleVfsTransfer(rawPath, sizeLabel) {
-  if (!state.vfsMounted) {
-    advanceWireFrame(`VFS_REJECTED: ~/Ec0-Phone loopback mount paused by user`, "blocked");
-    setHeroStatus("VFS mount is paused. Toggle VFS Mount on Android to resume.");
-    return;
-  }
-  const verdict = isVfsRequestSafe(rawPath, GRANTED_VFS_ROOTS);
-  if (!verdict.allowed) {
-    advanceWireFrame(`VFS_GUARD BLOCKED "${rawPath}" — ${verdict.reason}`, "blocked");
-    setHeroStatus(`Security block: VfsPathGuard rejected traversal path "${rawPath}".`);
-    return;
-  }
-  const digest = deterministicHexTag(rawPath, 16);
-  const name = rawPath.split("/").pop();
-  advanceWireFrame(`FILE_DROP ${name} (${sizeLabel}) SHA-256:${digest.slice(0, 12)}… verified`, "ok");
-  setHeroStatus(`Verified ${name} (${sizeLabel}) over ChaCha20-Poly1305 & SHA-256.`);
+function toggleFocusDnd() {
+  state.focusDnd = !state.focusDnd;
+  const aBadge = $("androidFocusBadge");
+  const lBadge = $("linuxFocusBadge");
+  aBadge.textContent = state.focusDnd ? "FOCUS: DND" : "FOCUS: OFF";
+  lBadge.textContent = state.focusDnd ? "DND: ACTIVE" : "DND: OFF";
+  aBadge.classList.toggle("active", state.focusDnd);
+  lBadge.classList.toggle("active", state.focusDnd);
+  logWireFrame("FOCUS_SYNC", state.focusDnd ? "mode=dnd" : "mode=off");
+  setAndroidToast(
+    state.focusDnd
+      ? "Bidirectional Focus/DND active on Android and Linux."
+      : "Focus/DND cleared across paired devices."
+  );
 }
 
-function copyText(text, statusMsg) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).catch(() => {});
-  }
-  setHeroStatus(statusMsg);
+function simulateQuickShare() {
+  const sha = deterministicHexTag("IMG_4821.dng:67108864", 12);
+  logWireFrame("BULK_XFER", `IMG_4821.dng (64 MiB) · sha256:${sha}`);
+  setAndroidToast(`64 MiB RAW transfer verified via Rust SHA-256 (sha256:${sha}…).`);
 }
 
-// --- Verified 3-Way Benchmarks Renderer ---
-function renderBenchmarks(tabId) {
-  state.activeBenchTab = tabId;
-  const group = VERIFIED_BENCHMARK_GROUPS[tabId] || VERIFIED_BENCHMARK_GROUPS.crypto;
-  el.benchGroupSummary.textContent = group.summary;
+function ringPhone() {
+  logWireFrame("FIND_MY_RING", "Override silent ringer on Pixel 9 Pro");
+  setAndroidToast("Ring command delivered — Pixel 9 Pro ringing at max alarm volume.");
+}
 
-  document.querySelectorAll("[data-bench-tab]").forEach((btn) => {
-    btn.setAttribute("aria-selected", String(btn.dataset.benchTab === tabId));
+function runVfsCheck(path) {
+  const res = isVfsRequestSafe(path, GRANTED_VFS_ROOTS);
+  const el = $("vfsResult");
+  if (res.allowed) {
+    el.classList.remove("denied");
+    el.textContent = `GRANTED: ${res.normalized} (inside ${res.matchedRoot})`;
+    logWireFrame("VFS_ALLOW", res.normalized);
+  } else {
+    el.classList.add("denied");
+    el.textContent = `403 BLOCKED: ${res.reason}`;
+    logWireFrame("VFS_DENY", res.reason);
+  }
+}
+
+function formatMetricValue(val, unit) {
+  if (val >= 1000) return `${val.toLocaleString("en-US", { maximumFractionDigits: 1 })} ${unit}`;
+  return `${val} ${unit}`;
+}
+
+function renderBenchmarks(groupId) {
+  state.activeBenchGroup = groupId;
+  const group = VERIFIED_BENCHMARK_GROUPS[groupId];
+  if (!group) return;
+
+  document.querySelectorAll("[data-bench-group]").forEach((btn) => {
+    const active = btn.dataset.benchGroup === groupId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
   });
 
-  el.benchGrid.innerHTML = "";
-  group.metrics.forEach((metric) => {
+  $("benchSummary").textContent = group.summary;
+  const grid = $("benchGrid");
+  grid.innerHTML = "";
+
+  for (const metric of group.metrics) {
     const delta = computeHybridDelta(metric);
     const widths = computeBarWidths(metric);
 
     const card = document.createElement("article");
     card.className = "bench-card";
-
-    const betterHint = metric.better === "higher" ? "Higher is better" : "Lower is better";
-    const seriesList = [
-      { key: "kotlin", label: "Pure Kotlin (PR #40)", val: metric.kotlin.value, note: metric.kotlin.note, w: widths.kotlin },
-      { key: "hybrid", label: "Hybrid Rust+Kotlin (PR #40)", val: metric.hybrid.value, note: metric.hybrid.note, w: widths.hybrid },
-      { key: "rust", label: "Pure Rust (PR #41)", val: metric.rust.value, note: metric.rust.note, w: widths.rust },
-    ];
-
     card.innerHTML = `
       <div class="bench-card-head">
         <div>
-          <h3 class="bench-title">${metric.title}</h3>
-          <div class="bench-sub">${metric.subtitle} · ${betterHint}</div>
+          <h3>${escapeHtml(metric.title)}</h3>
+          <p class="bench-subtitle">${escapeHtml(metric.subtitle)}</p>
         </div>
-        <span class="delta-tag ${delta.improved ? "" : "tradeoff"}">${delta.label} vs Kotlin</span>
+        <span class="bench-delta ${delta.improved ? "improved" : ""}">${escapeHtml(delta.label)}</span>
       </div>
-      <div class="bar-group">
-        ${seriesList
-          .map(
-            (s) => `
-          <div class="bar-row" title="${s.note}">
-            <div class="bar-meta">
-              <span class="bar-series">${s.label}</span>
-              <span class="bar-val">${s.val.toLocaleString("en-US")} ${metric.unit}</span>
-            </div>
-            <div class="bar-track">
-              <div class="bar-fill ${s.key}" style="width: ${s.w.toFixed(1)}%"></div>
-            </div>
-          </div>`
-          )
-          .join("")}
+      <div class="bench-bars">
+        <div class="bar-row">
+          <div class="bar-label-line">
+            <span class="bar-series">Production Hybrid (PR #40)</span>
+            <span class="bar-val">${escapeHtml(formatMetricValue(metric.hybrid.value, metric.unit))}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill hybrid" style="width:${widths.hybrid.toFixed(1)}%"></div></div>
+          <div class="bar-note">${escapeHtml(metric.hybrid.note)}</div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label-line">
+            <span class="bar-series">Pure Kotlin Baseline</span>
+            <span class="bar-val">${escapeHtml(formatMetricValue(metric.kotlin.value, metric.unit))}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill kotlin" style="width:${widths.kotlin.toFixed(1)}%"></div></div>
+          <div class="bar-note">${escapeHtml(metric.kotlin.note)}</div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label-line">
+            <span class="bar-series">Pure Rust Experiment (PR #41)</span>
+            <span class="bar-val">${escapeHtml(formatMetricValue(metric.rust.value, metric.unit))}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill rust" style="width:${widths.rust.toFixed(1)}%"></div></div>
+          <div class="bar-note">${escapeHtml(metric.rust.note)}</div>
+        </div>
       </div>
-      <div class="bench-caveat">${metric.caveat}</div>
+      <p class="bench-caveat">${escapeHtml(metric.caveat)}</p>
     `;
-    el.benchGrid.appendChild(card);
-  });
+    grid.append(card);
+  }
 }
 
-// --- Command Palette ---
-const COMMANDS = [
-  {
-    name: "Trigger Google 2FA OTP Sync (G-482910)",
-    hint: "OTP Sniffer",
-    run: () => sendFromAndroid("Google", "G-482910 is your Google verification code."),
-  },
-  {
-    name: "Toggle Focus / Do Not Disturb Sync",
-    hint: "Focus Sync",
-    run: () => toggleDnd("Command Palette"),
-  },
-  {
-    name: "Copy Safety Number (4821 · 9043 · 1178 · 6502)",
-    hint: "ec0-sas-v1",
-    run: () => copyText(el.heroSasCode.textContent, "Safety Number copied to clipboard."),
-  },
-  {
-    name: "Test VFS Path Traversal Attack (../../etc/passwd)",
-    hint: "VfsPathGuard",
-    run: () => handleVfsTransfer("/storage/emulated/0/DCIM/../../etc/passwd", "0 B"),
-  },
-  {
-    name: "Send Encrypted RAW Photo (RAW_IMG_4821.dng)",
-    hint: "SHA-256 Drop",
-    run: () => handleVfsTransfer("/storage/emulated/0/DCIM/Camera/RAW_IMG_4821.dng", "18.4 MB"),
-  },
-  {
-    name: "Switch Benchmarks to Daemon RAM & Startup",
-    hint: "Benchmarks",
-    run: () => {
-      renderBenchmarks("footprint");
-      document.getElementById("benchmarks").scrollIntoView({ behavior: "smooth" });
-    },
-  },
-  {
-    name: "Toggle Obsidian / Daylight Theme",
-    hint: "Appearance",
-    run: () => toggleTheme(),
-  },
+/* Command Palette */
+const PALETTE_COMMANDS = [
+  { label: "Trigger Google 2FA OTP (G-482910)", tag: "SANDBOX", run: () => handleIncomingSms("Google", "G-482910 is your Google verification code.") },
+  { label: "Auto-Type Active 2FA Code on Linux", tag: "OTP", run: () => autoTypeActiveOtp() },
+  { label: "Toggle Bidirectional Focus / DND", tag: "FOCUS", run: () => toggleFocusDnd() },
+  { label: "Test VFS Path Traversal Attack (../../etc/passwd)", tag: "SECURITY", run: () => { $("vfsPathInput").value = "/storage/emulated/0/DCIM/../../etc/passwd"; runVfsCheck($("vfsPathInput").value); } },
+  { label: "Push Sensitive API Secret (45 s Auto-Scrub)", tag: "CLIPBOARD", run: () => pushClipboard("sk-proj9821ec0auditverifiedsecret1234", "Android") },
+  { label: "View Crypto & Protocol Benchmarks", tag: "BENCH", run: () => { renderBenchmarks("crypto"); $("benchmarks").scrollIntoView({ behavior: "smooth" }); } },
+  { label: "View Daemon RAM & CLI Startup Benchmarks", tag: "BENCH", run: () => { renderBenchmarks("footprint"); $("benchmarks").scrollIntoView({ behavior: "smooth" }); } },
+  { label: "View Raw MiB Package & APK Sizes", tag: "BENCH", run: () => { renderBenchmarks("packages"); $("benchmarks").scrollIntoView({ behavior: "smooth" }); } },
+  { label: "Toggle Paper / Ink Color Theme", tag: "THEME", run: () => applyTheme(state.theme === "dark" ? "light" : "dark") },
 ];
 
 function renderPalette(query = "") {
   const q = query.trim().toLowerCase();
-  el.paletteList.innerHTML = "";
-  const matches = COMMANDS.filter(
-    (c) => !q || c.name.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
+  const list = $("paletteList");
+  list.innerHTML = "";
+  const matches = PALETTE_COMMANDS.filter(
+    (c) => c.label.toLowerCase().includes(q) || c.tag.toLowerCase().includes(q)
   );
-  if (matches.length === 0) {
-    const empty = document.createElement("div");
-    empty.style.padding = "14px";
-    empty.style.color = "var(--text-3)";
-    empty.style.fontSize = "13px";
-    empty.textContent = "No matching commands.";
-    el.paletteList.appendChild(empty);
-    return;
-  }
-  matches.forEach((cmd) => {
+  for (const cmd of matches) {
     const btn = document.createElement("button");
-    btn.className = "palette-item";
     btn.type = "button";
-    btn.innerHTML = `<span>${cmd.name}</span><span class="palette-hint">${cmd.hint}</span>`;
+    btn.className = "palette-item";
+    btn.innerHTML = `<span>${escapeHtml(cmd.label)}</span><small>${escapeHtml(cmd.tag)}</small>`;
     btn.addEventListener("click", () => {
       closePalette();
       cmd.run();
     });
-    el.paletteList.appendChild(btn);
-  });
+    list.append(btn);
+  }
 }
 
 function openPalette() {
-  el.paletteBackdrop.classList.add("open");
-  el.paletteInput.value = "";
+  $("paletteBackdrop").classList.remove("hidden");
+  const input = $("paletteSearch");
+  input.value = "";
   renderPalette("");
-  el.paletteInput.focus();
+  input.focus();
 }
 
 function closePalette() {
-  el.paletteBackdrop.classList.remove("open");
+  $("paletteBackdrop").classList.add("hidden");
 }
 
-function toggleTheme() {
-  state.theme = state.theme === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", state.theme);
-  el.themeToggle.textContent = state.theme === "dark" ? "Daylight" : "Obsidian";
-}
+function init() {
+  applyTheme(state.theme);
+  renderBenchmarks("crypto");
+  renderShelf();
 
-// --- Event Wiring ---
-el.themeToggle.addEventListener("click", toggleTheme);
+  $("themeToggleBtn").addEventListener("click", () =>
+    applyTheme(state.theme === "dark" ? "light" : "dark")
+  );
+  $("openPaletteBtn").addEventListener("click", openPalette);
+  $("paletteBackdrop").addEventListener("click", (e) => {
+    if (e.target === $("paletteBackdrop")) closePalette();
+  });
+  $("paletteSearch").addEventListener("input", (e) => renderPalette(e.target.value));
 
-el.copySasBtn.addEventListener("click", () => {
-  copyText(el.heroSasCode.textContent, "Safety Number copied to clipboard.");
-});
-
-el.heroSendOtpBtn.addEventListener("click", () => {
-  sendFromAndroid("Google", "G-482910 is your Google verification code.");
-  document.getElementById("demo").scrollIntoView({ behavior: "smooth" });
-});
-
-el.heroToggleDndBtn.addEventListener("click", () => toggleDnd("Hero Quick Action"));
-el.androidDndTile.addEventListener("click", () => toggleDnd("Android Quick Settings"));
-el.linuxDndBtn.addEventListener("click", () => toggleDnd("Linux System Tray"));
-
-el.androidWebdavTile.addEventListener("click", () => {
-  state.vfsMounted = !state.vfsMounted;
-  el.androidWebdavTile.setAttribute("aria-pressed", String(state.vfsMounted));
-  el.androidWebdavLabel.textContent = state.vfsMounted ? "READY" : "PAUSED";
-  advanceWireFrame(`VFS_MOUNT ~/Ec0-Phone ${state.vfsMounted ? "RESUMED" : "PAUSED"}`);
-});
-
-el.androidComposerForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const val = el.androidMessageInput.value.trim();
-  if (!val) return;
-  sendFromAndroid("Pixel 9 Pro", val);
-  el.androidMessageInput.value = "";
-});
-
-document.querySelectorAll("[data-preset]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    switch (btn.dataset.preset) {
-      case "google-otp":
-        sendFromAndroid("Google", "G-482910 is your Google verification code.");
-        break;
-      case "bank-otp":
-        sendFromAndroid("Bank Security", "Your one-time login OTP is 739-204. Do not share.");
-        break;
-      case "snippet":
-        sendFromAndroid("Termux", "ec0d --status && ls ~/Ec0-Phone/DCIM");
-        break;
-      case "secret":
-        sendFromAndroid("Password Manager", "sk-live9482716450abcdef9876543210");
-        break;
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openPalette();
+    } else if (e.key === "Escape") {
+      closePalette();
     }
   });
-});
 
-document.querySelectorAll("[data-vfs]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    handleVfsTransfer(btn.dataset.vfs, btn.dataset.size || "1.0 MB");
+  document.querySelectorAll("[data-otp-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.otpPreset;
+      if (preset === "google") {
+        handleIncomingSms("Google", "G-482910 is your Google verification code.");
+      } else if (preset === "bank") {
+        handleIncomingSms("Bank Alert", "Your login OTP is 739-204. Do not share.");
+      } else {
+        handleIncomingSms("Messages", "Meet me at 123456 tomorrow after work.");
+      }
+    });
   });
-});
 
-el.otpCopyBtn.addEventListener("click", () => {
-  if (!state.otpCode) return;
-  copyText(state.otpCode, `Copied 2FA code ${state.otpCode} to Linux clipboard.`);
-  advanceWireFrame(`OTP_HUD copied ${state.otpCode} to desktop clipboard`);
-});
+  $("sendCustomSmsBtn").addEventListener("click", () => {
+    const val = $("customSmsInput").value.trim();
+    if (val) {
+      handleIncomingSms("Custom SMS", val);
+      $("customSmsInput").value = "";
+    }
+  });
 
-el.otpAutoTypeBtn.addEventListener("click", () => {
-  if (!state.otpCode) return;
-  const code = state.otpCode;
-  advanceWireFrame(`OTP_HUD auto-typed ${code} into active Linux window (ydotool/xdotool)`);
-  dismissOtpHud(`Auto-typed ${code} and wiped temporary OTP buffer.`);
-});
+  $("autoTypeOtpBtn").addEventListener("click", autoTypeActiveOtp);
 
-el.otpDismissBtn.addEventListener("click", () => dismissOtpHud("Dismissed 2FA OTP HUD."));
+  $("sendClipBtn").addEventListener("click", () => {
+    const val = $("clipInput").value;
+    if (val.trim()) {
+      pushClipboard(val, "Android");
+      $("clipInput").value = "";
+    }
+  });
 
-el.resetDemoBtn.addEventListener("click", () => {
-  dismissOtpHud();
-  state.dnd = false;
-  state.vfsMounted = true;
-  state.frameCounter = 1;
-  state.shelf = [
-    {
-      text: "cargo build --release --manifest-path rust-core/Cargo.toml -p ec0-ffi",
-      origin: "ThinkPad Linux",
-      sensitive: false,
-    },
-    {
-      text: "https://github.com/ARYAN007H/Ec0/pull/40",
-      origin: "Pixel 9 Pro",
-      sensitive: false,
-    },
-  ];
-  state.audits = [
-    {
-      kind: "ok",
-      text: "HANDSHAKE ML-KEM-768 + X25519 verified (274.0 µs Rust JNI)",
-      meta: "counter=0",
-    },
-    {
-      kind: "ok",
-      text: "MOUNT ~/Ec0-Phone loopback WebDAV ready via ec0d (2.74 MB RSS)",
-      meta: "127.0.0.1:53320",
-    },
-  ];
-  el.wireCounter.textContent = "#0001";
-  el.wireTag.textContent = "9f4c2a18e7b30d51";
-  el.heroFrameBadge.innerHTML = "Frame #0001<br />AEAD OK";
-  el.androidWebdavTile.setAttribute("aria-pressed", "true");
-  el.androidWebdavLabel.textContent = "READY";
-  renderDnd();
-  renderShelf();
-  renderAudits();
-  setHeroStatus("Sandbox reset to clean paired state.");
-});
+  $("pushLinkBtn").addEventListener("click", () =>
+    pushClipboard("https://github.com/ARYAN007H/Ec0/pull/40", "Android")
+  );
+  $("pushSecretBtn").addEventListener("click", () =>
+    pushClipboard("sk-proj9821ec0auditverifiedsecret1234", "Android")
+  );
 
-document.querySelectorAll("[data-bench-tab]").forEach((btn) => {
-  btn.addEventListener("click", () => renderBenchmarks(btn.dataset.benchTab));
-});
+  $("toggleDndBtn").addEventListener("click", toggleFocusDnd);
+  $("sendFileBtn").addEventListener("click", simulateQuickShare);
+  $("ringPhoneBtn").addEventListener("click", ringPhone);
 
-el.openPaletteHero.addEventListener("click", openPalette);
-el.openPaletteDemo.addEventListener("click", openPalette);
-el.paletteInput.addEventListener("input", (e) => renderPalette(e.target.value));
-el.paletteBackdrop.addEventListener("click", (e) => {
-  if (e.target === el.paletteBackdrop) closePalette();
-});
+  $("checkVfsBtn").addEventListener("click", () => runVfsCheck($("vfsPathInput").value));
+  $("vfsValidPreset").addEventListener("click", () => {
+    $("vfsPathInput").value = "/storage/emulated/0/DCIM/Camera/IMG_4821.dng";
+    runVfsCheck($("vfsPathInput").value);
+  });
+  $("vfsAttackPreset").addEventListener("click", () => {
+    $("vfsPathInput").value = "/storage/emulated/0/DCIM/../../etc/passwd";
+    runVfsCheck($("vfsPathInput").value);
+  });
 
-window.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    if (el.paletteBackdrop.classList.contains("open")) closePalette();
-    else openPalette();
-  } else if (e.key === "Escape" && el.paletteBackdrop.classList.contains("open")) {
-    closePalette();
-  }
-});
+  document.querySelectorAll("[data-bench-group]").forEach((btn) => {
+    btn.addEventListener("click", () => renderBenchmarks(btn.dataset.benchGroup));
+  });
+}
 
-// Initial render
-renderDnd();
-renderShelf();
-renderAudits();
-renderBenchmarks("crypto");
+init();
