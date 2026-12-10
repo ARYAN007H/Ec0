@@ -19,10 +19,8 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
-    "Zlib",
     "Unicode-3.0",
     "GPL-3.0-only",
-    "CC0-1.0",
 ]
 confidence-threshold = 0.8
 
