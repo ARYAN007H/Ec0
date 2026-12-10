@@ -12,11 +12,10 @@
 package ec0.core.engine.transport
 
 import ec0.core.engine.EngineEncoding.toHex
-import ec0.core.engine.crypto.Sha256
-import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 
 data class BlindRelayConfig(
     val host: String,
@@ -53,7 +52,7 @@ object BlindRelayTransport {
         val b = deviceIdB.trim().lowercase()
         val (first, second) = if (a <= b) a to b else b to a
         val input = "$ROOM_DOMAIN$first:$second".encodeToByteArray()
-        return Sha256.hash(input).toHex()
+        return MessageDigest.getInstance("SHA-256").digest(input).toHex()
     }
 
     /**
