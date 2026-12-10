@@ -6,7 +6,9 @@ no-default-features = false
 [advisories]
 version = 2
 yanked = "warn"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "Affects only nightly AVX-512 backend on curve25519-dalek 4.x; ec0 builds exclusively on stable Rust without AVX-512, and ed25519-dalek 2.2 / x25519-dalek 2.0 pin curve25519-dalek ^4." },
+]
 
 [licenses]
 version = 2
@@ -27,6 +29,7 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
