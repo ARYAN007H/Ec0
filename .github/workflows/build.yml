@@ -43,7 +43,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/zigvenv/bin/zig"
           echo "$RUNNER_TEMP/zigvenv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/zigvenv/bin/zig" version
-          cargo zigbuild --version
+          cargo-zigbuild --version
           cargo deny --version
 
       - name: Cache Rust cargo builds
