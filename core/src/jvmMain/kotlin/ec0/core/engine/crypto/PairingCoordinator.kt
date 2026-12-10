@@ -263,7 +263,7 @@ class PairingCoordinator(
                     ?: throw HandshakeSecurityException(
                         "QR pairing token already consumed or expired before CLIENT_AUTH for '$clientDeviceId'",
                     )
-                if (nowMs > removed.expiresAtMs) {
+                if (nowMs - removed.createdAtMs > qrNonceTtlMs) {
                     throw HandshakeSecurityException("QR pairing token expired before CLIENT_AUTH")
                 }
                 val pinned = pinStore.verifyOrPin(
