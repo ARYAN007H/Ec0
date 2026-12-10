@@ -79,13 +79,53 @@ compose.desktop {
     }
 }
 
-// Ensure bundled native resources (e.g. ec0d) retain +x permissions inside .deb/.rpm packages.
-tasks.matching { it.name.contains("AppResources", ignoreCase = true) }.configureEach {
+// Ensure bundled native resources (e.g. ec0d) retain +x permissions in staging & distributables.
+tasks.matching { it.name.contains("AppResources", ignoreCase = true) || it.name == "createReleaseDistributable" }.configureEach {
     doLast {
-        layout.buildDirectory.dir("compose/tmp").get().asFile
+        layout.buildDirectory.dir("compose").get().asFile
             .walkTopDown()
             .filter { it.isFile && it.name == "ec0d" }
             .forEach { it.setExecutable(true, false) }
+    }
+}
+
+// OpenJDK 17 jpackage LinuxDebBundler resets files under /opt/ec0/lib/app/resources/ to 0644.
+// Repack the generated .deb with 0755 on ec0d, a convenience /opt/ec0/bin/ec0d symlink, and
+// the systemd user service unit so `ec0d` executes cleanly on Debian/Ubuntu out of the box.
+tasks.matching { it.name == "packageReleaseDeb" }.configureEach {
+    doLast {
+        val debDir = layout.buildDirectory.dir("compose/binaries/main-release/deb").get().asFile
+        if (!debDir.isDirectory) return@doLast
+        debDir.listFiles { f -> f.isFile && f.extension == "deb" }?.forEach { debFile ->
+            val stageDir = File(debDir, ".repack-${debFile.nameWithoutExtension}")
+            stageDir.deleteRecursively()
+            fun execCmd(vararg args: String) {
+                val proc = ProcessBuilder(*args).redirectErrorStream(true).start()
+                val output = proc.inputStream.bufferedReader().readText()
+                val exit = proc.waitFor()
+                if (exit != 0) {
+                    error("Command '${args.joinToString(" ")}' failed (exit $exit): $output")
+                }
+            }
+            execCmd("dpkg-deb", "-R", debFile.absolutePath, stageDir.absolutePath)
+            val packagedEc0d = File(stageDir, "opt/ec0/lib/app/resources/ec0d")
+            if (packagedEc0d.isFile) {
+                execCmd("chmod", "0755", packagedEc0d.absolutePath)
+                val binDir = File(stageDir, "opt/ec0/bin")
+                binDir.mkdirs()
+                execCmd("ln", "-sfn", "../lib/app/resources/ec0d", File(binDir, "ec0d").absolutePath)
+            }
+            val systemdSrc = rootProject.file("packaging/systemd/ec0d.service")
+            if (systemdSrc.isFile) {
+                val unitDir = File(stageDir, "usr/lib/systemd/user")
+                unitDir.mkdirs()
+                val unitDst = File(unitDir, "ec0d.service")
+                systemdSrc.copyTo(unitDst, overwrite = true)
+                execCmd("chmod", "0644", unitDst.absolutePath)
+            }
+            execCmd("dpkg-deb", "--root-owner-group", "-b", stageDir.absolutePath, debFile.absolutePath)
+            stageDir.deleteRecursively()
+        }
     }
 }
 

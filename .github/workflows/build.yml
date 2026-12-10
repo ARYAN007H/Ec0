@@ -284,7 +284,8 @@ jobs:
           ls -lh "$DIRECT_APK" "$PLAY_AAB"
           unzip -l "$DIRECT_APK" | grep 'lib/arm64-v8a/libec0_core.so'
           unzip -l "$PLAY_AAB" | grep 'base/lib/arm64-v8a/libec0_core.so'
-          PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest/playRelease -name AndroidManifest.xml | head -n 1)
+          PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
+          test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
           echo "Verifying Play merged manifest ($PLAY_MANIFEST) has zero restricted SMS/All-Files permissions..."
           if grep -E 'READ_SMS|SEND_SMS|MANAGE_EXTERNAL_STORAGE' "$PLAY_MANIFEST"; then
             echo "ERROR: Restricted permission leaked into Play AAB merged manifest!"
