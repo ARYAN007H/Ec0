@@ -256,14 +256,14 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        // Desktop-only: System behavior (file manager integration lives in System setup & health above)
+        // System presence & invisible OS integration
         if (bridge.hasDesktopIntegration) {
-            SettingsCard("System behavior") {
+            SettingsCard("System presence & tray") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Start in background on login", style = MaterialTheme.typography.titleSmall)
+                        Text("Start silently in tray on login", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Writes ~/.config/autostart/ec0.desktop so ec0 launches silently into the system tray",
+                            "Launches ec0 --tray on desktop login with zero startup window; single-instance IPC wakes this window on demand",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -276,9 +276,9 @@ fun SettingsPanel(bridge: UiBridge) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Minimize to tray on close", style = MaterialTheme.typography.titleSmall)
+                        Text("Keep running in tray on close", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Closing the window keeps ec0 running in the system tray",
+                            "Closing the window keeps clipboard, OTP auto-type, Focus, VFS mount, and AirDrop active from the tray menu",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -288,6 +288,14 @@ fun SettingsPanel(bridge: UiBridge) {
                         onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(minimizeToTray = checked) } },
                     )
                 }
+            }
+        } else {
+            SettingsCard("Invisible system integration") {
+                Text(
+                    "ec0 works across Android without opening this window: highlight text anywhere and tap \"Send to PC\", share links or files from Chrome/Gallery straight to your Linux desktop, long-press the ec0 icon for instant actions, or add the 4 Quick Settings tiles (Clipboard sync, Send to PC, Focus sync, Lock my PC). Paired devices reconnect automatically after reboot.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

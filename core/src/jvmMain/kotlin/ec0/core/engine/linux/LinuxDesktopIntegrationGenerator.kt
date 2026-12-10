@@ -79,6 +79,24 @@ sealed class Ec0CliCommand {
         val mediaPositionSec: Long = 0L,
     ) : Ec0CliCommand()
 
+    /** Launch directly into the system tray without showing the main window (login autostart). */
+    data object LaunchTray : Ec0CliCommand()
+
+    /** Signal a running ec0 instance to bring its window to the foreground (or launch GUI). */
+    data object ShowWindow : Ec0CliCommand()
+
+    /** Signal a running ec0 instance to hide its window back to the system tray. */
+    data object HideWindow : Ec0CliCommand()
+
+    /** Signal a running ec0 instance to immediately push the current Linux clipboard to the phone. */
+    data object SyncClipboard : Ec0CliCommand()
+
+    /** Signal a running ec0 instance to ring the paired phone via Find My. */
+    data object RingPhone : Ec0CliCommand()
+
+    /** Handle an OS-dispatched `ec0://` or `ec0pair://` deep link URI. */
+    data class OpenUri(val uri: String) : Ec0CliCommand()
+
     /** Global Linux desktop shortcut trigger: pops open the Quick Command Palette in running ec0. */
     data object OpenCommandPalette : Ec0CliCommand()
 
@@ -87,7 +105,11 @@ sealed class Ec0CliCommand {
 
         fun parse(args: List<String>): Ec0CliCommand {
             if (args.isEmpty()) return LaunchGui
-            return when (val first = args[0].trim()) {
+            val first = args[0].trim()
+            if (first.startsWith("ec0://", ignoreCase = true) || first.startsWith("ec0pair://", ignoreCase = true)) {
+                return OpenUri(first)
+            }
+            return when (first) {
                 "--send", "-s" -> {
                     val paths = mutableListOf<String>()
                     var peer: String? = null
@@ -267,6 +289,11 @@ sealed class Ec0CliCommand {
                 "--version", "-v", "-V" -> Version
                 "--help", "-h", "help" -> Help
                 "--daemon", "-d" -> RunDaemon
+                "--tray", "--background" -> LaunchTray
+                "--show" -> ShowWindow
+                "--hide" -> HideWindow
+                "--sync-clipboard" -> SyncClipboard
+                "--ring-phone" -> RingPhone
                 "--status" -> DaemonStatus
                 "--auto-type-otp" -> AutoTypeOtp
                 "--command-palette", "--palette" -> OpenCommandPalette
@@ -309,33 +336,61 @@ data class InstalledDesktopFiles(
     val freedesktopEntry: File,
     val dolphinServiceMenu: File,
     val nautilusScript: File,
+    val nemoAction: File? = null,
 )
 
 /**
- * Generates and installs native Linux file-manager "AirDrop" context-menu
- * integrations for Freedesktop (`~/.local/share/applications`), KDE Dolphin
- * (`~/.local/share/kio/servicemenus`), and GNOME Files / Nautilus
- * (`~/.local/share/nautilus/scripts`).
+ * Generates and installs native Linux OS integrations so ec0 is always present
+ * wherever you work without getting in the way:
+ *   - Freedesktop `.desktop` with Dock/Dash right-click Desktop Actions & `ec0://` URL scheme
+ *   - KDE Dolphin top-level ServiceMenu (AirDrop Send)
+ *   - GNOME Files (Nautilus) AirDrop script
+ *   - Cinnamon Nemo `.nemo_action`
  */
 object LinuxDesktopIntegrationGenerator {
-    fun buildFreedesktopEntry(binaryExecPath: String = "ec0"): String =
-        """
+    fun buildFreedesktopEntry(binaryExecPath: String = "ec0"): String {
+        val safeExec = LinuxAutostartManager.validateExecPath(binaryExecPath)
+        return """
         [Desktop Entry]
         Type=Application
         Version=1.0
         Name=ec0 Continuity Hub
         GenericName=Cross-Device Continuity & AirDrop
-        Comment=Send files, mirror screen, sync clipboard, and stream Continuity Camera
-        Exec=$binaryExecPath --send %F
-        Icon=phone
+        Comment=Invisible Android-Linux continuity: AirDrop, clipboard, OTP auto-type, webcam & focus sync
+        Exec=$safeExec --send %F
+        Icon=ec0
         Terminal=false
         Categories=Network;FileTransfer;Utility;
-        MimeType=inode/directory;application/octet-stream;image/png;image/jpeg;video/mp4;text/plain;
+        MimeType=inode/directory;application/octet-stream;image/png;image/jpeg;video/mp4;text/plain;x-scheme-handler/ec0;x-scheme-handler/ec0pair;
         StartupNotify=true
-        """.trimIndent() + "\n"
+        StartupWMClass=ec0
+        Actions=CommandPalette;SyncClipboard;AutoTypeOtp;MountPhone;ToggleFocus;
 
-    fun buildDolphinServiceMenu(binaryExecPath: String = "ec0"): String =
-        """
+        [Desktop Action CommandPalette]
+        Name=Quick Command Palette
+        Exec=$safeExec --command-palette
+
+        [Desktop Action SyncClipboard]
+        Name=Sync Clipboard Now
+        Exec=$safeExec --sync-clipboard
+
+        [Desktop Action AutoTypeOtp]
+        Name=Auto-Type Latest 2FA Code
+        Exec=$safeExec --auto-type-otp
+
+        [Desktop Action MountPhone]
+        Name=Mount Phone Storage (~/Phone)
+        Exec=$safeExec --mount-vfs
+
+        [Desktop Action ToggleFocus]
+        Name=Enable Focus / Do Not Disturb
+        Exec=$safeExec --focus dnd
+        """.trimIndent() + "\n"
+    }
+
+    fun buildDolphinServiceMenu(binaryExecPath: String = "ec0"): String {
+        val safeExec = LinuxAutostartManager.validateExecPath(binaryExecPath)
+        return """
         [Desktop Entry]
         Type=Service
         X-KDE-ServiceTypes=KonqPopupMenu/Plugin
@@ -346,11 +401,13 @@ object LinuxDesktopIntegrationGenerator {
         [Desktop Action Ec0AirDropSend]
         Name=Send to Android via ec0 AirDrop
         Icon=document-send
-        Exec=$binaryExecPath --send %F
+        Exec=$safeExec --send %F
         """.trimIndent() + "\n"
+    }
 
-    fun buildNautilusScript(binaryExecPath: String = "ec0"): String =
-        """
+    fun buildNautilusScript(binaryExecPath: String = "ec0"): String {
+        val safeExec = LinuxAutostartManager.validateExecPath(binaryExecPath)
+        return """
         #!/usr/bin/env sh
         # GNOME Files (Nautilus) AirDrop integration for ec0
         set -eu
@@ -360,14 +417,30 @@ object LinuxDesktopIntegrationGenerator {
         '
             set -- ${'$'}NAUTILUS_SCRIPT_SELECTED_FILE_PATHS
             set +f
-            exec "$binaryExecPath" --send "${'$'}@"
+            exec "$safeExec" --send "${'$'}@"
         else
-            exec "$binaryExecPath" --send "${'$'}@"
+            exec "$safeExec" --send "${'$'}@"
         fi
         """.trimIndent() + "\n"
+    }
 
-    fun buildSystemdUserUnit(binaryExecPath: String = "/usr/bin/ec0"): String =
-        """
+    fun buildNemoAction(binaryExecPath: String = "ec0"): String {
+        val safeExec = LinuxAutostartManager.validateExecPath(binaryExecPath)
+        return """
+        [Nemo Action]
+        Name=Send to Android via ec0 AirDrop
+        Comment=Transfer selected files or folders over encrypted ec0 link
+        Exec=$safeExec --send %F
+        Icon-Name=document-send
+        Selection=any
+        Extensions=any;
+        Quote=double
+        """.trimIndent() + "\n"
+    }
+
+    fun buildSystemdUserUnit(binaryExecPath: String = "/usr/bin/ec0"): String {
+        val safeExec = LinuxAutostartManager.validateExecPath(binaryExecPath)
+        return """
         [Unit]
         Description=ec0 Continuity Background Daemon
         After=network-online.target graphical-session.target
@@ -375,7 +448,7 @@ object LinuxDesktopIntegrationGenerator {
 
         [Service]
         Type=simple
-        ExecStart=$binaryExecPath --daemon
+        ExecStart=$safeExec --daemon
         Restart=on-failure
         RestartSec=3s
         NoNewPrivileges=true
@@ -386,9 +459,10 @@ object LinuxDesktopIntegrationGenerator {
         [Install]
         WantedBy=default.target
         """.trimIndent() + "\n"
+    }
 
     /**
-     * Writes all three desktop integration files under [xdgDataHome] (defaults
+     * Writes all desktop integration files under [xdgDataHome] (defaults
      * to `$XDG_DATA_HOME` or `~/.local/share`) and marks the Nautilus script executable.
      */
     fun install(
@@ -398,6 +472,7 @@ object LinuxDesktopIntegrationGenerator {
         val appsDir = File(xdgDataHome, "applications").apply { mkdirs() }
         val dolphinDir = File(xdgDataHome, "kio/servicemenus").apply { mkdirs() }
         val nautilusDir = File(xdgDataHome, "nautilus/scripts").apply { mkdirs() }
+        val nemoDir = File(xdgDataHome, "nemo/actions").apply { mkdirs() }
 
         val desktopFile = File(appsDir, "ec0-airdrop.desktop")
         desktopFile.writeText(buildFreedesktopEntry(binaryExecPath))
@@ -409,10 +484,14 @@ object LinuxDesktopIntegrationGenerator {
         nautilusFile.writeText(buildNautilusScript(binaryExecPath))
         nautilusFile.setExecutable(true)
 
+        val nemoFile = File(nemoDir, "ec0-airdrop.nemo_action")
+        nemoFile.writeText(buildNemoAction(binaryExecPath))
+
         return InstalledDesktopFiles(
             freedesktopEntry = desktopFile,
             dolphinServiceMenu = dolphinFile,
             nautilusScript = nautilusFile,
+            nemoAction = nemoFile,
         )
     }
 

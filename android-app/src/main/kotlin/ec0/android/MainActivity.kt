@@ -1194,9 +1194,13 @@ class AndroidAppState(
         sendUrisOverEncryptedEngine(uris, deviceId)
     }
 
-    /** Handles validated incoming Android Share Sheet payloads (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`). */
+    /** Handles validated incoming Android Share Sheet & App Shortcut payloads. */
     fun handleSharedIntent(intent: Intent?) {
         val action = intent?.action ?: return
+        if (action == Ec0QuickShareActivity.ACTION_OPEN_TOUCHPAD) {
+            showRemoteInput.value = true
+            return
+        }
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
         val pkg = runCatching { context.packageName }.getOrDefault("ec0.android")

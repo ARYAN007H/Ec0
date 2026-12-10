@@ -359,6 +359,13 @@ class ContinuityHubController(
     private val _statusBanner = MutableStateFlow("Ready — ec0 Continuity active")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
+    private val _windowVisibilityRequest = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    val windowVisibilityRequest: StateFlow<Pair<Long, Boolean>?> = _windowVisibilityRequest.asStateFlow()
+
+    fun requestWindowVisibility(visible: Boolean) {
+        _windowVisibilityRequest.value = System.nanoTime() to visible
+    }
+
     fun postStatusNotice(message: String) {
         _statusBanner.value = message
     }
@@ -2355,8 +2362,31 @@ class ContinuityHubController(
                 buildJsonObject { put("ok", ok); put("message", _statusBanner.value) }
             }
             "open_command_palette" -> {
+                requestWindowVisibility(true)
                 triggerCommandPalette()
                 buildJsonObject { put("ok", true) }
+            }
+            "show_window" -> {
+                requestWindowVisibility(true)
+                buildJsonObject { put("ok", true) }
+            }
+            "hide_window" -> {
+                requestWindowVisibility(false)
+                buildJsonObject { put("ok", true) }
+            }
+            "sync_clipboard" -> {
+                syncLocalClipboardNow()
+                buildJsonObject { put("ok", true); put("message", _statusBanner.value) }
+            }
+            "open_uri" -> {
+                val uri = (payload["uri"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                requestWindowVisibility(true)
+                if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
+                    publishLocalBrowserTab(uri, title = "Handoff Link", mediaPositionSec = 0L)
+                } else if (uri.isNotBlank()) {
+                    _statusBanner.value = "Opened continuity link: ${uri.take(64)}"
+                }
+                buildJsonObject { put("ok", true); put("uri", uri) }
             }
             "set_focus" -> {
                 val mode = (payload["mode"] as? JsonPrimitive)?.content ?: FocusSyncProtocol.MODE_DND

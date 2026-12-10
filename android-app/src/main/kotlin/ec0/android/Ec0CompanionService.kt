@@ -987,18 +987,23 @@ class Ec0CompanionService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val serviceUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var lastNotificationPeer: String? = null
+    private var connectionObserverStarted = false
 
     override fun onCreate() {
         super.onCreate()
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
+        observeConnectionForQuietShade(host)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
+        observeConnectionForQuietShade(host)
 
         val pairUri = intent?.getStringExtra(EXTRA_PAIR_URI)?.takeIf { it.isNotBlank() }
         if (pairUri != null) {
@@ -1010,8 +1015,78 @@ class Ec0CompanionService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        serviceUiScope.cancel()
         shutdownActiveHost()
         super.onDestroy()
+    }
+
+    private fun observeConnectionForQuietShade(host: CompanionServiceHost) {
+        if (connectionObserverStarted) return
+        connectionObserverStarted = true
+        serviceUiScope.launch {
+            host.runtime.node.connectionStates.collect {
+                val peerName = connectedDesktopAlias()
+                if (peerName != lastNotificationPeer) {
+                    lastNotificationPeer = peerName
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.notify(NOTIFICATION_ID, buildCompanionNotification(peerName))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildCompanionNotification(peerName: String?): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val pushClipPi = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, Ec0QuickShareActivity::class.java).apply {
+                action = Ec0QuickShareActivity.ACTION_QUICK_PUSH_CLIPBOARD
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val lockPcPi = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, Ec0QuickShareActivity::class.java).apply {
+                action = Ec0QuickShareActivity.ACTION_QUICK_LOCK_PC
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = if (peerName != null) "Connected to $peerName" else "ec0 Continuity ready"
+        val text = if (peerName != null) {
+            "Post-quantum link active · Clipboard, AirDrop & Focus synced"
+        } else {
+            "Waiting quietly for paired PC on local network"
+        }
+
+        return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(pendingIntent)
+            .addAction(
+                Notification.Action.Builder(null, "Send Clipboard", pushClipPi).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(null, "Lock PC", lockPcPi).build(),
+            )
+            .setOngoing(true)
+            .build()
     }
 
     private fun promoteToForeground() {
@@ -1021,31 +1096,17 @@ class Ec0CompanionService : Service() {
                 val channel = NotificationChannel(
                     NOTIFICATION_CHANNEL_ID,
                     "ec0 Companion Service",
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_MIN,
                 ).apply {
-                    description = "Keeps your phone connected to your paired PC for file transfer, clipboard, and notification sync."
+                    description = "Quietly keeps your phone linked to your paired Linux PC without status-bar clutter."
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
             }
 
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-
-            val notification = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setContentTitle("ec0 companion active")
-                .setContentText("Listening for paired PC connections on local network")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentIntent(pendingIntent)
-                .setOngoing(true)
-                .build()
+            val peerName = connectedDesktopAlias()
+            lastNotificationPeer = peerName
+            val notification = buildCompanionNotification(peerName)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // Android 11+ (R): background camera capture requires the
@@ -1612,6 +1673,15 @@ class Ec0CompanionService : Service() {
                         }.getOrDefault(false)
                     }
                 }
+                Ec0TileState.focusMode = {
+                    host.runtime.node.focusSyncService.focusState.value.mode
+                }
+                Ec0TileState.toggleFocusMode = {
+                    toggleFocusModeFromSystem()
+                }
+                Ec0TileState.connectedPeerAlias = {
+                    connectedDesktopAlias()
+                }
                 return host
             }
         }
@@ -1654,6 +1724,116 @@ class Ec0CompanionService : Service() {
 
         fun pushClipboardImageFromActivity(uri: Uri, mimeHint: String? = null, isSensitive: Boolean = false) {
             activeClipboardWatcher?.pushImageUri(uri, mimeHint, isSensitive)
+        }
+
+        fun hasAnyPairedPeer(context: Context): Boolean {
+            val hostCount = activeHost?.pinnedPeers?.value?.size ?: 0
+            if (hostCount > 0) return true
+            return Ec0BootPolicy.shouldAutoStartOnBoot(File(context.applicationContext.filesDir, "ec0"))
+        }
+
+        fun connectedDesktopAlias(): String? {
+            val host = activeHost ?: return null
+            val node = host.runtime.node
+            val peer = host.pinnedPeers.value.firstOrNull { node.activeSessionFor(it.deviceId) != null }
+            return peer?.alias ?: node.activeSessions().firstOrNull()?.peerAlias
+        }
+
+        fun toggleFocusModeFromSystem(): String {
+            val host = activeHost ?: return "off"
+            val node = host.runtime.node
+            val current = node.focusSyncService.focusState.value.mode
+            val next = if (current == "off") "dnd" else "off"
+            val session = node.activeSessions().firstOrNull()
+            val updated = node.focusSyncService.setLocalFocusMode(
+                mode = next,
+                source = "quick_action",
+                session = session,
+            )
+            return updated.mode
+        }
+
+        fun sendHandoffUrlToConnectedPc(url: String): Boolean {
+            val host = activeHost ?: return false
+            val session = host.runtime.node.activeSessions().firstOrNull() ?: return false
+            val scope = activeServiceScope ?: return false
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    host.runtime.node.handoffAndProximityService.sendHandoffOpen(
+                        url = url.trim(),
+                        title = "Phone Share",
+                        session = session,
+                    )
+                }
+            }
+            return true
+        }
+
+        fun sendSharedUrisToConnectedPc(context: Context, uris: List<Uri>): Boolean {
+            val host = activeHost ?: return false
+            val node = host.runtime.node
+            val desktopId = host.pinnedPeers.value
+                .firstOrNull { node.activeSessionFor(it.deviceId) != null }
+                ?.deviceId
+                ?: node.activeSessions().firstOrNull()?.peerDeviceId
+                ?: return false
+            val scope = activeServiceScope ?: return false
+            val appCtx = context.applicationContext
+            val safeUris = uris
+                .filter { ShareIntentSanitizer.isAllowedShareUri(it.toString(), appCtx.packageName) }
+                .take(ShareIntentSanitizer.MAX_SHARE_BATCH_FILES)
+            if (safeUris.isEmpty()) return false
+
+            scope.launch(Dispatchers.IO) {
+                val resolver = appCtx.contentResolver
+                val terminalStates = setOf(
+                    ec0.core.engine.protocol.FileTransferState.COMPLETED,
+                    ec0.core.engine.protocol.FileTransferState.CANCELLED,
+                    ec0.core.engine.protocol.FileTransferState.FAILED,
+                )
+                for (uri in safeUris) {
+                    val rawName = runCatching {
+                        resolver.query(uri, null, null, null, null)?.use { c ->
+                            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+                        }
+                    }.getOrNull()
+                    val displayName = ShareIntentSanitizer.sanitizeShareFileName(
+                        rawName,
+                        fallback = "shared-${System.currentTimeMillis()}",
+                    )
+                    val stageDir = File(appCtx.cacheDir, "ec0-quickshare-${System.nanoTime()}").apply { mkdirs() }
+                    val staged = File(stageDir, displayName)
+                    var transferId: String? = null
+                    try {
+                        val input = resolver.openInputStream(uri) ?: continue
+                        input.use { src -> staged.outputStream().use { dst -> src.copyTo(dst) } }
+                        if (staged.length() <= 0L) continue
+                        val offer = node.sendFileOrDirectory(desktopId, staged)
+                        transferId = offer.transferId
+                    } catch (_: Throwable) {
+                        // Best-effort per file in share batch
+                    } finally {
+                        val activeId = transferId
+                        if (activeId == null) {
+                            runCatching { stageDir.deleteRecursively() }
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(30 * 60_000L) {
+                                    node.transfers.collect { map ->
+                                        val snap = map[activeId]
+                                        if (snap == null || snap.state in terminalStates) {
+                                            throw kotlinx.coroutines.CancellationException("terminal")
+                                        }
+                                    }
+                                }
+                                runCatching { stageDir.deleteRecursively() }
+                            }
+                        }
+                    }
+                }
+            }
+            return true
         }
 
         @Volatile

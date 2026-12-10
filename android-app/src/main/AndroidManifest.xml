@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -47,6 +48,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Zero-interruption transparent Continuity trampoline: handles Share Sheet
+             (links/text/files), Android Text Selection "Send to PC" (ACTION_PROCESS_TEXT),
+             and silent Quick Settings / App Shortcut / Notification Shade actions without
+             pulling the user out of their current app. -->
+        <activity
+            android:name=".Ec0QuickShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -57,7 +74,23 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+            <intent-filter android:label="@string/process_text_send_to_pc">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <!-- Invisible auto-start after device reboot or APK update (ONLY if paired peers exist). -->
+        <receiver
+            android:name=".Ec0BootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Find-my-phone wake screen: launched by the foreground service, shows
              over the lock screen. Never launched externally. -->
@@ -74,7 +107,7 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|camera|mediaProjection" />
 
-        <!-- A4: Quick Settings tiles (TileService is API 24+, minSdk 28). -->
+        <!-- Quick Settings tiles (Control Center–grade invisible Continuity controls). -->
         <service
             android:name=".ClipboardSyncTileService"
             android:label="Clipboard sync"
@@ -88,6 +121,26 @@
         <service
             android:name=".FindMyPcTileService"
             android:label="Lock my PC"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".FocusSyncTileService"
+            android:label="Focus sync"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".PushClipboardTileService"
+            android:label="Send to PC"
             android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
