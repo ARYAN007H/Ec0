@@ -41,5 +41,6 @@ tasks.withType<Test>().configureEach {
         showExceptions = true
         showCauses = true
         showStackTraces = true
+        showStandardStreams = true
     }
 }

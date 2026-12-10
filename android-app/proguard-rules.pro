@@ -31,6 +31,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Hybrid Rust Core JNI Bridge (`libec0_core.so`)
+-keep class ec0.core.engine.nativebridge.RustCoreBridge { *; }
+
 # Post-Quantum NIST FIPS 203 ML-KEM-768 lightweight engine
 -keep,includedescriptorclasses class org.bouncycastle.pqc.crypto.mlkem.** { *; }
 -dontwarn org.bouncycastle.**

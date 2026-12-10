@@ -9,9 +9,6 @@
 # extracted/analysis working data (lives in rea-work, not here)
 /exe-extract/
 
-# AI Studio sandbox exports (implementation plans + temp media)
-/.aistudio/
-
 # tooling
 /.zcode/
 /.idea/
@@ -25,3 +22,7 @@ local.properties
 *.log
 node_modules/
 *.class
+/rust-core/target/
+/core/src/jvmMain/resources/native/
+/android-app/src/main/jniLibs/
+

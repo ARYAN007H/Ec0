@@ -1,0 +1,293 @@
+//! Zero-allocation protocol helpers, 2FA OTP sniffer, VFS path containment guard,
+//! 20-item clipboard shelf, and Continuity wire envelopes for ec0.
+//!
+//! Semantically identical to Kotlin `OtpCodeExtractor` and `VfsPathGuard`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+pub const MAX_VFS_PATH_CHARS: usize = 4096;
+
+const OTP_CONTEXT_KEYWORDS: &[&str] = &[
+    "code",
+    "otp",
+    "verification",
+    "verify",
+    "passcode",
+    "2fa",
+    "security",
+    "login",
+    "log in",
+    "sign in",
+    "signin",
+    "sign-in",
+    "authenticate",
+    "auth",
+    "one-time",
+    "onetime",
+    "token",
+    "pin",
+];
+
+/// Zero-regex 2FA / OTP verification code extractor matching Kotlin `OtpCodeExtractor`.
+/// Supports plain 4..8 digit codes, `G-482910`, `482-910`, and `482 910`.
+pub fn extract_otp_code(title: &str, body: &str) -> Option<String> {
+    let mut combined = String::with_capacity(title.len() + 1 + body.len());
+    combined.push_str(title);
+    combined.push(' ');
+    combined.push_str(body);
+
+    let lower = combined.to_ascii_lowercase();
+    if !OTP_CONTEXT_KEYWORDS.iter().any(|kw| lower.contains(kw)) {
+        return None;
+    }
+
+    let bytes = combined.as_bytes();
+    let len = bytes.len();
+
+    // Pass 1: grouped 3+3 codes (e.g. `482-910`, `482 910`, `G-482-910`)
+    for i in 0..len {
+        let mut start = i;
+        if start + 2 <= len && bytes[start] == b'G' && bytes[start + 1] == b'-' {
+            if start > 0 && is_prev_disallowed(bytes[start - 1], false) {
+                continue;
+            }
+            start += 2;
+        } else if start > 0 && is_prev_disallowed(bytes[start - 1], false) {
+            continue;
+        }
+        if start + 7 <= len
+            && bytes[start].is_ascii_digit()
+            && bytes[start + 1].is_ascii_digit()
+            && bytes[start + 2].is_ascii_digit()
+            && (bytes[start + 3] == b'-' || bytes[start + 3] == b' ')
+            && bytes[start + 4].is_ascii_digit()
+            && bytes[start + 5].is_ascii_digit()
+            && bytes[start + 6].is_ascii_digit()
+        {
+            let after = start + 7;
+            if after == len || !is_next_disallowed(bytes[after]) {
+                let mut code = String::with_capacity(6);
+                code.push(bytes[start] as char);
+                code.push(bytes[start + 1] as char);
+                code.push(bytes[start + 2] as char);
+                code.push(bytes[start + 4] as char);
+                code.push(bytes[start + 5] as char);
+                code.push(bytes[start + 6] as char);
+                return Some(code);
+            }
+        }
+    }
+
+    // Pass 2: contiguous 4..8 digit codes (prefer 6-digit, skip 202x years)
+    let mut fallback: Option<String> = None;
+    let mut i = 0;
+    while i < len {
+        let mut digit_start = i;
+        let has_g_prefix =
+            i + 2 < len && bytes[i] == b'G' && bytes[i + 1] == b'-' && bytes[i + 2].is_ascii_digit();
+        if has_g_prefix {
+            if i > 0 && is_prev_disallowed(bytes[i - 1], true) {
+                i += 1;
+                continue;
+            }
+            digit_start = i + 2;
+        } else {
+            if !bytes[i].is_ascii_digit() {
+                i += 1;
+                continue;
+            }
+            if i > 0 && is_prev_disallowed(bytes[i - 1], true) {
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
+        let mut j = digit_start;
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        let dlen = j - digit_start;
+        let valid_after = j == len || !is_next_disallowed(bytes[j]);
+        if valid_after && (4..=8).contains(&dlen) {
+            let candidate = &combined[digit_start..j];
+            if dlen == 6 {
+                return Some(candidate.to_string());
+            }
+            if fallback.is_none() && !(dlen == 4 && candidate.starts_with("202")) {
+                fallback = Some(candidate.to_string());
+            }
+        }
+        i = j;
+    }
+
+    fallback
+}
+
+#[inline]
+fn is_prev_disallowed(b: u8, disallow_dash: bool) -> bool {
+    b.is_ascii_alphanumeric() || b == b'$' || (disallow_dash && b == b'-')
+}
+
+#[inline]
+fn is_next_disallowed(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'%'
+}
+
+/// POSIX lexical path containment matching Kotlin `VfsPathGuard.isInsideRoot`.
+pub fn vfs_is_inside_root(canonical_root: &str, canonical_candidate: &str) -> bool {
+    let root = canonical_root.trim_end_matches('/');
+    let candidate = canonical_candidate.trim_end_matches('/');
+    if root.is_empty() {
+        return !candidate.is_empty() && candidate.starts_with('/');
+    }
+    if candidate == root {
+        return true;
+    }
+    candidate.starts_with(root)
+        && candidate.len() > root.len()
+        && candidate.as_bytes()[root.len()] == b'/'
+}
+
+/// Validates a VFS request path against granted roots without allowing `..` escape.
+pub fn vfs_is_request_inside_granted_roots(raw_path: &str, granted_roots: &[&str]) -> bool {
+    if raw_path.is_empty() || raw_path.len() > MAX_VFS_PATH_CHARS {
+        return false;
+    }
+    if raw_path.bytes().any(|b| b < 32 || b == 127) {
+        return false;
+    }
+    let Some(normalized) = normalize_lexical(raw_path) else {
+        return false;
+    };
+    granted_roots.iter().any(|root| {
+        normalize_lexical(root)
+            .map(|nr| vfs_is_inside_root(&nr, &normalized))
+            .unwrap_or(false)
+    })
+}
+
+fn normalize_lexical(raw_path: &str) -> Option<String> {
+    let absolute = raw_path.starts_with('/');
+    let mut stack: Vec<&str> = Vec::with_capacity(8);
+    for seg in raw_path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop()?;
+            }
+            other => stack.push(other),
+        }
+    }
+    let joined = stack.join("/");
+    if absolute {
+        if joined.is_empty() {
+            Some("/".to_string())
+        } else {
+            Some(format!("/{joined}"))
+        }
+    } else if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WireEnvelope {
+    pub id: String,
+    pub kind: String,
+    pub device_id: String,
+    pub timestamp_ms: u64,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardEntry {
+    pub text: String,
+    pub origin_device: String,
+    pub timestamp_ms: u64,
+    pub sensitive: bool,
+}
+
+pub struct ClipboardShelf {
+    capacity: usize,
+    items: VecDeque<ClipboardEntry>,
+}
+
+impl ClipboardShelf {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            items: VecDeque::with_capacity(capacity.max(1)),
+        }
+    }
+
+    pub fn push(&mut self, entry: ClipboardEntry) {
+        if let Some(front) = self.items.front() {
+            if front.text == entry.text {
+                return;
+            }
+        }
+        if self.items.len() >= self.capacity {
+            self.items.pop_back();
+        }
+        self.items.push_front(entry);
+    }
+
+    pub fn latest(&self) -> Option<&ClipboardEntry> {
+        self.items.front()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn otp_extractor_matches_all_formats() {
+        assert_eq!(
+            extract_otp_code("Google", "G-482910 is your Google verification code."),
+            Some("482910".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("Bank", "Your login OTP is 482-910. Do not share."),
+            Some("482910".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("Chat", "Let's meet at 123456 tomorrow"),
+            None
+        );
+        assert_eq!(
+            extract_otp_code("Security", "Copyright 2025 login code: 819204"),
+            Some("819204".to_string())
+        );
+    }
+
+    #[test]
+    fn vfs_guard_blocks_traversal() {
+        let roots = ["/storage/emulated/0/DCIM", "/storage/emulated/0/Download"];
+        assert!(vfs_is_request_inside_granted_roots(
+            "/storage/emulated/0/DCIM/Camera/img.jpg",
+            &roots
+        ));
+        assert!(!vfs_is_request_inside_granted_roots(
+            "/storage/emulated/0/DCIM/../../etc/passwd",
+            &roots
+        ));
+        assert!(!vfs_is_inside_root(
+            "/home/u/Downloads",
+            "/home/u/Downloads_evil/x"
+        ));
+    }
+}

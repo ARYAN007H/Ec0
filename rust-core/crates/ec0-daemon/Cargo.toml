@@ -1,0 +1,15 @@
+[package]
+name = "ec0-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ec0d"
+path = "src/main.rs"
+
+[dependencies]
+ec0-crypto = { path = "../ec0-crypto" }
+ec0-engine = { path = "../ec0-engine" }
+ec0-protocol = { path = "../ec0-protocol" }
+tokio.workspace = true

@@ -34,6 +34,7 @@ package ec0.core.engine.crypto
 import ec0.core.engine.EngineConstants
 import ec0.core.engine.HkdfSha256
 import ec0.core.engine.SessionKeyMaterial
+import ec0.core.engine.nativebridge.RustCoreBridge
 import java.security.GeneralSecurityException
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
@@ -67,7 +68,7 @@ object AeadFrameCodec {
 
     /**
      * Raw RFC 8439 §2.8 AEAD encryption (`ciphertext || 16B tag`).
-     * Directly testable against RFC 8439 §2.8.2 test vectors.
+     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA.
      */
     fun encryptRaw(
         key32: ByteArray,
@@ -81,24 +82,36 @@ object AeadFrameCodec {
         require(nonce12.size == EngineConstants.AEAD_NONCE_BYTES) {
             "ChaCha20-Poly1305 nonce must be 12 bytes (got ${nonce12.size})"
         }
-        return try {
-            val cipher = Cipher.getInstance(JCA_ALGORITHM)
-            cipher.init(
-                Cipher.ENCRYPT_MODE,
-                SecretKeySpec(key32, KEY_ALGORITHM),
-                IvParameterSpec(nonce12),
-            )
-            if (aad.isNotEmpty()) {
-                cipher.updateAAD(aad)
-            }
-            cipher.doFinal(plaintext)
-        } catch (e: GeneralSecurityException) {
-            throw AeadSecurityException("ChaCha20-Poly1305 encryption failed", e)
+        if (RustCoreBridge.isNativeAvailable) {
+            return RustCoreBridge.aeadEncryptRaw(key32, nonce12, aad, plaintext)
+                ?: throw AeadSecurityException("Native Rust ChaCha20-Poly1305 encryption failed")
         }
+        return encryptRawJvm(key32, nonce12, aad, plaintext)
+    }
+
+    internal fun encryptRawJvm(
+        key32: ByteArray,
+        nonce12: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray = try {
+        val cipher = Cipher.getInstance(JCA_ALGORITHM)
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(key32, KEY_ALGORITHM),
+            IvParameterSpec(nonce12),
+        )
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
+        cipher.doFinal(plaintext)
+    } catch (e: GeneralSecurityException) {
+        throw AeadSecurityException("ChaCha20-Poly1305 encryption failed", e)
     }
 
     /**
      * Raw RFC 8439 §2.8 AEAD decryption. Throws [AeadSecurityException] on tag mismatch.
+     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA.
      */
     fun decryptRaw(
         key32: ByteArray,
@@ -117,20 +130,31 @@ object AeadFrameCodec {
                 "Ciphertext shorter than Poly1305 tag (${ciphertextWithTag.size} bytes)",
             )
         }
-        return try {
-            val cipher = Cipher.getInstance(JCA_ALGORITHM)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                SecretKeySpec(key32, KEY_ALGORITHM),
-                IvParameterSpec(nonce12),
-            )
-            if (aad.isNotEmpty()) {
-                cipher.updateAAD(aad)
-            }
-            cipher.doFinal(ciphertextWithTag)
-        } catch (e: GeneralSecurityException) {
-            throw AeadSecurityException("ChaCha20-Poly1305 authentication tag verification failed", e)
+        if (RustCoreBridge.isNativeAvailable) {
+            return RustCoreBridge.aeadDecryptRaw(key32, nonce12, aad, ciphertextWithTag)
+                ?: throw AeadSecurityException("ChaCha20-Poly1305 authentication tag verification failed")
         }
+        return decryptRawJvm(key32, nonce12, aad, ciphertextWithTag)
+    }
+
+    internal fun decryptRawJvm(
+        key32: ByteArray,
+        nonce12: ByteArray,
+        aad: ByteArray,
+        ciphertextWithTag: ByteArray,
+    ): ByteArray = try {
+        val cipher = Cipher.getInstance(JCA_ALGORITHM)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(key32, KEY_ALGORITHM),
+            IvParameterSpec(nonce12),
+        )
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
+        cipher.doFinal(ciphertextWithTag)
+    } catch (e: GeneralSecurityException) {
+        throw AeadSecurityException("ChaCha20-Poly1305 authentication tag verification failed", e)
     }
 
     /**

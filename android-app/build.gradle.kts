@@ -83,6 +83,7 @@ android {
                 "kotlin-tooling-metadata.json",
                 "google/protobuf/**",
                 "**/*.proto",
+                "native/**",
             )
         }
     }
