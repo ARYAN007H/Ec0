@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ec0 — Post-Quantum Android to Linux Continuity</title>
+  <meta name="description" content="Production Hybrid Rust + Kotlin Continuity suite for Android and Linux with FIPS 203 ML-KEM-768, ChaCha20-Poly1305 AEAD, and interactive 3-way verified CI benchmarks." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand-mark" aria-label="ec0 home">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <rect x="2" y="3" width="7" height="10" rx="1.8" stroke="currentColor" stroke-width="1.6" />
+            <rect x="9.5" y="5.2" width="4.5" height="7.8" rx="1.2" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+        </span>
+        <span>ec0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demo">Live Demo</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#tradeoffs">Trade-offs</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="themeToggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">Daylight</button>
+        <a class="btn btn-primary" href="https://github.com/ARYAN007H/Ec0/pull/40" target="_blank" rel="noopener noreferrer">View PR #40</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <p class="eyebrow">Post-Quantum Android ↔ Linux Continuity</p>
+          <h1>Continuity that stays invisible until you need it.</h1>
+          <p class="hero-lead">
+            ec0 pairs your Android phone and Linux workstation with a compiled Rust cryptographic core
+            (NIST FIPS 203 ML-KEM-768 + ChaCha20-Poly1305) and a 2.74 MB resident daemon beneath a native
+            Jetpack Compose interface.
+          </p>
+          <div class="hero-cta-row">
+            <a href="#demo" class="btn btn-primary btn-lg">Try Interactive Demo</a>
+            <a href="#benchmarks" class="btn btn-secondary btn-lg">Inspect 3-Way Benchmarks</a>
+            <button id="openPaletteHero" class="btn btn-ghost" type="button">Command Palette (Ctrl+K)</button>
+          </div>
+          <div class="hero-kpi-strip" aria-label="Measured Hybrid Highlights">
+            <div class="kpi-item">
+              <div class="kpi-value">459.4 MB/s</div>
+              <div class="kpi-label">ChaCha20-Poly1305 AEAD</div>
+              <div class="kpi-sub">4.98× faster than JVM JCA</div>
+            </div>
+            <div class="kpi-item">
+              <div class="kpi-value">2.74 MB</div>
+              <div class="kpi-label">ec0d Idle Background RSS</div>
+              <div class="kpi-sub">1.16 ms cold start on Linux</div>
+            </div>
+            <div class="kpi-item">
+              <div class="kpi-value">274.0 µs</div>
+              <div class="kpi-label">FIPS 203 ML-KEM-768</div>
+              <div class="kpi-sub">3.04× faster than BouncyCastle</div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="session-card" aria-label="Live Paired Session Preview">
+          <div class="session-card-head">
+            <span class="session-title">Paired Local Link</span>
+            <span class="session-cipher">ML-KEM-768 + X25519</span>
+          </div>
+          <div class="session-body">
+            <div class="peer-pair">
+              <div>
+                <div class="peer-box-name">Pixel 9 Pro</div>
+                <div class="peer-box-meta">Android 15 · arm64-v8a</div>
+              </div>
+              <div class="peer-link-arrow" id="heroFrameBadge">Frame #0001<br />AEAD OK</div>
+              <div style="text-align: right;">
+                <div class="peer-box-name">ThinkPad Linux</div>
+                <div class="peer-box-meta">ec0d 572 KB · Compose</div>
+              </div>
+            </div>
+
+            <div class="sas-strip">
+              <div>
+                <div class="sas-label">Role-Symmetric Safety Number (ec0-sas-v1)</div>
+                <div class="sas-code" id="heroSasCode">4821 · 9043 · 1178 · 6502</div>
+              </div>
+              <button id="copySasBtn" class="btn btn-ghost" type="button">Copy</button>
+            </div>
+
+            <div class="hero-quick-grid">
+              <button id="heroSendOtpBtn" class="btn btn-secondary" type="button">Trigger 2FA OTP Sync</button>
+              <button id="heroToggleDndBtn" class="btn btn-secondary" type="button">Toggle Focus DND</button>
+            </div>
+
+            <div class="hero-status-line" id="heroStatusLine">
+              Ready — libec0_core.so active (461 KB Linux / 427 KB Android)
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="eyebrow">Interactive Continuity Sandbox</p>
+            <h2 class="section-title">Test the real protocol rules right in your browser.</h2>
+            <p class="section-desc">
+              Every action below runs ec0's exact zero-regex 2FA OTP sniffer, sensitive clipboard scrubber,
+              20-item shelf, Focus DND state sync, and VFS path containment guard between Android and Linux.
+            </p>
+          </div>
+          <button id="openPaletteDemo" class="btn btn-secondary" type="button">Open Command Palette (Ctrl+K)</button>
+        </div>
+
+        <div class="sandbox-toolbar">
+          <div class="wire-telemetry">
+            <span>Tunnel: <strong>ChaCha20-Poly1305</strong></span>
+            <span>Counter: <strong id="wireCounter">#0001</strong></span>
+            <span>Last Poly1305 Tag: <strong id="wireTag">9f4c2a18e7b30d51</strong></span>
+            <span>Focus DND: <strong id="wireDndState">Off</strong></span>
+          </div>
+          <button id="resetDemoBtn" class="btn btn-ghost" type="button">Reset Sandbox</button>
+        </div>
+
+        <div class="sandbox-grid">
+          <!-- Android Phone Pane -->
+          <div class="device-pane" aria-label="Android Phone Simulator">
+            <div class="pane-head">
+              <div>
+                <div class="pane-title">Android Phone</div>
+                <div class="pane-meta">Jetpack Compose + libec0_core.so (427 KB)</div>
+              </div>
+              <span class="pane-meta">Quick Settings</span>
+            </div>
+
+            <div class="tile-row">
+              <button id="androidDndTile" class="qs-tile" type="button" aria-pressed="false">
+                <span class="qs-tile-label">Focus / DND</span>
+                <span class="qs-tile-state" id="androidDndLabel">OFF</span>
+              </button>
+              <button id="androidWebdavTile" class="qs-tile" type="button" aria-pressed="true">
+                <span class="qs-tile-label">VFS Mount</span>
+                <span class="qs-tile-state" id="androidWebdavLabel">READY</span>
+              </button>
+            </div>
+
+            <div class="sub-block">
+              <div class="sub-label">Send Notification or Clipboard from Phone</div>
+              <form id="androidComposerForm" class="composer-box">
+                <input
+                  id="androidMessageInput"
+                  class="composer-input"
+                  type="text"
+                  placeholder="Type text or a 2FA message (e.g. G-482910 verification code)..."
+                  aria-label="Android clipboard or notification message"
+                />
+                <button class="btn btn-primary" type="submit">Send</button>
+              </form>
+              <div class="preset-row">
+                <button class="preset-btn" type="button" data-preset="google-otp">Google 2FA (G-482910)</button>
+                <button class="preset-btn" type="button" data-preset="bank-otp">Bank OTP (739-204)</button>
+                <button class="preset-btn" type="button" data-preset="snippet">Shell Snippet</button>
+                <button class="preset-btn" type="button" data-preset="secret">API Token (Scrubbed)</button>
+              </div>
+            </div>
+
+            <div class="sub-block">
+              <div class="sub-label">Encrypted File Drop &amp; VFS Path Guard (~/Ec0-Phone)</div>
+              <div class="preset-row">
+                <button class="preset-btn" type="button" data-vfs="/storage/emulated/0/DCIM/Camera/RAW_IMG_4821.dng" data-size="18.4 MB">Send RAW_IMG_4821.dng</button>
+                <button class="preset-btn" type="button" data-vfs="/storage/emulated/0/Download/Architecture_Spec.pdf" data-size="2.1 MB">Send Architecture_Spec.pdf</button>
+                <button class="preset-btn danger" type="button" data-vfs="/storage/emulated/0/DCIM/../../etc/passwd" data-size="0 B">Test Attack (../../etc/passwd)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Linux Workstation Pane -->
+          <div class="device-pane" aria-label="Linux Workstation Simulator">
+            <div class="pane-head">
+              <div>
+                <div class="pane-title">Linux Workstation</div>
+                <div class="pane-meta">ec0d (2.74 MB RSS) + Compose HUD</div>
+              </div>
+              <button id="linuxDndBtn" class="btn btn-ghost" type="button">Focus DND: Off</button>
+            </div>
+
+            <div id="linuxOtpHud" class="otp-hud" role="status" aria-live="polite">
+              <div>
+                <div class="otp-meta" id="otpHudSource">2FA Code Detected · Auto-expiring in <span class="mono" id="otpCountdown">60s</span></div>
+                <div class="otp-code-val" id="otpHudCode">482910</div>
+              </div>
+              <div class="otp-actions">
+                <button id="otpCopyBtn" class="btn btn-primary" type="button">Copy</button>
+                <button id="otpAutoTypeBtn" class="btn btn-secondary" type="button">Auto-Type</button>
+                <button id="otpDismissBtn" class="btn btn-ghost" type="button">Dismiss</button>
+              </div>
+            </div>
+
+            <div class="sub-block">
+              <div class="sub-label">Universal Clipboard Shelf (<span id="shelfCount">2</span> / 20)</div>
+              <div id="clipboardShelfList" class="shelf-list"></div>
+            </div>
+
+            <div class="sub-block">
+              <div class="sub-label">VFS Guard &amp; Encrypted Frame Audit Log</div>
+              <div id="wireAuditList" class="audit-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="eyebrow">Verified 3-Way CI Benchmarks</p>
+            <h2 class="section-title">Pure Kotlin vs. Pure Rust vs. Production Hybrid.</h2>
+            <p class="section-desc" id="benchGroupSummary">
+              Every single figure below is taken directly from green GitHub Actions CI runs—including where
+              Pure Rust stays smaller or Hybrid carries JNI/JRE trade-offs.
+            </p>
+          </div>
+          <div class="tab-bar" role="tablist" aria-label="Benchmark categories">
+            <button class="tab-btn" role="tab" aria-selected="true" data-bench-tab="crypto">Crypto &amp; Protocol</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-bench-tab="footprint">Daemon RAM &amp; Startup</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-bench-tab="packages">Package &amp; APK Sizes</button>
+          </div>
+        </div>
+
+        <div class="legend-strip">
+          <div class="legend-items">
+            <span class="legend-item"><span class="swatch" style="background: var(--kotlin);"></span>Pure Kotlin (PR #40 Baseline)</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--hybrid);"></span>Hybrid Rust Core + Kotlin UI (PR #40 Production)</span>
+            <span class="legend-item"><span class="swatch" style="background: var(--rust);"></span>Pure Rust Experiment (PR #41)</span>
+          </div>
+          <span class="mono" style="font-size: 12px; color: var(--text-3);">Runner: GitHub ubuntu-latest (x86_64)</span>
+        </div>
+
+        <div id="benchGrid" class="bench-grid"></div>
+
+        <div class="provenance-bar">
+          <span>All builds &amp; measurements verified on GitHub Actions CI (no synthetic estimates):</span>
+          <div class="provenance-links">
+            <a href="https://github.com/ARYAN007H/Ec0/actions/runs/48584709621" target="_blank" rel="noopener noreferrer">Pure Kotlin #48584709621</a>
+            <a href="https://github.com/ARYAN007H/Ec0/actions/runs/48601484819" target="_blank" rel="noopener noreferrer">Pure Rust #48601484819</a>
+            <a href="https://github.com/ARYAN007H/Ec0/actions/runs/48621929418" target="_blank" rel="noopener noreferrer">Production Hybrid #48621929418</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="eyebrow">Production Hybrid Architecture</p>
+            <h2 class="section-title">Rust where speed and memory matter. Kotlin where the OS lives.</h2>
+            <p class="section-desc">
+              Both implementations share byte-for-byte wire compatibility (verified in CI with bidirectional
+              Rust ↔ BouncyCastle FIPS 203 ML-KEM-768 cross-encapsulation tests).
+            </p>
+          </div>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-layer">
+            <div class="arch-layer-head">
+              <h3>Compiled Rust Core (`rust-core/`)</h3>
+              <span class="arch-tag">LTO=fat · Stripped</span>
+            </div>
+            <div class="crate-list">
+              <div class="crate-row">
+                <div class="crate-name">ec0-crypto</div>
+                <div class="crate-desc">NIST FIPS 203 ML-KEM-768, X25519, Ed25519, RFC 8439 ChaCha20-Poly1305 AEAD, HKDF-SHA256, zeroized key buffers, and `ec0-sas-v1` Safety Numbers.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">ec0-protocol</div>
+                <div class="crate-desc">Zero-regex 2FA OTP sniffer, lexical VFS path traversal guard, 20-item clipboard shelf ring buffer, and wire envelope codecs.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">ec0-ffi → libec0_core.so</div>
+                <div class="crate-desc">JNI shared library (461 KB Linux x86_64, 427 KB Android arm64-v8a) loaded automatically by `RustCoreBridge` with transparent JVM fallback.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">ec0-daemon → ec0d</div>
+                <div class="crate-desc">572 KB standalone Tokio Linux background daemon running loopback WebDAV (`~/Ec0-Phone`) and Unix IPC in 2.74 MB idle RAM.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-layer">
+            <div class="arch-layer-head">
+              <h3>Native Kotlin &amp; Compose Layer</h3>
+              <span class="arch-tag">Android + Linux Desktop</span>
+            </div>
+            <div class="crate-list">
+              <div class="crate-row">
+                <div class="crate-name">RustCoreBridge.kt + PostQuantumKem + AeadFrameCodec</div>
+                <div class="crate-desc">Routes hot cryptographic paths into `libec0_core.so` over JNI while preserving ProGuard/R8 rules and graceful pure-JVM fallback on unsupported ABIs.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">ui/ (Compose Multiplatform)</div>
+                <div class="crate-desc">Shared Monochrome Studio UI across Linux and Android with Command Palette (`Ctrl+K`), Floating 2FA OTP HUD, and Clipboard Shelf.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">android-app/ (First-Class Android OS APIs)</div>
+                <div class="crate-desc">Direct native bindings for CameraX QR pairing, MediaProjection screen casting, BiometricPrompt hardware unlock, NotificationListenerService, Quick Settings Tiles, and Share Sheet.</div>
+              </div>
+              <div class="crate-row">
+                <div class="crate-name">desktop/ (Linux Packages)</div>
+                <div class="crate-desc">ProGuard-shrunk `.deb`, `.rpm`, and `.AppImage` shipping `ec0` UI + `ec0d` daemon so background Continuity never needs a resident JVM.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tradeoffs">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="eyebrow">Honest Engineering Trade-offs</p>
+            <h2 class="section-title">No silver bullets—here is exactly what each architecture wins and gives up.</h2>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th>Pure Kotlin (PR #40 Baseline)</th>
+                <th>Pure Rust (PR #41 Experiment)</th>
+                <th class="col-hybrid">Hybrid Rust + Kotlin (Production)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>AEAD &amp; PQ Crypto Speed</td>
+                <td>92.2 MB/s AEAD · 833.6 µs ML-KEM-768 on JVM.</td>
+                <td>398.3 MB/s AEAD · 503.2 µs full PQ handshake (incl. X25519 + Ed25519).</td>
+                <td class="col-hybrid"><strong>459.4 MB/s AEAD (4.98×)</strong> · <strong>274.0 µs ML-KEM-768 (3.04×)</strong> via Rust JNI.</td>
+              </tr>
+              <tr>
+                <td>Idle Linux Background RAM</td>
+                <td>~110–145 MB RSS (resident JVM + Skiko tray process).</td>
+                <td>4.43 MB RSS (`ec0 --daemon` single binary).</td>
+                <td class="col-hybrid"><strong>2.74 MB RSS</strong> via headless `ec0d`; Compose JVM only runs while settings UI is open.</td>
+              </tr>
+              <tr>
+                <td>Linux AppImage Size</td>
+                <td>54.37 MB (jlink JRE + Skiko).</td>
+                <td><strong>3.38 MB CI zip (3.9 MB raw)</strong> — clearest Pure Rust win.</td>
+                <td class="col-hybrid">54.84 MB (+0.47 MB for `libec0_core.so` + `ec0d`; keeps bundled JRE for GUI).</td>
+              </tr>
+              <tr>
+                <td>Android Release APK</td>
+                <td>8.7 MB raw (4.72 MB CI zip).</td>
+                <td>4.0 MB raw (2.05 MB CI zip) — lacks Compose &amp; CameraX.</td>
+                <td class="col-hybrid">9.1 MB raw (+427 KB for `arm64-v8a/libec0_core.so`) with full Android OS APIs.</td>
+              </tr>
+              <tr>
+                <td>Android OS Integration</td>
+                <td>Native CameraX, BiometricPrompt, Quick Settings, Share Sheet, Compose.</td>
+                <td>Requires manual JNI shims for CameraX, MediaProjection, and Material You UI.</td>
+                <td class="col-hybrid"><strong>100% native Android &amp; Compose</strong> with zero JNI UI compromises.</td>
+              </tr>
+              <tr>
+                <td>Build Complexity</td>
+                <td>Single Gradle toolchain.</td>
+                <td>Single Cargo toolchain + Android NDK shell.</td>
+                <td class="col-hybrid">Cargo + Android NDK + Gradle (automated &amp; cached in CI).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>ec0 — GPL-3.0-only · Production Hybrid Rust Core + Kotlin Multiplatform Suite</span>
+      <span class="mono">PR #40 (Hybrid) · PR #41 (Pure Rust Archive)</span>
+    </div>
+  </footer>
+
+  <!-- Command Palette Modal -->
+  <div id="paletteBackdrop" class="palette-backdrop" role="dialog" aria-modal="true" aria-label="ec0 Command Palette">
+    <div class="palette-dialog">
+      <input
+        id="paletteInput"
+        class="palette-input"
+        type="text"
+        placeholder="Type a Continuity command (e.g. OTP, DND, VFS, Safety Number)..."
+        aria-label="Filter Continuity commands"
+      />
+      <div id="paletteList" class="palette-list"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/web/app.js"></script>
+</body>
+</html>
