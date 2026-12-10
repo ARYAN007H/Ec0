@@ -47,7 +47,6 @@ jobs:
           mkdir -p bench-results
           ./target/release/ec0-bench | tee bench-results/rust-bench.json
 
-          # Measure cold-start time (10 runs median of `ec0 --help`)
           python3 - <<'PY' | tee bench-results/rust-runtime.json
           import json, os, statistics, subprocess, time
 
@@ -57,7 +56,6 @@ jobs:
               subprocess.run(["./target/release/ec0", "--help"], stdout=subprocess.DEVNULL, check=True)
               times_ms.append((time.perf_counter() - t0) * 1000.0)
 
-          # Measure headless daemon idle RSS
           p = subprocess.Popen(["./target/release/ec0", "--daemon"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
           time.sleep(0.6)
           rss_kb = 0
@@ -162,16 +160,20 @@ jobs:
           (cd dist && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sort | xargs sha256sum > SHA256SUMS.txt)
           ls -lh dist/deb/ dist/rpm/ dist/appimage/
 
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
-
       - name: Cross-compile Pure Rust Android library (arm64-v8a libec0_android.so)
         run: |
+          set -euo pipefail
           NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
-          echo "Using NDK: $NDK_PATH"
-          ANDROID_NDK_HOME="$NDK_PATH" cargo ndk -t arm64-v8a -p 28 \
-            -o android-shell/app/src/main/jniLibs \
-            build --release -p ec0-android
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using NDK toolchain: $TOOLCHAIN"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build --release --target aarch64-linux-android -p ec0-android
+          mkdir -p android-shell/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libec0_android.so \
+             android-shell/app/src/main/jniLibs/arm64-v8a/libec0_android.so
           ls -lh android-shell/app/src/main/jniLibs/arm64-v8a/libec0_android.so
 
       - name: Setup JDK 17 & Gradle for ultra-thin Android APK shell
