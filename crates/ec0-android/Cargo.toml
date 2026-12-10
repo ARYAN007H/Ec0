@@ -1,0 +1,22 @@
+[package]
+name = "ec0-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ec0_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ec0-crypto.workspace = true
+ec0-protocol.workspace = true
+ec0-engine.workspace = true
+ec0-ui.workspace = true
+egui.workspace = true
+jni.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
+android-activity.workspace = true

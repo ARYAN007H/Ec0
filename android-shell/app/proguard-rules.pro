@@ -1,0 +1,5 @@
+-keep class ec0.android.RustBridge { *; }
+-keep class ec0.android.Ec0BootReceiver { *; }
+-keep class ec0.android.Ec0QuickShareActivity { *; }
+-keep class ec0.android.Ec0CompanionService { *; }
+-keep class ec0.android.Ec0TileServices$* { *; }

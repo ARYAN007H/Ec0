@@ -1,58 +1,227 @@
-name: build
+name: rust-build-and-bench
 
 on:
   push:
-    branches: [main]
+    branches: [main, experiment/pure-rust-port]
   pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  build-linux-and-android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: JDK 17
+      - name: Install Linux GUI & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libssl-dev libgtk-3-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libdbus-1-dev libwayland-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            rpm fakeroot dpkg-dev
+
+      - name: Setup Rust stable + Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run all Rust workspace unit & async tests
+        run: |
+          cargo test --workspace -- --nocapture
+          cargo test -p ec0-android --lib -- --nocapture
+
+      - name: Build optimized Release Linux binary (LTO=fat, stripped)
+        run: |
+          cargo build --release -p ec0-desktop -p ec0-bench
+          ls -lh target/release/ec0 target/release/ec0-bench
+
+      - name: Run Rust Benchmarks, Cold Start & Daemon Idle RSS
+        run: |
+          mkdir -p bench-results
+          ./target/release/ec0-bench | tee bench-results/rust-bench.json
+
+          python3 - <<'PY' | tee bench-results/rust-runtime.json
+          import json, os, statistics, subprocess, time
+
+          times_ms = []
+          for _ in range(10):
+              t0 = time.perf_counter()
+              subprocess.run(["./target/release/ec0", "--help"], stdout=subprocess.DEVNULL, check=True)
+              times_ms.append((time.perf_counter() - t0) * 1000.0)
+
+          p = subprocess.Popen(["./target/release/ec0", "--daemon"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+          time.sleep(0.6)
+          rss_kb = 0
+          try:
+              with open(f"/proc/{p.pid}/status") as f:
+                  for line in f:
+                      if line.startswith("VmRSS:"):
+                          rss_kb = int(line.split()[1])
+                          break
+          finally:
+              p.terminate()
+              p.wait(timeout=5)
+
+          bin_bytes = os.path.getsize("./target/release/ec0")
+          out = {
+              "linux_binary_bytes": bin_bytes,
+              "linux_binary_mb": round(bin_bytes / (1024 * 1024), 2),
+              "cold_start_median_ms": round(statistics.median(times_ms), 2),
+              "daemon_idle_rss_kb": rss_kb,
+              "daemon_idle_rss_mb": round(rss_kb / 1024.0, 2),
+          }
+          print(json.dumps(out, indent=2))
+          PY
+
+      - name: Package Native Linux .deb, .rpm, and .AppImage
+        run: |
+          set -euo pipefail
+          mkdir -p dist/deb dist/rpm dist/appimage
+
+          # 1) Build .deb
+          DEB_ROOT="$RUNNER_TEMP/ec0_1.0.0_amd64"
+          rm -rf "$DEB_ROOT"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+          cp target/release/ec0 "$DEB_ROOT/usr/bin/ec0"
+          chmod 0755 "$DEB_ROOT/usr/bin/ec0"
+          cp assets/ec0.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          cat <<'DESK' > "$DEB_ROOT/usr/share/applications/ec0.desktop"
+          [Desktop Entry]
+          Type=Application
+          Name=ec0
+          Comment=Pure Rust Android to Linux Continuity Suite
+          Exec=/usr/bin/ec0 %u
+          Icon=ec0
+          Terminal=false
+          Categories=Network;Utility;
+          StartupWMClass=ec0
+          MimeType=x-scheme-handler/ec0;x-scheme-handler/ec0pair;
+          DESK
+          cat <<'CTRL' > "$DEB_ROOT/DEBIAN/control"
+          Package: ec0
+          Version: 1.0.0
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: ARYAN007H <ARYAN007H@users.noreply.github.com>
+          Description: Pure Rust Android to Linux Continuity Suite
+          CTRL
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" dist/deb/ec0_1.0.0-rust_amd64.deb
+
+          # 2) Build .rpm
+          RPM_TOP="$RUNNER_TEMP/rpmbuild"
+          rm -rf "$RPM_TOP"
+          mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat <<'SPEC' > "$RPM_TOP/SPECS/ec0.spec"
+          Name: ec0
+          Version: 1.0.0
+          Release: 1
+          Summary: Pure Rust Android to Linux Continuity Suite
+          License: GPL-3.0-only
+          %description
+          Pure Rust Android to Linux Continuity Suite
+          %install
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/icons/hicolor/256x256/apps
+          cp %{_sourcedir}/ec0 %{buildroot}/usr/bin/ec0
+          cp %{_sourcedir}/ec0.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/ec0.png
+          %files
+          /usr/bin/ec0
+          /usr/share/icons/hicolor/256x256/apps/ec0.png
+          SPEC
+          cp target/release/ec0 "$RPM_TOP/SOURCES/ec0"
+          cp assets/ec0.png "$RPM_TOP/SOURCES/ec0.png"
+          rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/ec0.spec"
+          cp "$RPM_TOP/RPMS/x86_64/"*.rpm dist/rpm/
+
+          # 3) Build .AppImage
+          curl -sL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPDIR="$RUNNER_TEMP/ec0.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp target/release/ec0 "$APPDIR/usr/bin/ec0"
+          cp assets/ec0.png "$APPDIR/ec0.png"
+          cp assets/ec0.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/ec0" "$@"\n' > "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          cp "$DEB_ROOT/usr/share/applications/ec0.desktop" "$APPDIR/ec0.desktop"
+          cp "$DEB_ROOT/usr/share/applications/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
+            "$APPDIR" dist/appimage/ec0-1.0.0-rust-x86_64.AppImage
+
+          (cd dist && find . -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) | sort | xargs sha256sum > SHA256SUMS.txt)
+          ls -lh dist/deb/ dist/rpm/ dist/appimage/
+
+      - name: Cross-compile Pure Rust Android library (arm64-v8a libec0_android.so)
+        run: |
+          set -euo pipefail
+          NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using NDK toolchain: $TOOLCHAIN"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build --release --target aarch64-linux-android -p ec0-android
+          mkdir -p android-shell/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libec0_android.so \
+             android-shell/app/src/main/jniLibs/arm64-v8a/libec0_android.so
+          ls -lh android-shell/app/src/main/jniLibs/arm64-v8a/libec0_android.so
+
+      - name: Setup JDK 17 & Gradle for ultra-thin Android APK shell
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle (cached)
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
 
-      - name: Build
-        run: gradle build --stacktrace
-
-      - name: Upload test reports (on any outcome)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports
-          path: |
-            **/build/reports/tests/**
-            **/build/test-results/**
-          if-no-files-found: ignore
-
-      - name: Package desktop (Linux)
+      - name: Assemble Pure-Rust Release Android APK
+        working-directory: android-shell
         run: |
-          gradle :desktop:packageDistributionForCurrentOS --rerun
-          find desktop/build/compose/binaries -type f 2>/dev/null | head -20 || true
+          gradle :app:assembleRelease --stacktrace
+          ls -lh app/build/outputs/apk/release/
+          (cd app/build/outputs/apk/release && sha256sum *.apk > SHA256SUMS.txt)
 
-      - name: Build Android APK
-        run: gradle :android-app:assembleDebug
-
-      - name: Upload desktop binaries
+      - name: Upload Rust Desktop Linux Packages (.deb + .rpm)
         uses: actions/upload-artifact@v4
         with:
-          name: ec0-desktop-linux
-          path: desktop/build/compose/binaries/**
-          if-no-files-found: warn
+          name: ec0-rust-desktop-linux
+          path: |
+            dist/deb/*.deb
+            dist/rpm/*.rpm
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
 
-      - name: Upload Android APK
+      - name: Upload Rust AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: ec0-android-debug
-          path: android-app/build/outputs/apk/debug/*.apk
+          name: ec0-rust-appimage
+          path: dist/appimage/*.AppImage
+          if-no-files-found: error
+
+      - name: Upload Rust Android Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-rust-android-release
+          path: |
+            android-shell/app/build/outputs/apk/release/*.apk
+            android-shell/app/build/outputs/apk/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload Rust Benchmarks
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-rust-benchmarks
+          path: bench-results/*
           if-no-files-found: error

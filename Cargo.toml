@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ec0-crypto",
+    "crates/ec0-protocol",
+    "crates/ec0-engine",
+    "crates/ec0-ui",
+    "crates/ec0-desktop",
+    "crates/ec0-android",
+    "crates/ec0-bench",
+]
+default-members = [
+    "crates/ec0-crypto",
+    "crates/ec0-protocol",
+    "crates/ec0-engine",
+    "crates/ec0-ui",
+    "crates/ec0-desktop",
+    "crates/ec0-bench",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+authors = ["ARYAN007H <ARYAN007H@users.noreply.github.com>"]
+
+[workspace.dependencies]
+ec0-crypto = { path = "crates/ec0-crypto" }
+ec0-protocol = { path = "crates/ec0-protocol" }
+ec0-engine = { path = "crates/ec0-engine" }
+ec0-ui = { path = "crates/ec0-ui" }
+
+fips203 = "0.4.3"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs", "process", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+qrcode = { version = "0.14", default-features = false }
+egui = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+jni = "0.21"
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z"

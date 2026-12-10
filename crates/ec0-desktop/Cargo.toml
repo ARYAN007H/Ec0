@@ -1,0 +1,21 @@
+[package]
+name = "ec0-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ec0"
+path = "src/main.rs"
+
+[dependencies]
+ec0-crypto.workspace = true
+ec0-protocol.workspace = true
+ec0-engine.workspace = true
+ec0-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
