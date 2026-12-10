@@ -11,10 +11,10 @@
 package ec0.core.engine
 
 import ec0.core.engine.crypto.Ed25519Identity
+import ec0.core.engine.crypto.EncryptedIdentityStore
 import ec0.core.engine.crypto.HandshakeSecurityException
 import ec0.core.engine.crypto.InMemoryPinStore
 import ec0.core.engine.crypto.PairingCoordinator
-import ec0.core.engine.crypto.PersistentIdentityStore
 import ec0.core.engine.crypto.PostQuantumMode
 import ec0.core.engine.transport.BlindRelayConfig
 import ec0.core.engine.transport.BlindRelayTransport
@@ -218,8 +218,8 @@ class BlindRelayAndRevocationTest {
         )
         try {
             desktopNode.startServer(startMdns = false)
-            val port = desktopNode.server.boundPort
             val qr = desktopNode.generatePairingQr(ips = listOf("127.0.0.1"))
+            val port = qr.port
             val session = phoneNode.pairAndConnectWithQrUri(qr.toUri())
             assertFalse(session.isClosed)
             Thread.sleep(100)
@@ -254,12 +254,12 @@ class BlindRelayAndRevocationTest {
     fun identityRotationReplacesSealedKeypairAtomically() {
         val dir = Files.createTempDirectory("ec0-id-rotate").toFile()
         try {
-            val store = PersistentIdentityStore(dir)
+            val store = EncryptedIdentityStore(dir)
             val original = store.loadOrCreateIdentity()
             val rotated = store.rotateIdentity()
             assertNotEquals(original.deviceId, rotated.deviceId)
 
-            val reloaded = PersistentIdentityStore(dir).loadOrCreateIdentity()
+            val reloaded = EncryptedIdentityStore(dir).loadOrCreateIdentity()
             assertEquals(rotated.deviceId, reloaded.deviceId)
             assertTrue(rotated.publicKeyRaw.contentEquals(reloaded.publicKeyRaw))
         } finally {

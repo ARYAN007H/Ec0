@@ -15,7 +15,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 
-data class OemBatteryGuidance(
+data class OemDozeChecklist(
     val vendorFamily: String,
     val title: String,
     val steps: List<String>,
@@ -23,11 +23,11 @@ data class OemBatteryGuidance(
 )
 
 object OemSurvivalGuide {
-    fun guidanceFor(manufacturer: String): OemBatteryGuidance {
+    fun guidanceFor(manufacturer: String): OemDozeChecklist {
         val m = manufacturer.trim().lowercase()
         return when {
             m.contains("oneplus") || m.contains("oppo") || m.contains("realme") || m.contains("oplus") -> {
-                OemBatteryGuidance(
+                OemDozeChecklist(
                     vendorFamily = "ColorOS / OxygenOS",
                     title = "Allow background activity on OxygenOS / ColorOS",
                     steps = listOf(
@@ -39,7 +39,7 @@ object OemSurvivalGuide {
                 )
             }
             m.contains("samsung") -> {
-                OemBatteryGuidance(
+                OemDozeChecklist(
                     vendorFamily = "Samsung One UI",
                     title = "Exempt ec0 from Samsung Sleeping Apps",
                     steps = listOf(
@@ -50,7 +50,7 @@ object OemSurvivalGuide {
                 )
             }
             m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") -> {
-                OemBatteryGuidance(
+                OemDozeChecklist(
                     vendorFamily = "Xiaomi HyperOS / MIUI",
                     title = "Disable MIUI / HyperOS battery saver for ec0",
                     steps = listOf(
@@ -62,7 +62,7 @@ object OemSurvivalGuide {
                 )
             }
             m.contains("huawei") || m.contains("honor") -> {
-                OemBatteryGuidance(
+                OemDozeChecklist(
                     vendorFamily = "EMUI / MagicOS",
                     title = "Enable manual App Launch for ec0",
                     steps = listOf(
@@ -73,7 +73,7 @@ object OemSurvivalGuide {
                 )
             }
             else -> {
-                OemBatteryGuidance(
+                OemDozeChecklist(
                     vendorFamily = "Stock / Pixel Android",
                     title = "Exempt ec0 from Android Doze",
                     steps = listOf(
@@ -110,6 +110,6 @@ object AndroidBatterySurvivalHelper {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-    fun currentDeviceGuidance(): OemBatteryGuidance =
+    fun currentDeviceGuidance(): OemDozeChecklist =
         OemSurvivalGuide.guidanceFor(Build.MANUFACTURER ?: "Android")
 }
