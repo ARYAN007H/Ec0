@@ -20,9 +20,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("../debug.keystore")
-            storePassword = System.getenv("EC0_KEYSTORE_PASSWORD") ?: "android"
-            keyAlias = System.getenv("EC0_KEY_ALIAS") ?: "androiddebugkey"
-            keyPassword = System.getenv("EC0_KEY_PASSWORD") ?: "android"
+            storePassword = System.getenv("EC0_KEYSTORE_PASSWORD") ?: "ec0debugpass"
+            keyAlias = System.getenv("EC0_KEY_ALIAS") ?: "ec0debug"
+            keyPassword = System.getenv("EC0_KEY_PASSWORD") ?: "ec0debugpass"
         }
     }
 
