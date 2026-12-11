@@ -8,20 +8,20 @@ package ec0.core.engine
 
 import ec0.core.engine.linux.AdaptiveLinuxInputSink
 import ec0.core.engine.linux.BinaryCommandExecutor
-import ec0.core.engine.linux.CommandExecutionResult
+import ec0.core.engine.linux.BinaryCommandResult
 import ec0.core.engine.linux.LinuxClipboardBridge
 import ec0.core.engine.linux.LinuxDisplayServer
 import ec0.core.engine.linux.LinuxInputBackend
 import ec0.core.engine.linux.LinuxInputInjectionBridge
 import ec0.core.engine.linux.LinuxScreenEdgeWatcher
 import ec0.core.engine.linux.UinputEventSink
-import ec0.core.engine.protocol.CamDroidStreamConfig
 import ec0.core.engine.protocol.CameraEffectsCommand
 import ec0.core.engine.protocol.InputKeyEvent
 import ec0.core.engine.protocol.InputPointerEvent
 import ec0.core.engine.protocol.InputProtocol
 import ec0.core.engine.protocol.VfsEntryDto
 import ec0.core.engine.protocol.VfsProtocol
+import ec0.core.engine.services.CamDroidStreamConfig
 import ec0.core.engine.services.CamDroidStreamReceiver
 import ec0.core.engine.services.CameraStudioEffectsController
 import ec0.core.engine.services.VfsLoopbackWebDavServer
@@ -44,16 +44,16 @@ import kotlin.test.assertTrue
 class LiveArtifactFixesRegressionTest {
 
     private class RecordingExecutor(
-        private val responder: (List<String>, ByteArray?) -> CommandExecutionResult,
+        private val responder: (List<String>, ByteArray) -> BinaryCommandResult,
     ) : BinaryCommandExecutor {
         val calls = mutableListOf<List<String>>()
         override fun execute(
-            argv: List<String>,
-            stdinBytes: ByteArray?,
+            command: List<String>,
+            stdin: ByteArray,
             timeoutMs: Long,
-        ): CommandExecutionResult {
-            calls.add(argv)
-            return responder(argv, stdinBytes)
+        ): BinaryCommandResult {
+            calls.add(command)
+            return responder(command, stdin)
         }
     }
 
@@ -62,10 +62,10 @@ class LiveArtifactFixesRegressionTest {
         val exec = RecordingExecutor { argv, _ ->
             when (argv) {
                 listOf("wl-paste", "--no-newline", "--type", "text/plain") ->
-                    CommandExecutionResult(exitCode = 1, stdoutUtf8 = "", stderrUtf8 = "No selection of type text/plain")
+                    BinaryCommandResult(exitCode = 1, stdout = ByteArray(0), stderr = "No selection of type text/plain")
                 listOf("wl-paste", "--no-newline") ->
-                    CommandExecutionResult(exitCode = 0, stdoutUtf8 = "https://example.com/handoff", stderrUtf8 = "")
-                else -> CommandExecutionResult(exitCode = 1, stdoutUtf8 = "", stderrUtf8 = "unexpected")
+                    BinaryCommandResult(exitCode = 0, stdout = "https://example.com/handoff".encodeToByteArray(), stderr = "")
+                else -> BinaryCommandResult(exitCode = 1, stdout = ByteArray(0), stderr = "unexpected")
             }
         }
         val bridge = LinuxClipboardBridge(
@@ -105,27 +105,26 @@ class LiveArtifactFixesRegressionTest {
         }
 
         // Studio effects helper also respects explicit target dimensions
-        val chain = CameraStudioEffectsController.buildStudioVideoFilterChain(
+        val chain = CameraStudioEffectsController().buildStudioVideoFilterChain(
             CameraEffectsCommand(deskView = true),
             targetWidth = 1920,
             targetHeight = 1080,
         )
-        assertNotNull(chain)
-        assertTrue(chain.contains("scale=1920:1080"))
+        assertTrue(chain.any { it.contains("scale=1920:1080") }, "expected scale=1920:1080 in $chain")
     }
 
     @Test
     fun waylandInputBridgeFallsBackToWtypeAndHyprctlWhenYdotoolFails() {
         val exec = RecordingExecutor { argv, _ ->
             when (argv.firstOrNull()) {
-                "ydotool" -> CommandExecutionResult(exitCode = 1, stdoutUtf8 = "", stderrUtf8 = "ydotoold not running")
-                "wtype" -> CommandExecutionResult(exitCode = 0, stdoutUtf8 = "", stderrUtf8 = "")
+                "ydotool" -> BinaryCommandResult(exitCode = 1, stdout = ByteArray(0), stderr = "ydotoold not running")
+                "wtype" -> BinaryCommandResult(exitCode = 0, stdout = ByteArray(0), stderr = "")
                 "hyprctl" -> if (argv.getOrNull(1) == "cursorpos") {
-                    CommandExecutionResult(exitCode = 0, stdoutUtf8 = "500, 300\n", stderrUtf8 = "")
+                    BinaryCommandResult(exitCode = 0, stdout = "500, 300\n".encodeToByteArray(), stderr = "")
                 } else {
-                    CommandExecutionResult(exitCode = 0, stdoutUtf8 = "ok", stderrUtf8 = "")
+                    BinaryCommandResult(exitCode = 0, stdout = "ok".encodeToByteArray(), stderr = "")
                 }
-                else -> CommandExecutionResult(exitCode = 1, stdoutUtf8 = "", stderrUtf8 = "")
+                else -> BinaryCommandResult(exitCode = 1, stdout = ByteArray(0), stderr = "")
             }
         }
         val bridge = LinuxInputInjectionBridge(
@@ -154,9 +153,9 @@ class LiveArtifactFixesRegressionTest {
         )
         val exec = RecordingExecutor { argv, _ ->
             if (argv.firstOrNull() == "xdotool") {
-                CommandExecutionResult(exitCode = 0, stdoutUtf8 = "", stderrUtf8 = "")
+                BinaryCommandResult(exitCode = 0, stdout = ByteArray(0), stderr = "")
             } else {
-                CommandExecutionResult(exitCode = 1, stdoutUtf8 = "", stderrUtf8 = "")
+                BinaryCommandResult(exitCode = 1, stdout = ByteArray(0), stderr = "")
             }
         }
         val fallback = LinuxInputInjectionBridge(
