@@ -146,6 +146,7 @@ fun Ec0App(
     val clipboardToast by bridge.clipboardToast.collectAsState()
     val statusBanner by bridge.statusBanner.collectAsState()
     val embeddedMirrorFrame by bridge.embeddedMirrorFrame.collectAsState()
+    val embeddedMirrorActive by bridge.embeddedMirrorActive.collectAsState()
     val mirrorRunning by bridge.mirrorRunning.collectAsState()
     val activeCalls by bridge.activeCalls.collectAsState()
     val callAudioOnPc by bridge.callAudioOnPc.collectAsState()
@@ -209,7 +210,7 @@ fun Ec0App(
                             paletteOpen = false
                             true
                         }
-                        event.key == Key.Escape && embeddedMirrorFrame != null -> {
+                        event.key == Key.Escape && (embeddedMirrorActive || embeddedMirrorFrame != null) -> {
                             bridge.stopScreenMirror()
                             true
                         }
@@ -229,7 +230,7 @@ fun Ec0App(
                             section = Section.SETTINGS; true
                         }
                         mod && event.isShiftPressed && event.key == Key.M -> {
-                            if (mirrorRunning || embeddedMirrorFrame != null) bridge.stopScreenMirror() else bridge.startScreenMirror()
+                            if (mirrorRunning || embeddedMirrorActive || embeddedMirrorFrame != null) bridge.stopScreenMirror() else bridge.startScreenMirror()
                             true
                         }
                         mod && event.isShiftPressed && event.key == Key.V -> {
@@ -557,7 +558,7 @@ fun Ec0App(
                 }
 
                 // Embedded Zero-ADB interactive Mirror Viewport
-                if (embeddedMirrorFrame != null) {
+                if (embeddedMirrorActive || embeddedMirrorFrame != null) {
                     MirrorViewportOverlay(
                         bridge = bridge,
                         onStop = bridge::stopScreenMirror,

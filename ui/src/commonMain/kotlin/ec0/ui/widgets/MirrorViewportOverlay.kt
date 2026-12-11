@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,7 @@ fun MirrorViewportOverlay(
     onStop: () -> Unit,
 ) {
     val frameBytes by bridge.embeddedMirrorFrame.collectAsState()
+    val statusBanner by bridge.statusBanner.collectAsState()
     val bitmap = remember(frameBytes) { frameBytes?.let { decodeEncodedImageBytes(it) } }
     var viewportSize by remember { mutableStateOf(IntSize(1, 1)) }
     var dragStart by remember { mutableStateOf(Offset.Zero) }
@@ -185,11 +187,28 @@ fun MirrorViewportOverlay(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        Text(
-                            "Waiting for first H.264 keyframe from phone…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(24.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                            Text(
+                                "Waiting for first H.264 keyframe from phone…",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                statusBanner?.takeIf { it.isNotBlank() }
+                                    ?: "Approve the screen-cast prompt on your phone to begin streaming",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 

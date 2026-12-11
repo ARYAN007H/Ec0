@@ -69,6 +69,7 @@ import ec0.ui.theme.ec0Colors
 import ec0.ui.widgets.decodeBase64ImageBitmap
 import ec0.ui.widgets.formatByteSize
 import ec0.ui.widgets.isPreviewableImageName
+import kotlinx.coroutines.delay
 
 enum class VfsSortMode(val label: String) {
     NAME("Name"),
@@ -114,13 +115,27 @@ fun VfsPanel(
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(VfsSortMode.NAME) }
     var loadingPath by remember { mutableStateOf<String?>(null) }
+    var requestNonce by remember { mutableStateOf(0L) }
+    var requestTimedOut by remember { mutableStateOf(false) }
 
     // Clear loading indicator as soon as a fresh listing or error arrives from the phone
     LaunchedEffect(browseState) {
         if (browseState != null) {
             loadingPath = null
+            requestTimedOut = false
             browseState?.path?.let { remotePath ->
                 if (remotePath.isNotBlank()) pathInput = remotePath
+            }
+        }
+    }
+
+    // Safety timeout: never leave the spinner stuck forever if phone is offline or returns an identical error
+    LaunchedEffect(requestNonce) {
+        if (requestNonce > 0L && loadingPath != null) {
+            delay(8_000L)
+            if (loadingPath != null) {
+                loadingPath = null
+                requestTimedOut = true
             }
         }
     }
@@ -129,7 +144,9 @@ fun VfsPanel(
         val normalized = next.trim().ifEmpty { "/" }
         pathInput = normalized
         searchQuery = ""
+        requestTimedOut = false
         loadingPath = normalized
+        requestNonce += 1L
         bridge.vfsBrowse(normalized)
     }
 
@@ -305,7 +322,9 @@ fun VfsPanel(
                 }
             }
 
-            browseState?.error?.let { error ->
+            val displayError = browseState?.error
+                ?: if (requestTimedOut) "Phone did not respond to browse request — verify ec0 is connected on your phone and tap Browse to retry." else null
+            displayError?.let { error ->
                 Surface(
                     shape = Ec0Shapes.chip,
                     color = MaterialTheme.colorScheme.errorContainer,

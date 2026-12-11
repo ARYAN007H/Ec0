@@ -197,4 +197,27 @@ class ClipboardPushSenderTest {
         h.sender.pushCandidate("copied after resume", sensitive = false)
         assertEquals(2, h.pushed.size, "re-arming resumes pushes; the paused clip never leaked")
     }
+
+    @Test
+    fun pushTextWithForceFocusedOverridesStaleFocusFlagWhileRespectingSyncPauseAndSensitive() {
+        var syncEnabled = true
+        val h = SenderHarness(appFocused = false, syncEnabled = { syncEnabled })
+
+        // Without forceFocused, unfocused service read is skipped.
+        h.sender.pushCandidate("from background listener", sensitive = false, forceFocused = false)
+        assertEquals(0, h.pushed.size)
+
+        // Activity-originated push (MainActivity / QuickShareActivity) succeeds even if focus flag lagged.
+        h.sender.pushCandidate("from resumed activity", sensitive = false, forceFocused = true)
+        assertEquals(1, h.pushed.size)
+        assertEquals("from resumed activity", h.pushed.single().asUtf8Text())
+
+        // Sensitive clips and sync pause MUST STILL be respected even with forceFocused = true.
+        h.sender.pushCandidate("secret-otp", sensitive = true, forceFocused = true)
+        assertEquals(1, h.pushed.size)
+
+        syncEnabled = false
+        h.sender.pushCandidate("paused activity copy", sensitive = false, forceFocused = true)
+        assertEquals(1, h.pushed.size)
+    }
 }

@@ -39,7 +39,7 @@ class LinuxScreenEdgeWatcher(
     private val activePeerProvider: () -> Pair<String, Ec0Session?>?,
     private val onRemotePointerDelta: (dx: Int, dy: Int) -> Unit = { _, _ -> },
     private val onHandoffChanged: (CursorHandoffCommand) -> Unit = {},
-    private val pointerSampler: () -> ScreenPointerSample? = { defaultAwtPointerSample() },
+    private val pointerSampler: () -> ScreenPointerSample? = { defaultPointerSample() },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val pollIntervalMs: Long = 16L,
 ) : Closeable {
@@ -167,6 +167,45 @@ class LinuxScreenEdgeWatcher(
     }
 
     companion object {
+        @Volatile
+        private var cachedHyprMonitorBounds: Pair<Int, Int>? = null
+        @Volatile
+        private var cachedHyprMonitorAtMs: Long = 0L
+
+        fun defaultPointerSample(): ScreenPointerSample? {
+            if (!System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) {
+                hyprlandPointerSample()?.let { return it }
+            }
+            return defaultAwtPointerSample()
+        }
+
+        internal fun parseHyprlandCursorPos(output: String, screenWidth: Int, screenHeight: Int): ScreenPointerSample? {
+            val parts = output.trim().split(',')
+            if (parts.size != 2) return null
+            val x = parts[0].trim().toIntOrNull() ?: return null
+            val y = parts[1].trim().toIntOrNull() ?: return null
+            if (screenWidth <= 0 || screenHeight <= 0) return null
+            return ScreenPointerSample(x = x, y = y, screenWidth = screenWidth, screenHeight = screenHeight)
+        }
+
+        private fun hyprlandPointerSample(): ScreenPointerSample? = runCatching {
+            val now = System.currentTimeMillis()
+            val bounds = cachedHyprMonitorBounds?.takeIf { now - cachedHyprMonitorAtMs < 5_000L }
+                ?: run {
+                    val mon = SystemBinaryCommandExecutor.execute(listOf("hyprctl", "monitors"), timeoutMs = 600L)
+                    val match = Regex("(\\d{3,5})x(\\d{3,5})@").find(mon.stdoutUtf8)
+                    val w = match?.groupValues?.get(1)?.toIntOrNull() ?: 1920
+                    val h = match?.groupValues?.get(2)?.toIntOrNull() ?: 1080
+                    (w to h).also {
+                        cachedHyprMonitorBounds = it
+                        cachedHyprMonitorAtMs = now
+                    }
+                }
+            val pos = SystemBinaryCommandExecutor.execute(listOf("hyprctl", "cursorpos"), timeoutMs = 400L)
+            if (pos.exitCode != 0) return null
+            parseHyprlandCursorPos(pos.stdoutUtf8, bounds.first, bounds.second)
+        }.getOrNull()
+
         fun defaultAwtPointerSample(): ScreenPointerSample? {
             if (GraphicsEnvironment.isHeadless()) return null
             return runCatching {

@@ -281,12 +281,14 @@ class ScrcpyMirrorCoordinator(
         ffmpegBinary: String = "ffmpeg",
         onFrame: (ByteArray) -> Unit,
         onEnded: () -> Unit = {},
+        onError: (String) -> Unit = {},
     ): Pair<Int, String> = lock.withLock {
         stopLocalMirrorLocked()
         val receiver = EmbeddedMirrorFrameReceiver(
             ffmpegBinary = ffmpegBinary,
             onFrame = onFrame,
             onEnded = onEnded,
+            onError = onError,
         )
         val (port, tokenHex) = receiver.start()
         activeProcess = receiver
@@ -416,6 +418,8 @@ class ZeroAdbMirrorReceiver(
                         "-loglevel", "error",
                         "-fflags", "nobuffer",
                         "-flags", "low_delay",
+                        "-probesize", "32",
+                        "-analyzeduration", "0",
                         "-framedrop",
                         "-f", "h264",
                         "-window_title", windowTitle,
@@ -517,6 +521,7 @@ class EmbeddedMirrorFrameReceiver(
     private val ffmpegBinary: String = "ffmpeg",
     private val onFrame: (ByteArray) -> Unit,
     private val onEnded: () -> Unit = {},
+    private val onError: (String) -> Unit = {},
 ) : RunningProcessHandle {
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var serverSocket: java.net.ServerSocket? = null
@@ -532,12 +537,13 @@ class EmbeddedMirrorFrameReceiver(
         val tokenHex = ec0.core.engine.EngineEncoding.encodeHex(tokenBytes)
         val ss = java.net.ServerSocket().apply {
             reuseAddress = true
-            soTimeout = 30_000
+            soTimeout = 45_000
             bind(java.net.InetSocketAddress(0))
         }
         serverSocket = ss
         val port = ss.localPort
         workerThread = Thread({
+            val stderrTail = StringBuilder()
             try {
                 val sock = ss.accept()
                 clientSocket = sock
@@ -552,6 +558,7 @@ class EmbeddedMirrorFrameReceiver(
                 if (!ec0.core.engine.EngineEncoding.constantTimeEquals(magic, expectedMagic) ||
                     !ec0.core.engine.EngineEncoding.constantTimeEquals(receivedToken, tokenBytes)
                 ) {
+                    runCatching { onError("Mirror stream authentication rejected (token mismatch)") }
                     sock.close()
                     return@Thread
                 }
@@ -563,6 +570,8 @@ class EmbeddedMirrorFrameReceiver(
                         "-loglevel", "error",
                         "-fflags", "nobuffer",
                         "-flags", "low_delay",
+                        "-probesize", "32",
+                        "-analyzeduration", "0",
                         "-f", "h264",
                         "-i", "pipe:0",
                         "-f", "image2pipe",
@@ -573,9 +582,22 @@ class EmbeddedMirrorFrameReceiver(
                 ).start()
                 decoderProcess = proc
 
-                // Drain stderr so ffmpeg never blocks
+                // Drain stderr into a bounded buffer so ffmpeg never blocks and errors are surfaced
                 Thread({
-                    runCatching { proc.errorStream.copyTo(java.io.OutputStream.nullOutputStream()) }
+                    runCatching {
+                        proc.errorStream.bufferedReader().use { reader ->
+                            val buf = CharArray(512)
+                            while (true) {
+                                val n = reader.read(buf)
+                                if (n <= 0) break
+                                synchronized(stderrTail) {
+                                    if (stderrTail.length < 512) {
+                                        stderrTail.append(buf, 0, n.coerceAtMost(512 - stderrTail.length))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }, "ec0-mirror-ffmpeg-err").apply { isDaemon = true }.start()
 
                 // Read decoded MJPEG frames from ffmpeg stdout
@@ -603,8 +625,20 @@ class EmbeddedMirrorFrameReceiver(
                 }
                 runCatching { stdin.close() }
                 runCatching { readerThread.join(500) }
-            } catch (_: Exception) {
-                // Stream closed or ffmpeg exited
+                val errText = synchronized(stderrTail) { stderrTail.toString().trim() }
+                if (!closed.get() && errText.isNotBlank()) {
+                    runCatching { onError("ffmpeg mirror decoder error: $errText") }
+                }
+            } catch (e: java.net.SocketTimeoutException) {
+                if (!closed.get()) {
+                    runCatching { onError("Mirror timed out waiting for phone screen cast approval or stream") }
+                }
+            } catch (e: Exception) {
+                if (!closed.get()) {
+                    val errText = synchronized(stderrTail) { stderrTail.toString().trim() }
+                    val detail = errText.ifBlank { e.message ?: e.javaClass.simpleName }
+                    runCatching { onError("Mirror stream ended: $detail") }
+                }
             } finally {
                 stop()
                 runCatching { onEnded() }

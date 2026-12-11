@@ -67,7 +67,14 @@ class Ec0ScreenMirrorStreamer(
         stop()
         val mgr = appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
             ?: return false
-        val proj = runCatching { mgr.getMediaProjection(resultCode, resultData) }.getOrNull()
+        val proj = runCatching { mgr.getMediaProjection(resultCode, resultData) }
+            .onFailure { err ->
+                android.util.Log.e(
+                    "ec0.mirror",
+                    "getMediaProjection failed (is FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION active?): ${err.javaClass.simpleName}: ${err.message}",
+                )
+            }
+            .getOrNull()
             ?: return false
 
         val metrics = appContext.resources.displayMetrics
@@ -114,6 +121,15 @@ class Ec0ScreenMirrorStreamer(
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    // Repeat static screen frames every 100ms so desktop ffmpeg receives
+                    // immediate video frames even when the phone display is completely idle.
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LATENCY, 0)
+                    }
                 }
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val surface = codec.createInputSurface()
@@ -131,6 +147,13 @@ class Ec0ScreenMirrorStreamer(
                     null,
                     null,
                 )
+                runCatching {
+                    codec.setParameters(
+                        android.os.Bundle().apply {
+                            putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                        },
+                    )
+                }
                 _isMirroring.value = true
 
                 val info = MediaCodec.BufferInfo()

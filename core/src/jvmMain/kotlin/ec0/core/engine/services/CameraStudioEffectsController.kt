@@ -141,15 +141,21 @@ class CameraStudioEffectsController(
     }
 
     /** Pure deterministic filter chain builder — strictly hardcoded expressions, zero interpolation. */
-    fun buildStudioVideoFilterChain(effects: CameraEffectsCommand): List<String> = buildList {
+    fun buildStudioVideoFilterChain(
+        effects: CameraEffectsCommand,
+        targetWidth: Int = 1280,
+        targetHeight: Int = 720,
+    ): List<String> = buildList {
+        val safeW = (targetWidth.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
+        val safeH = (targetHeight.coerceIn(240, 2160) and 1.inv()).coerceAtLeast(240)
         if (effects.deskView) {
-            // Ultrawide top-down perspective crop + gentle vertical flip for Desk View
+            // Ultrawide top-down perspective crop scaled to constant locked v4l2 dimensions
             add("crop=iw*0.85:ih*0.65:iw*0.075:ih*0.30")
-            add("scale=1280:720")
+            add("scale=$safeW:$safeH")
         } else if (effects.centerStage) {
             // Subtle 1.18x smart-framing punch-in crop centered on subject
             add("crop=iw*0.85:ih*0.85:(iw-iw*0.85)/2:(ih-ih*0.85)/2")
-            add("scale=1280:720")
+            add("scale=$safeW:$safeH")
         }
         if (effects.portraitBlur) {
             // Lightweight vignette/soft-edge focus effect without external ML model deps

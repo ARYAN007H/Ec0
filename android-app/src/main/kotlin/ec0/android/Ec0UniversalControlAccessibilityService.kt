@@ -16,9 +16,16 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import ec0.core.engine.protocol.CursorHandoffCommand
@@ -129,6 +136,9 @@ class VirtualCursorState(
 class Ec0UniversalControlAccessibilityService : AccessibilityService() {
 
     private val log = Logger.getLogger("ec0.android.uc")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var cursorView: View? = null
+    private var cursorLayoutParams: WindowManager.LayoutParams? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -145,6 +155,7 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        hideCursorOverlay()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -162,6 +173,58 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             val dm = resources.displayMetrics
             cursorState.updateDisplaySize(dm.widthPixels, dm.heightPixels)
         }
+    }
+
+    private fun updateCursorOverlay(x: Float, y: Float, visible: Boolean) {
+        mainHandler.post {
+            runCatching {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+                if (!visible) {
+                    cursorView?.let { v -> runCatching { wm.removeView(v) } }
+                    cursorView = null
+                    cursorLayoutParams = null
+                    return@post
+                }
+                val density = resources.displayMetrics.density
+                val sizePx = (22f * density).toInt().coerceAtLeast(18)
+                val half = sizePx / 2
+                if (cursorView == null) {
+                    val dot = View(this).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(0xE6FFFFFF.toInt())
+                            setStroke((2f * density).toInt().coerceAtLeast(2), 0xFF09090B.toInt())
+                        }
+                    }
+                    val params = WindowManager.LayoutParams(
+                        sizePx,
+                        sizePx,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        this.x = (x - half).toInt()
+                        this.y = (y - half).toInt()
+                    }
+                    wm.addView(dot, params)
+                    cursorView = dot
+                    cursorLayoutParams = params
+                } else {
+                    val params = cursorLayoutParams ?: return@post
+                    params.x = (x - half).toInt()
+                    params.y = (y - half).toInt()
+                    wm.updateViewLayout(cursorView, params)
+                }
+            }
+        }
+    }
+
+    private fun hideCursorOverlay() {
+        updateCursorOverlay(0f, 0f, visible = false)
     }
 
     private fun dispatchTap(tapX: Float, tapY: Float): Boolean {
@@ -223,6 +286,7 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             val service = activeInstance ?: return false
             service.refreshDisplayMetrics()
             cursorState.onHandoff(command)
+            service.updateCursorOverlay(cursorState.x, cursorState.y, visible = cursorState.active)
             return true
         }
 
@@ -232,7 +296,8 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             service.refreshDisplayMetrics()
             return when (event.action) {
                 InputProtocol.POINTER_ACTION_MOVE -> {
-                    cursorState.applyMove(event.dx, event.dy)
+                    val (nx, ny) = cursorState.applyMove(event.dx, event.dy)
+                    service.updateCursorOverlay(nx, ny, visible = true)
                     true
                 }
                 InputProtocol.POINTER_ACTION_DOWN,

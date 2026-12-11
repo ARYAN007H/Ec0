@@ -170,14 +170,14 @@ class ClipboardPushSender(
      * Runs [ClipboardPushPolicy] over a candidate and, on PUSH, claims the dedupe
      * slot before the async engine send (a rapid double event must not send twice).
      */
-    fun pushCandidate(text: String, sensitive: Boolean) {
+    fun pushCandidate(text: String, sensitive: Boolean, forceFocused: Boolean = false) {
         if (text.isEmpty()) return
         val candidateSha = Sha256.digest(text.encodeToByteArray()).toHex()
 
         val decision = ClipboardPushPolicy.evaluate(
             text = text,
             isSensitive = sensitive,
-            appFocused = isAppFocused(),
+            appFocused = forceFocused || isAppFocused(),
             lastAppliedFromDesktopSha256 = echoGuard.lastAppliedFromDesktopSha256,
             lastPushedSha256 = lastPushedSha256,
             candidateSha256 = candidateSha,
@@ -324,8 +324,8 @@ class AndroidClipboardWatcher(
      * read). Shares the exact policy/pause/echo/dedupe/send tail with the listener
      * path; [isSensitive] keeps the password-manager suppression honest.
      */
-    fun pushText(text: String, isSensitive: Boolean = false) {
-        sender.pushCandidate(text, isSensitive)
+    fun pushText(text: String, isSensitive: Boolean = false, forceFocused: Boolean = false) {
+        sender.pushCandidate(text, isSensitive, forceFocused = forceFocused)
     }
 
     /**

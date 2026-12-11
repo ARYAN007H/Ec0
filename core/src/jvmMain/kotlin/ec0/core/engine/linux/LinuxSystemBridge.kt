@@ -56,7 +56,20 @@ object SystemBinaryCommandExecutor : BinaryCommandExecutor {
         timeoutMs: Long,
     ): BinaryCommandResult {
         require(command.isNotEmpty()) { "Command argv must not be empty" }
-        val proc = ProcessBuilder(command).start()
+        val bin = command.first()
+        // CRITICAL: `wl-copy` (Wayland) and `xclip -i` (X11) fork a background daemon child
+        // to serve clipboard selections; that child inherits stdout/stderr pipe FDs and stays
+        // alive until the clipboard is overwritten. Redirecting stdout/stderr to DISCARD avoids
+        // blocking forever on `proc.inputStream.readBytes()` after the parent exits!
+        val isForkingClipboardWriter =
+            (bin == "wl-copy" || (bin == "xclip" && command.contains("-i"))) &&
+                (stdin.isNotEmpty() || command.contains("--clear"))
+        val pb = ProcessBuilder(command)
+        if (isForkingClipboardWriter) {
+            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.redirectError(ProcessBuilder.Redirect.DISCARD)
+        }
+        val proc = pb.start()
         if (stdin.isNotEmpty()) {
             proc.outputStream.use { out ->
                 out.write(stdin)
@@ -68,7 +81,14 @@ object SystemBinaryCommandExecutor : BinaryCommandExecutor {
         val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) {
             proc.destroyForcibly()
-            throw IOException("Command timed out after ${timeoutMs}ms: ${command.first()}")
+            throw IOException("Command timed out after ${timeoutMs}ms: $bin")
+        }
+        if (isForkingClipboardWriter) {
+            return BinaryCommandResult(
+                exitCode = proc.exitValue(),
+                stdout = ByteArray(0),
+                stderr = "",
+            )
         }
         val stdout = proc.inputStream.readBytes()
         val stderr = proc.errorStream.bufferedReader().readText()
@@ -415,21 +435,38 @@ class LinuxClipboardBridge(
         }
     }
 
+    /** Reads the current Linux clipboard text without advancing the dedupe hash (Wayland + X11 safe). */
+    fun readCurrentText(): String? = synchronized(lock) {
+        val display = displayServerProvider()
+        if (display == LinuxDisplayServer.HEADLESS) return null
+        val item = readSystemClipboard(display, ClipboardMime.TEXT_PLAIN) ?: return null
+        runCatching { item.asUtf8Text() }.getOrNull()
+    }
+
     private fun readSystemClipboard(display: LinuxDisplayServer, mimeType: String): ClipboardItem? {
         val cmd = buildReadCommand(display, mimeType) ?: return null
-        return try {
-            val res = executor.execute(command = cmd)
-            if (res.exitCode != 0 || res.stdout.isEmpty()) {
-                null
-            } else {
-                ClipboardItem(
-                    mime = mimeType,
-                    bytes = res.stdout,
+        val primary = runCatching { executor.execute(command = cmd) }.getOrNull()
+        if (primary != null && primary.exitCode == 0 && primary.stdout.isNotEmpty()) {
+            return ClipboardItem(
+                mime = mimeType,
+                bytes = primary.stdout,
+            )
+        }
+        // Wayland apps (Chromium, Firefox, Electron, Hyprland terminals) frequently advertise
+        // only `text/plain;charset=utf-8` or `UTF8_STRING`; letting `wl-paste --no-newline`
+        // auto-negotiate text MIME recovers those clips cleanly.
+        if (display == LinuxDisplayServer.WAYLAND && mimeType == ClipboardMime.TEXT_PLAIN) {
+            val fallback = runCatching {
+                executor.execute(command = listOf("wl-paste", "--no-newline"))
+            }.getOrNull()
+            if (fallback != null && fallback.exitCode == 0 && fallback.stdout.isNotEmpty()) {
+                return ClipboardItem(
+                    mime = ClipboardMime.TEXT_PLAIN,
+                    bytes = fallback.stdout,
                 )
             }
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 }
 

@@ -184,6 +184,10 @@ class VfsLoopbackWebDavServer(
             if (gvfsDir != null && gvfsDir.exists()) {
                 add(listOf("xdg-open", gvfsDir.absolutePath))
             }
+            if (authToken.isNotBlank()) {
+                add(listOf("dolphin", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
+                add(listOf("kioclient", "exec", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
+            }
             add(listOf("gio", "open", "dav://ec0@127.0.0.1:$boundPort/"))
             add(listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$boundPort/"))
             add(listOf("xdg-open", "dav://ec0@127.0.0.1:$boundPort/"))

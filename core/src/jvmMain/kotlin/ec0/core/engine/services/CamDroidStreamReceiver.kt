@@ -368,13 +368,32 @@ class CamDroidStreamReceiver(
     /**
      * Hot-restarts ONLY the local ffmpeg v4l2 sink (keeping the phone TCP media socket open)
      * so Studio Effects (Center Stage / Portrait Blur / Desk View) apply live in OBS.
+     *
+     * CRITICAL: `v4l2loopback` allows only ONE active producer fd on `/dev/video10` at a time.
+     * The previous `ffmpeg` process MUST be closed BEFORE launching the replacement, otherwise
+     * the replacement fails immediately with `EBUSY` and freezes the webcam feed.
      */
     fun reconfigureSinkForEffects(): Boolean = synchronized(lock) {
         if (sessionEnded.get()) return false
         val config = receivedConfig.get() ?: return false
+        val previous = synchronized(sinkWriteLock) {
+            val prev = sink
+            sink = null
+            prev
+        }
+        runCatching { previous?.close() }
+        // Give the kernel v4l2loopback driver a brief window to release the writer fd.
+        if (previous != null) {
+            runCatching { Thread.sleep(120L) }
+        }
+        if (sessionEnded.get()) return false
         return try {
             val replacement = sinkLauncher.launch(buildFfmpegArgv(config, effectsProvider()))
-            val previous = synchronized(sinkWriteLock) {
+            if (!replacement.isAlive) {
+                runCatching { replacement.close() }
+                return false
+            }
+            synchronized(sinkWriteLock) {
                 if (config.codec.equals("h264", ignoreCase = true)) {
                     lastH264Keyframe?.let { cachedKey ->
                         runCatching {
@@ -383,11 +402,8 @@ class CamDroidStreamReceiver(
                         }
                     }
                 }
-                val prev = sink
                 sink = replacement
-                prev
             }
-            runCatching { previous?.close() }
             true
         } catch (_: Exception) {
             false
@@ -398,8 +414,10 @@ class CamDroidStreamReceiver(
      * Builds the strict allowlisted ffmpeg pipeline for either hardware H.264
      * Annex-B (`-f h264`) or MJPEG (`-f mjpeg`) piped into `v4l2loopback`.
      *
-     * Always enforces even output dimensions and explicit `format=yuyv422` so
-     * OBS / Chrome / Zoom never receive dark/misaligned frames on v4l2loopback.
+     * Locks constant even output dimensions (`targetW x targetH`, aspect-preserved
+     * with black pillarbox/letterbox padding) and explicit `format=yuyv422` so OBS /
+     * Chrome / Zoom NEVER encounter a YUYV stride mismatch (horizontal green stripes)
+     * when toggling Center Stage, Desk View, Portrait Blur, or flipping front/rear lenses.
      */
     fun buildFfmpegArgv(
         config: CamDroidStreamConfig,
@@ -410,11 +428,20 @@ class CamDroidStreamReceiver(
             else -> "mjpeg"
         }
         val safeFps = config.fps.coerceIn(1, 60)
-        val studioFilters = CameraStudioEffectsController().buildStudioVideoFilterChain(effects)
+        // Lock constant landscape/stream dimensions so v4l2loopback stride never changes mid-session.
+        val lockedW = (config.width.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
+        val lockedH = (config.height.coerceIn(240, 2160) and 1.inv()).coerceAtLeast(240)
+        val studioFilters = CameraStudioEffectsController().buildStudioVideoFilterChain(
+            effects = effects,
+            targetWidth = lockedW,
+            targetHeight = lockedH,
+        )
         val filterChain = buildList {
             addAll(studioFilters)
-            // Guarantee even width/height & clean YUYV 4:2:2 conversion for v4l2loopback
-            add("scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=fast_bilinear")
+            // Always normalize to constant lockedW x lockedH (even dimensions) + clean YUYV 4:2:2
+            // so portrait/landscape sensor flips or effect toggles never break v4l2loopback stride.
+            add("scale=$lockedW:$lockedH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
+            add("pad=$lockedW:$lockedH:(ow-iw)/2:(oh-ih)/2")
             add("format=yuyv422")
         }.joinToString(",")
 
@@ -426,6 +453,8 @@ class CamDroidStreamReceiver(
             add("-flags"); add("low_delay")
             add("-use_wallclock_as_timestamps"); add("1")
             if (safeInputFormat == "h264") {
+                add("-probesize"); add("32")
+                add("-analyzeduration"); add("0")
                 when (effects.hwDecodePreference) {
                     "vaapi" -> {
                         add("-hwaccel"); add("vaapi")

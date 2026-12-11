@@ -254,9 +254,12 @@ class DesktopBridge(
     private fun mirrorPoll() = flow {
         while (true) {
             emit(
-                runCatching { hub?.node?.scrcpyCoordinator?.isMirroring == true }.getOrDefault(false),
+                runCatching {
+                    hub?.node?.scrcpyCoordinator?.isMirroring == true ||
+                        hub?.embeddedMirrorActive?.value == true
+                }.getOrDefault(false),
             )
-            delay(3_000L)
+            delay(1_000L)
         }
     }
 
@@ -1279,6 +1282,9 @@ class DesktopBridge(
 
     override val embeddedMirrorFrame: StateFlow<ByteArray?> =
         hub?.embeddedMirrorFrame ?: MutableStateFlow(null)
+
+    override val embeddedMirrorActive: StateFlow<Boolean> =
+        hub?.embeddedMirrorActive ?: MutableStateFlow(false)
 
     override fun sendPhoneTouch(
         action: String,

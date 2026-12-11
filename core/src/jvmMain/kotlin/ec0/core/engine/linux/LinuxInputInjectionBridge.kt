@@ -23,18 +23,53 @@ enum class LinuxInputBackend {
 class LinuxInputInjectionBridge(
     private val executor: BinaryCommandExecutor = SystemBinaryCommandExecutor,
     private val backendProvider: () -> LinuxInputBackend = { detectDefaultBackend() },
+    private val envProvider: (String) -> String? = { System.getenv(it) },
 ) : InputEventSink {
 
     override fun onKeyEvent(event: InputKeyEvent) {
         val backend = backendProvider()
         val cmd = buildKeyCommand(backend, event) ?: return
-        runCatching { executor.execute(cmd, timeoutMs = 1_000L) }
+        val res = runCatching { executor.execute(cmd, timeoutMs = 1_000L) }.getOrNull()
+        if ((res == null || res.exitCode != 0) &&
+            backend == LinuxInputBackend.YDOTOOL_WAYLAND &&
+            event.action == InputProtocol.KEY_ACTION_COMMIT_TEXT
+        ) {
+            val text = event.text?.takeIf { it.isNotEmpty() } ?: return
+            runCatching { executor.execute(listOf("wtype", "--", text), timeoutMs = 1_000L) }
+        }
     }
 
     override fun onPointerEvent(event: InputPointerEvent) {
         val backend = backendProvider()
         val cmd = buildPointerCommand(backend, event) ?: return
-        runCatching { executor.execute(cmd, timeoutMs = 1_000L) }
+        val res = runCatching { executor.execute(cmd, timeoutMs = 1_000L) }.getOrNull()
+        if ((res == null || res.exitCode != 0) &&
+            backend == LinuxInputBackend.YDOTOOL_WAYLAND &&
+            event.action == InputProtocol.POINTER_ACTION_MOVE &&
+            !envProvider("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()
+        ) {
+            // Hyprland zero-uinput fallback: read absolute cursorpos and dispatch movecursor
+            val pos = runCatching {
+                executor.execute(listOf("hyprctl", "cursorpos"), timeoutMs = 500L)
+            }.getOrNull()
+            if (pos != null && pos.exitCode == 0) {
+                val parts = pos.stdoutUtf8.trim().split(',')
+                if (parts.size == 2) {
+                    val curX = parts[0].trim().toIntOrNull()
+                    val curY = parts[1].trim().toIntOrNull()
+                    if (curX != null && curY != null) {
+                        val nextX = (curX + event.dx.coerceIn(MIN_AXIS_DELTA, MAX_AXIS_DELTA)).coerceAtLeast(0)
+                        val nextY = (curY + event.dy.coerceIn(MIN_AXIS_DELTA, MAX_AXIS_DELTA)).coerceAtLeast(0)
+                        runCatching {
+                            executor.execute(
+                                listOf("hyprctl", "dispatch", "movecursor", nextX.toString(), nextY.toString()),
+                                timeoutMs = 500L,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**

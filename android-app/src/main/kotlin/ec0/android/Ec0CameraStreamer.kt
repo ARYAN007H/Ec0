@@ -161,7 +161,9 @@ internal class HardwareH264Encoder(
     private var configuredHeight: Int = 0
     private var spsPpsHeader: ByteArray? = null
     private var frameIndex: Long = 0L
-    private var nv12Scratch = ByteArray(0)
+    private var uRowScratch = ByteArray(0)
+    private var vRowScratch = ByteArray(0)
+    private var uvInterleavedScratch = ByteArray(0)
     private val bufferInfo = MediaCodec.BufferInfo()
 
     val isAvailable: Boolean get() = codec != null
@@ -188,6 +190,9 @@ internal class HardwareH264Encoder(
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
                 )
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LATENCY, 0)
                 }
@@ -211,10 +216,9 @@ internal class HardwareH264Encoder(
      * Encodes one rotated NV21 frame into an Annex-B H.264 access unit (or returns
      * `null` if the encoder buffered the frame).
      *
-     * CRITICAL: Uses `activeCodec.getInputImage(inputIdx)` and writes Y/U/V planes
-     * honoring EACH plane's exact `rowStride` and `pixelStride`. Writing raw packed NV12
-     * into `getInputBuffer(inputIdx)` under `COLOR_FormatYUV420Flexible` misaligns chroma
-     * on Qualcomm/MediaTek/Exynos encoders and produces dark greenish-black corrupted video!
+     * Uses `activeCodec.getInputImage(inputIdx)` with bulk row copies honoring each
+     * plane's exact `rowStride` and `pixelStride`, and queues with `required` bytes
+     * directly without calling `getInputBuffer(inputIdx)` (which invalidates the InputImage).
      */
     fun encodeNv21(nv21: ByteArray, width: Int, height: Int): ByteArray? {
         val targetW = width and 1.inv()
@@ -238,10 +242,8 @@ internal class HardwareH264Encoder(
                 } finally {
                     runCatching { inputImage.close() }
                 }
-                val inputBuf = activeCodec.getInputBuffer(inputIdx)
-                val queuedSize = inputBuf?.capacity()?.coerceAtMost(required * 2) ?: required
                 val ptsUs = (frameIndex++ * 1_000_000L) / fps.coerceAtLeast(1)
-                activeCodec.queueInputBuffer(inputIdx, 0, queuedSize, ptsUs, 0)
+                activeCodec.queueInputBuffer(inputIdx, 0, required, ptsUs, 0)
             } else {
                 // Device encoder doesn't expose InputImage — release cleanly and disable H.264 so caller falls back to MJPEG.
                 runCatching { activeCodec.queueInputBuffer(inputIdx, 0, 0, 0L, 0) }
@@ -319,17 +321,101 @@ internal class HardwareH264Encoder(
         val uPixelStride = uPlane.pixelStride
         val vPixelStride = vPlane.pixelStride
 
-        for (row in 0 until chromaH) {
-            val srcRow = ySize + row * chromaW * 2
-            val uRowBase = row * uRowStride
-            val vRowBase = row * vRowStride
-            for (col in 0 until chromaW) {
-                val vVal = nv21[srcRow + col * 2]
-                val uVal = nv21[srcRow + col * 2 + 1]
-                val uPos = uRowBase + col * uPixelStride
-                val vPos = vRowBase + col * vPixelStride
-                if (uPos < uBuf.limit()) uBuf.put(uPos, uVal)
-                if (vPos < vBuf.limit()) vBuf.put(vPos, vVal)
+        if (uPixelStride == 1 && vPixelStride == 1) {
+            // Planar I420: de-interleave each NV21 row in Kotlin arrays, then bulk-put per row (1000x faster than per-pixel JNI)
+            if (uRowScratch.size < chromaW) uRowScratch = ByteArray(chromaW)
+            if (vRowScratch.size < chromaW) vRowScratch = ByteArray(chromaW)
+            for (row in 0 until chromaH) {
+                val srcRow = ySize + row * chromaW * 2
+                for (col in 0 until chromaW) {
+                    vRowScratch[col] = nv21[srcRow + col * 2]
+                    uRowScratch[col] = nv21[srcRow + col * 2 + 1]
+                }
+                val uBase = row * uRowStride
+                val vBase = row * vRowStride
+                if (uBase + chromaW <= uBuf.limit()) {
+                    uBuf.position(uBase)
+                    uBuf.put(uRowScratch, 0, chromaW)
+                }
+                if (vBase + chromaW <= vBuf.limit()) {
+                    vBuf.position(vBase)
+                    vBuf.put(vRowScratch, 0, chromaW)
+                }
+            }
+        } else if (uPixelStride == 2 && vPixelStride == 2) {
+            // Semi-planar NV12 vs NV21: in Android MediaCodec InputImage, the leading chroma
+            // plane has capacity == trailing plane capacity + 1 (offset 0 vs offset 1).
+            val rowBytes = chromaW * 2
+            val isNv12 = uBuf.capacity() > vBuf.capacity()
+            val isNv21 = vBuf.capacity() > uBuf.capacity()
+            if (isNv12) {
+                if (uvInterleavedScratch.size < rowBytes) uvInterleavedScratch = ByteArray(rowBytes)
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val uBase = row * uRowStride
+                    if (uBase + rowBytes <= uBuf.limit()) {
+                        var i = 0
+                        while (i < rowBytes) {
+                            uvInterleavedScratch[i] = nv21[srcRow + i + 1] // U
+                            uvInterleavedScratch[i + 1] = nv21[srcRow + i] // V
+                            i += 2
+                        }
+                        uBuf.position(uBase)
+                        uBuf.put(uvInterleavedScratch, 0, rowBytes)
+                    } else {
+                        val vBase = row * vRowStride
+                        for (col in 0 until chromaW) {
+                            val uPos = uBase + col * 2
+                            val vPos = vBase + col * 2
+                            if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                            if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                        }
+                    }
+                }
+            } else if (isNv21) {
+                // Direct bulk copy: NV21 -> NV21 needs zero byte swapping
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val vBase = row * vRowStride
+                    if (vBase + rowBytes <= vBuf.limit()) {
+                        vBuf.position(vBase)
+                        vBuf.put(nv21, srcRow, rowBytes)
+                    } else {
+                        val uBase = row * uRowStride
+                        for (col in 0 until chromaW) {
+                            val uPos = uBase + col * 2
+                            val vPos = vBase + col * 2
+                            if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                            if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                        }
+                    }
+                }
+            } else {
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val uBase = row * uRowStride
+                    val vBase = row * vRowStride
+                    for (col in 0 until chromaW) {
+                        val uPos = uBase + col * 2
+                        val vPos = vBase + col * 2
+                        if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                        if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                    }
+                }
+            }
+        } else {
+            for (row in 0 until chromaH) {
+                val srcRow = ySize + row * chromaW * 2
+                val uRowBase = row * uRowStride
+                val vRowBase = row * vRowStride
+                for (col in 0 until chromaW) {
+                    val vVal = nv21[srcRow + col * 2]
+                    val uVal = nv21[srcRow + col * 2 + 1]
+                    val uPos = uRowBase + col * uPixelStride
+                    val vPos = vRowBase + col * vPixelStride
+                    if (uPos < uBuf.limit()) uBuf.put(uPos, uVal)
+                    if (vPos < vBuf.limit()) vBuf.put(vPos, vVal)
+                }
             }
         }
     }
@@ -899,23 +985,44 @@ class CameraXFrameSource(
         when (rotation) {
             90 -> {
                 val outW = height
-                for (y in 0 until height) {
-                    val srcRow = y * width
-                    val dstCol = outW - 1 - y
-                    for (x in 0 until width) {
-                        dst[x * outW + dstCol] = src[srcRow + x]
+                val tile = 16
+                var ty = 0
+                while (ty < height) {
+                    val yEnd = minOf(ty + tile, height)
+                    var tx = 0
+                    while (tx < width) {
+                        val xEnd = minOf(tx + tile, width)
+                        for (y in ty until yEnd) {
+                            val srcRow = y * width
+                            val dstCol = outW - 1 - y
+                            for (x in tx until xEnd) {
+                                dst[x * outW + dstCol] = src[srcRow + x]
+                            }
+                        }
+                        tx += tile
                     }
+                    ty += tile
                 }
                 val outChromaW = chromaH
-                for (cy in 0 until chromaH) {
-                    val srcRow = ySize + cy * chromaW * 2
-                    val dstCol = (outChromaW - 1 - cy) * 2
-                    for (cx in 0 until chromaW) {
-                        val dstIdx = ySize + cx * outChromaW * 2 + dstCol
-                        val srcIdx = srcRow + cx * 2
-                        dst[dstIdx] = src[srcIdx]
-                        dst[dstIdx + 1] = src[srcIdx + 1]
+                var cty = 0
+                while (cty < chromaH) {
+                    val cyEnd = minOf(cty + tile, chromaH)
+                    var ctx = 0
+                    while (ctx < chromaW) {
+                        val cxEnd = minOf(ctx + tile, chromaW)
+                        for (cy in cty until cyEnd) {
+                            val srcRow = ySize + cy * chromaW * 2
+                            val dstCol = (outChromaW - 1 - cy) * 2
+                            for (cx in ctx until cxEnd) {
+                                val dstIdx = ySize + cx * outChromaW * 2 + dstCol
+                                val srcIdx = srcRow + cx * 2
+                                dst[dstIdx] = src[srcIdx]
+                                dst[dstIdx + 1] = src[srcIdx + 1]
+                            }
+                        }
+                        ctx += tile
                     }
+                    cty += tile
                 }
             }
             180 -> {
@@ -933,22 +1040,43 @@ class CameraXFrameSource(
             else -> { // 270
                 val outW = height
                 val outH = width
-                for (y in 0 until height) {
-                    val srcRow = y * width
-                    for (x in 0 until width) {
-                        dst[(outH - 1 - x) * outW + y] = src[srcRow + x]
+                val tile = 16
+                var ty = 0
+                while (ty < height) {
+                    val yEnd = minOf(ty + tile, height)
+                    var tx = 0
+                    while (tx < width) {
+                        val xEnd = minOf(tx + tile, width)
+                        for (y in ty until yEnd) {
+                            val srcRow = y * width
+                            for (x in tx until xEnd) {
+                                dst[(outH - 1 - x) * outW + y] = src[srcRow + x]
+                            }
+                        }
+                        tx += tile
                     }
+                    ty += tile
                 }
                 val outChromaW = chromaH
                 val outChromaH = chromaW
-                for (cy in 0 until chromaH) {
-                    val srcRow = ySize + cy * chromaW * 2
-                    for (cx in 0 until chromaW) {
-                        val dstIdx = ySize + (outChromaH - 1 - cx) * outChromaW * 2 + cy * 2
-                        val srcIdx = srcRow + cx * 2
-                        dst[dstIdx] = src[srcIdx]
-                        dst[dstIdx + 1] = src[srcIdx + 1]
+                var cty = 0
+                while (cty < chromaH) {
+                    val cyEnd = minOf(cty + tile, chromaH)
+                    var ctx = 0
+                    while (ctx < chromaW) {
+                        val cxEnd = minOf(ctx + tile, chromaW)
+                        for (cy in cty until cyEnd) {
+                            val srcRow = ySize + cy * chromaW * 2
+                            for (cx in ctx until cxEnd) {
+                                val dstIdx = ySize + (outChromaH - 1 - cx) * outChromaW * 2 + cy * 2
+                                val srcIdx = srcRow + cx * 2
+                                dst[dstIdx] = src[srcIdx]
+                                dst[dstIdx + 1] = src[srcIdx + 1]
+                            }
+                        }
+                        ctx += tile
                     }
+                    cty += tile
                 }
             }
         }
@@ -966,6 +1094,7 @@ class CameraXFrameSource(
             runCatching {
                 currentProvider.unbind(useCase)
                 cameraRef.set(currentProvider.bindToLifecycle(lifecycleOwner, selector, useCase))
+                requestKeyFrame()
             }
         }
     }

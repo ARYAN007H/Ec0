@@ -397,6 +397,9 @@ class ContinuityHubController(
     private val _embeddedMirrorFrame = MutableStateFlow<ByteArray?>(null)
     val embeddedMirrorFrame: StateFlow<ByteArray?> = _embeddedMirrorFrame.asStateFlow()
 
+    private val _embeddedMirrorActive = MutableStateFlow(false)
+    val embeddedMirrorActive: StateFlow<Boolean> = _embeddedMirrorActive.asStateFlow()
+
     private val _commandPaletteTrigger = MutableStateFlow(0L)
     val commandPaletteTrigger: StateFlow<Long> = _commandPaletteTrigger.asStateFlow()
 
@@ -1447,6 +1450,7 @@ class ContinuityHubController(
 
                 // Tier 1 & 2 path: Full interactive scrcpy (supports per-app virtual displays + audio + touch/keyboard)
                 if (serial != null) {
+                    _embeddedMirrorActive.value = false
                     _embeddedMirrorFrame.value = null
                     val cmd = ScrcpyMirrorStartCommand(
                         host = host.ifBlank { peerIp ?: "127.0.0.1" },
@@ -1473,11 +1477,21 @@ class ContinuityHubController(
                 val useEmbedded = !popOutExternal && caps.hasFfmpeg
                 if (startApp == null && activeSession != null && (useEmbedded || caps.hasFfplay)) {
                     val (listenPort, tokenHex) = if (useEmbedded) {
+                        _embeddedMirrorFrame.value = null
+                        _embeddedMirrorActive.value = true
                         node.scrcpyCoordinator.startEmbeddedZeroAdbMirrorReceiver(
                             onFrame = { jpeg -> _embeddedMirrorFrame.value = jpeg },
-                            onEnded = { _embeddedMirrorFrame.value = null },
+                            onEnded = {
+                                _embeddedMirrorActive.value = false
+                                _embeddedMirrorFrame.value = null
+                            },
+                            onError = { detail ->
+                                mirrorLog.warning("Embedded mirror decoder: $detail")
+                                _statusBanner.value = "Mirror decoder: $detail"
+                            },
                         )
                     } else {
+                        _embeddedMirrorActive.value = false
                         _embeddedMirrorFrame.value = null
                         node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
                     }
@@ -1515,6 +1529,8 @@ class ContinuityHubController(
                     },
                 )
             } catch (e: Exception) {
+                _embeddedMirrorActive.value = false
+                _embeddedMirrorFrame.value = null
                 mirrorLog.warning("Mirror failed: ${e.javaClass.simpleName}: ${e.message}")
                 _statusBanner.value = "Screen mirror failed: ${e.message}"
             }
@@ -1587,6 +1603,7 @@ class ContinuityHubController(
     }
 
     fun stopScreenMirror() {
+        _embeddedMirrorActive.value = false
         _embeddedMirrorFrame.value = null
         node.scrcpyCoordinator.stopLocalMirror()
         activeSessionOrNull()?.let { session ->
@@ -2206,22 +2223,28 @@ class ContinuityHubController(
                 return@launch
             }
             val commands = srv.buildOpenInFileManagerCommands()
-            var launched = false
+            var launchedCmd: String? = null
             for (argv in commands) {
                 val ok = runCatching {
-                    ProcessBuilder(argv).redirectErrorStream(true).start()
-                    true
+                    val proc = ProcessBuilder(argv)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                    // Wait briefly so failing launchers (e.g. `gio open dav://` without gvfs-dav)
+                    // report non-zero exit instead of falsely succeeding.
+                    val exited = proc.waitFor(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (exited) proc.exitValue() == 0 else proc.isAlive
                 }.getOrDefault(false)
                 if (ok) {
-                    launched = true
+                    launchedCmd = argv.firstOrNull()
                     break
                 }
             }
             srv.syncPhoneDriveSymlink()?.let { _phoneDriveSymlinkPath.value = it.toString() }
-            _statusBanner.value = if (launched) {
-                "Opened Phone Drive in Linux file manager (${srv.mountUrl})"
+            _statusBanner.value = if (launchedCmd != null) {
+                "Opened Phone Drive in $launchedCmd (${srv.mountUrl})"
             } else {
-                "Connect file manager to ${srv.mountUrl} (user: ec0)"
+                "Connect file manager to webdav://ec0@127.0.0.1:${srv.boundPort}/ (install dolphin or gvfs-dav)"
             }
         }
     }
@@ -2249,10 +2272,14 @@ class ContinuityHubController(
 
     fun sendCurrentClipboardUrlToPhone() {
         scope.launch(Dispatchers.IO) {
-            val raw = runCatching {
-                val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
-                cb.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
-            }.getOrNull()?.trim().orEmpty()
+            // Wayland/X11 native clipboard bridge first (AWT Toolkit.systemClipboard often returns
+            // empty or stale text under Wayland compositors like Hyprland/Sway).
+            val raw = clipboardBridge.readCurrentText()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching {
+                    val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                    cb.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
+                }.getOrNull()?.trim().orEmpty()
             val safeUrl = runCatching {
                 ec0.core.engine.protocol.HandoffProtocol.validateSafeHandoffUrl(raw)
             }.getOrNull()

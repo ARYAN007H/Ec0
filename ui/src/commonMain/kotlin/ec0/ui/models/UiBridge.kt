@@ -358,6 +358,9 @@ interface UiBridge {
     /** Live JPEG frame stream for the embedded Zero-ADB interactive Mirror Viewport. */
     val embeddedMirrorFrame: StateFlow<ByteArray?> get() = MutableStateFlow(null)
 
+    /** True while an embedded Zero-ADB mirror session is starting or actively streaming. */
+    val embeddedMirrorActive: StateFlow<Boolean> get() = MutableStateFlow(false)
+
     /** Injects normalized permille (0..1000) touch/swipe/navigation/text into the mirrored phone. */
     fun sendPhoneTouch(
         action: String,

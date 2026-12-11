@@ -1000,6 +1000,7 @@ class Ec0CompanionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeServiceInstance = this
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
@@ -1007,6 +1008,7 @@ class Ec0CompanionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeServiceInstance = this
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
@@ -1022,6 +1024,9 @@ class Ec0CompanionService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        if (activeServiceInstance === this) {
+            activeServiceInstance = null
+        }
         serviceUiScope.cancel()
         shutdownActiveHost()
         super.onDestroy()
@@ -1236,6 +1241,9 @@ class Ec0CompanionService : Service() {
         private var activePromoteHook: (() -> Unit)? = null
 
         @Volatile
+        private var activeServiceInstance: Ec0CompanionService? = null
+
+        @Volatile
         internal var mediaProjectionActiveFlag: Boolean = false
 
         private val _pendingProjectionMirror = MutableStateFlow<PendingProjectionMirrorRequest?>(null)
@@ -1245,9 +1253,25 @@ class Ec0CompanionService : Service() {
             val req = _pendingProjectionMirror.value ?: return false
             _pendingProjectionMirror.value = null
             mediaProjectionActiveFlag = true
-            runCatching { activePromoteHook?.invoke() }
+            // Android 14/15 requires startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            // BEFORE calling MediaProjectionManager.getMediaProjection().
+            val promote = activePromoteHook ?: activeServiceInstance?.let { svc -> { svc.promoteToForeground() } }
+            if (promote != null) {
+                runCatching { promote.invoke() }
+            } else {
+                appContextHolder?.let { ctx ->
+                    runCatching {
+                        ctx.startForegroundService(Intent(ctx, Ec0CompanionService::class.java))
+                    }
+                }
+            }
             val streamer = activeScreenMirrorStreamer ?: return false
-            return streamer.startWithProjectionGrant(resultCode, resultData, req)
+            val started = streamer.startWithProjectionGrant(resultCode, resultData, req)
+            if (!started) {
+                mediaProjectionActiveFlag = false
+                runCatching { promote?.invoke() }
+            }
+            return started
         }
 
         fun dismissPendingProjectionMirror() {
@@ -1257,6 +1281,8 @@ class Ec0CompanionService : Service() {
         fun stopActiveScreenMirror() {
             mediaProjectionActiveFlag = false
             runCatching { activeScreenMirrorStreamer?.stop() }
+            val promote = activePromoteHook ?: activeServiceInstance?.let { svc -> { svc.promoteToForeground() } }
+            runCatching { promote?.invoke() }
         }
 
         fun activeCameraStatusFlow(): StateFlow<ec0.core.engine.protocol.CameraStatusInfo>? =
@@ -1347,6 +1373,10 @@ class Ec0CompanionService : Service() {
         ): CompanionServiceHost {
             synchronized(hostLock) {
                 activeHost?.let { existing ->
+                    if (promoteHook != null) {
+                        activePromoteHook = promoteHook
+                        activeCameraStreamer?.onArming = promoteHook
+                    }
                     existing.start()
                     return existing
                 }
@@ -1436,12 +1466,19 @@ class Ec0CompanionService : Service() {
                 callMonitor.start()
 
                 // Wire hardened phone-side VFS responder (with bounded photo thumbnails, opt-in uploads, and non-blocking async downloads).
+                // App-scoped `ec0-Transfers` root is always readable without MANAGE_EXTERNAL_STORAGE;
+                // public roots (`Downloads`, `DCIM`, `Pictures`, `Documents`) unlock automatically once
+                // All Files Access is granted.
                 val vfsPhoneService = ec0.core.engine.services.VfsPhoneService(
                     rootsProvider = { buildAndroidVfsRoots(appContext) },
-                    accessGranted = { hasExternalStorageAccess(appContext) },
+                    accessGranted = { true },
                     allowUploads = { _latestSettings.value.allowVfsUploads },
                     thumbnailProvider = { file -> buildSafeVfsThumbnail(file) },
                     asyncExecutor = { block -> serviceScope.launch(Dispatchers.IO) { runCatching(block) } },
+                    deniedRootHint = {
+                        if (hasExternalStorageAccess(appContext)) null
+                        else "grant 'All files access' in ec0 on your phone to browse DCIM/Downloads"
+                    },
                 )
                 runtime.node.controlEnvelopeInterceptor = { peerDeviceId, envelope ->
                     val bodyType = envelope.bodyType
@@ -1642,10 +1679,55 @@ class Ec0CompanionService : Service() {
                 )
                 activeScreenshotObserver = screenshotObserver
                 screenshotObserver.start()
+                host.start()
+                // Wire Continuity Capture AFTER host.start() so AndroidCompanionRuntime.start()
+                // does not overwrite the interactive sheet handler with the silent headless path.
                 runtime.node.continuityCaptureService.onRemoteCaptureRequestHandler = { cmd, _ ->
                     _incomingCaptureRequest.value = cmd
+                    if (!isAppFocusedForClipboard) {
+                        runCatching {
+                            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                            if (nm != null) {
+                                val chId = "ec0_capture_req"
+                                nm.createNotificationChannel(
+                                    NotificationChannel(
+                                        chId,
+                                        "ec0 Continuity Capture",
+                                        NotificationManager.IMPORTANCE_HIGH,
+                                    ).apply {
+                                        description = "Prompts to take a photo, scan a document, or draw a sketch requested by your PC."
+                                    },
+                                )
+                                val label = when (cmd.mode) {
+                                    "document_scan" -> "Scan Document"
+                                    "sketch" -> "Insert Sketch"
+                                    else -> "Take Photo"
+                                }
+                                val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                                    )
+                                }
+                                val pi = PendingIntent.getActivity(
+                                    appContext,
+                                    49895,
+                                    openIntent,
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                                )
+                                val notif = Notification.Builder(appContext, chId)
+                                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                                    .setContentTitle("PC requested: $label")
+                                    .setContentText("Tap to open ec0 and capture right into your PC")
+                                    .setContentIntent(pi)
+                                    .setAutoCancel(true)
+                                    .build()
+                                nm.notify(49895, notif)
+                            }
+                        }
+                    }
                 }
-                host.start()
 
                 // A4: QS tile seams — the tiles read/write the live setting and
                 // send the lock command through the active host. The clipboard
@@ -1715,7 +1797,7 @@ class Ec0CompanionService : Service() {
          * policy/echo/dedupe tail as the listener path.
          */
         fun pushClipboardFromActivity(text: String, isSensitive: Boolean = false) {
-            activeClipboardWatcher?.pushText(text, isSensitive)
+            activeClipboardWatcher?.pushText(text, isSensitive, forceFocused = true)
             val trimmed = text.trim()
             if (trimmed.isNotEmpty()) {
                 activeHost?.runtime?.node?.clipboardShelfManager?.recordItem(
@@ -1962,27 +2044,31 @@ class Ec0CompanionService : Service() {
 
         private fun buildAndroidVfsRoots(context: Context): Map<String, File> {
             val roots = LinkedHashMap<String, File>()
-            val publicCandidates = listOf(
-                "Downloads" to Environment.DIRECTORY_DOWNLOADS,
-                "DCIM" to Environment.DIRECTORY_DCIM,
-                "Pictures" to Environment.DIRECTORY_PICTURES,
-                "Documents" to Environment.DIRECTORY_DOCUMENTS,
-            )
-            for ((name, dirType) in publicCandidates) {
-                runCatching {
-                    val dir = Environment.getExternalStoragePublicDirectory(dirType)
-                    if (dir != null && dir.isDirectory) {
-                        roots[name] = dir
+            if (hasExternalStorageAccess(context)) {
+                val publicCandidates = listOf(
+                    "Downloads" to Environment.DIRECTORY_DOWNLOADS,
+                    "DCIM" to Environment.DIRECTORY_DCIM,
+                    "Pictures" to Environment.DIRECTORY_PICTURES,
+                    "Documents" to Environment.DIRECTORY_DOCUMENTS,
+                )
+                for ((name, dirType) in publicCandidates) {
+                    runCatching {
+                        val dir = Environment.getExternalStoragePublicDirectory(dirType)
+                        if (dir != null && dir.isDirectory && dir.canRead()) {
+                            roots[name] = dir
+                        }
                     }
                 }
             }
-            if (roots.isEmpty()) {
+            // Always expose the app-owned transfers directory so Phone Storage & WebDAV
+            // work immediately even before MANAGE_EXTERNAL_STORAGE is granted (and on Play builds).
+            runCatching {
                 val appDownloads = File(
                     context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
                     "ec0",
-                )
+                ).apply { mkdirs() }
                 if (appDownloads.isDirectory) {
-                    roots["Downloads"] = appDownloads
+                    roots["ec0-Transfers"] = appDownloads
                 }
             }
             return roots
