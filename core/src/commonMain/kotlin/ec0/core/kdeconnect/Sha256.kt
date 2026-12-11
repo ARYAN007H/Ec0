@@ -13,10 +13,15 @@
  */
 package ec0.core.kdeconnect
 
+import ec0.core.engine.nativebridge.NativeAccelerator
+
 /** SHA-256 digest over raw bytes; 32-byte output, big-endian. */
 object Sha256 {
 
     fun digest(message: ByteArray): ByteArray {
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.sha256(message)?.let { return it }
+        }
         var h0 = 0x6a09e667.toInt()
         var h1 = 0xbb67ae85.toInt()
         var h2 = 0x3c6ef372.toInt()

@@ -13,6 +13,7 @@
  */
 package ec0.core.engine
 
+import ec0.core.engine.nativebridge.NativeAccelerator
 import ec0.core.kdeconnect.Sha256
 
 data class SessionKeyMaterial(
@@ -234,6 +235,14 @@ object HkdfSha256 {
         require(localPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
         require(peerPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
         require(sessionId32.size == EngineConstants.SESSION_ID_BYTES)
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.computeSafetyNumber(
+                localPub32 = localPubRaw32,
+                peerPub32 = peerPubRaw32,
+                sessionId32 = sessionId32,
+                postQuantum = postQuantum,
+            )?.let { return it }
+        }
         val firstIsLocal = compareUnsignedLex(localPubRaw32, peerPubRaw32) <= 0
         val k1 = if (firstIsLocal) localPubRaw32 else peerPubRaw32
         val k2 = if (firstIsLocal) peerPubRaw32 else localPubRaw32

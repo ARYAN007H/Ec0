@@ -45,7 +45,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class TenPillarContinuityProductionTest {
+class ContinuityFeatureMatrixTest {
 
     private class RecordingLauncher(private val exitCode: Int = 0) : ExternalProcessLauncher {
         val commands = CopyOnWriteArrayList<List<String>>()

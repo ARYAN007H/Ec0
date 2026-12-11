@@ -23,10 +23,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Rust (Linux musl + glibc + Android arm64-v8a)
+      - name: Setup Rust (Linux musl + glibc + Android arm64-v8a/x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl,aarch64-linux-android
+          targets: x86_64-unknown-linux-musl,aarch64-linux-android,x86_64-linux-android
 
       - name: Install cargo-zigbuild & cargo-deny
         uses: taiki-e/install-action@v2
@@ -104,7 +104,7 @@ jobs:
                   raise SystemExit(f"ERROR: libec0_core.so requires {line}, exceeding glibc 2.31 floor!")
           PY
 
-      - name: Cross-Compile Android JNI (arm64-v8a)
+      - name: Cross-Compile Android JNI (arm64-v8a + x86_64)
         run: |
           set -euo pipefail
           NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
@@ -114,15 +114,22 @@ jobs:
           export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
           export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
           cargo build --locked --release --manifest-path rust-core/Cargo.toml --target aarch64-linux-android -p ec0-ffi
-          mkdir -p android-app/src/main/jniLibs/arm64-v8a
+          mkdir -p android-app/src/main/jniLibs/arm64-v8a android-app/src/main/jniLibs/x86_64
           cp rust-core/target/aarch64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
+
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN/x86_64-linux-android28-clang"
+          export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang"
+          export CXX_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang++"
+          export AR_x86_64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build --locked --release --manifest-path rust-core/Cargo.toml --target x86_64-linux-android -p ec0-ffi
+          cp rust-core/target/x86_64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/x86_64/libec0_core.so
 
       - name: Verify Hybrid Engine & Full Test Gate
         env:
           EC0_REQUIRE_NATIVE_RUST: "1"
         run: |
           set -euo pipefail
-          gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
+          gradle :ui:jvmTest :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
           node --test web/core-logic.test.mjs
 
       - name: Prepare Release Android Keystore (if configured)
@@ -153,7 +160,9 @@ jobs:
           test -x "$PACKAGED_EC0D"
           "$PACKAGED_EC0D" --version
           unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/arm64-v8a/libec0_core.so'
+          unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/x86_64/libec0_core.so'
           unzip -l android-app/build/outputs/bundle/playRelease/android-app-play-release.aab | grep 'base/lib/arm64-v8a/libec0_core.so'
+          unzip -l android-app/build/outputs/bundle/playRelease/android-app-play-release.aab | grep 'base/lib/x86_64/libec0_core.so'
           PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
           test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
           if grep -E 'READ_SMS|SEND_SMS|MANAGE_EXTERNAL_STORAGE' "$PLAY_MANIFEST"; then

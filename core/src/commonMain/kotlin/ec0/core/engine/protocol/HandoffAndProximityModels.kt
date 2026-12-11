@@ -1,18 +1,15 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * Slice 11 Continuity Wire Models & Pure-Kotlin Helpers (`commonMain`):
- *   1. Seamless App & Browser Handoff (`category = "handoff"`, `handoff_activity`,
- *      `handoff_open`) with strict `http`/`https` URI validation (`validateSafeHandoffUrl`).
- *   2. Smart 2FA / OTP Verification Code Extractor (`OtpCodeExtractor`).
- *   3. Proximity Workstation Lock & "Find My Phone" Siren (`category = "sec"`,
- *      `workstation_lock`, `find_my_ring`).
- *   4. Continuity Sketch / Instant Screenshot Vector Markup (`ContinuitySketchStroke`,
- *      `ContinuitySketchOverlay`) with integer-only `0..1000` permille coordinates
- *      for deterministic `CanonicalJson` signing.
+ * Continuity wire models and shared helpers (`commonMain`):
+ *   - App and browser URL handoff (`handoff_activity`, `handoff_open`) with strict http/https validation.
+ *   - 2FA / OTP verification code extractor (`OtpCodeExtractor`).
+ *   - Proximity workstation lock and Find My Phone alert (`workstation_lock`, `find_my_ring`).
+ *   - Continuity Sketch vector markup using integer permille coordinates for canonical signing.
  */
 package ec0.core.engine.protocol
 
+import ec0.core.engine.nativebridge.NativeAccelerator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -168,6 +165,9 @@ object OtpCodeExtractor {
      * grouped 3+3 codes (e.g. `482-910` -> `482910`).
      */
     fun extractOtpCode(title: String, body: String): String? {
+        if (NativeAccelerator.isNativeAvailable) {
+            return NativeAccelerator.extractOtp(title, body)
+        }
         val combined = "$title $body"
         val lower = combined.lowercase()
         if (CONTEXT_KEYWORDS.none { lower.contains(it) }) {

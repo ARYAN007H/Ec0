@@ -29,7 +29,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-class EcosystemProModelsTest {
+class ContinuityFeatureModelsTest {
     @Test
     fun allModelsRoundTripAndCanonicalJsonSafe() {
         val audioCmd = AudioRouteCommand(

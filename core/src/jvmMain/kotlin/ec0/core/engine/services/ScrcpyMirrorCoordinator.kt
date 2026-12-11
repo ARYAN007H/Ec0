@@ -563,23 +563,7 @@ class EmbeddedMirrorFrameReceiver(
                     return@Thread
                 }
 
-                val proc = ProcessBuilder(
-                    listOf(
-                        ffmpegBinary,
-                        "-hide_banner",
-                        "-loglevel", "error",
-                        "-fflags", "nobuffer",
-                        "-flags", "low_delay",
-                        "-probesize", "32",
-                        "-analyzeduration", "0",
-                        "-f", "h264",
-                        "-i", "pipe:0",
-                        "-f", "image2pipe",
-                        "-vcodec", "mjpeg",
-                        "-q:v", "5",
-                        "-",
-                    ),
-                ).start()
+                val proc = ProcessBuilder(buildLowLatencyFfmpegArgs(ffmpegBinary)).start()
                 decoderProcess = proc
 
                 // Drain stderr into a bounded buffer so ffmpeg never blocks and errors are surfaced
@@ -656,6 +640,31 @@ class EmbeddedMirrorFrameReceiver(
         clientSocket = null
         serverSocket = null
         decoderProcess = null
+    }
+
+    companion object {
+        /**
+         * Builds the low-latency ffmpeg pipeline for decoding raw H.264 Annex-B into
+         * immediately-flushed MJPEG frames for the embedded Compose Desktop viewport.
+         */
+        fun buildLowLatencyFfmpegArgs(ffmpegBinary: String = "ffmpeg"): List<String> = listOf(
+            ffmpegBinary,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-fflags", "nobuffer",
+            "-flags", "low_delay",
+            "-flags2", "fast",
+            "-threads", "2",
+            "-probesize", "32",
+            "-analyzeduration", "0",
+            "-f", "h264",
+            "-i", "pipe:0",
+            "-flush_packets", "1",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "-q:v", "6",
+            "-",
+        )
     }
 }
 

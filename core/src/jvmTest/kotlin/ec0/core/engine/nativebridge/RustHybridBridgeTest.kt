@@ -233,4 +233,35 @@ class RustHybridBridgeTest {
         )
         println("HYBRID_BENCH_JSON=$json")
     }
+
+    @Test
+    fun nativeAcceleratorMirrorFlagsAndDiagnosticsChecks() {
+        val sample = "ec0-native-accelerator-check".encodeToByteArray()
+        assertEquals(32, Sha256.digest(sample).size)
+        assertEquals(RustCoreBridge.isNativeAvailable, NativeAccelerator.isNativeAvailable)
+        assertEquals(RustCoreBridge.engineBackendLabel, NativeAccelerator.engineBackendLabel)
+
+        val ffmpegArgs = ec0.core.engine.services.EmbeddedMirrorFrameReceiver.buildLowLatencyFfmpegArgs("ffmpeg")
+        assertTrue(ffmpegArgs.contains("-flush_packets"))
+        assertTrue(ffmpegArgs.contains("-flags2"))
+        assertTrue(ffmpegArgs.contains("fast"))
+        assertTrue(ffmpegArgs.contains("-threads"))
+
+        val configuredRunner = ec0.core.engine.services.SystemHealthDiagnosticsRunner(
+            commandRunner = { 0 },
+            nativeRustProvider = { true to "Rust Native (libec0_core.so)" },
+            blindRelayProvider = {
+                ec0.core.engine.transport.BlindRelayConfig(host = "relay.example.net", port = 53330, enabled = true)
+            },
+        )
+        val checks = configuredRunner.runAllChecks()
+        val ids = checks.map { it.id }.toSet()
+        assertTrue("native_engine" in ids)
+        assertTrue("blind_relay" in ids)
+        assertTrue("gvfs_mount" in ids)
+        assertEquals(9, checks.size)
+        val relayCheck = checks.first { it.id == "blind_relay" }
+        assertEquals(ec0.core.engine.services.DiagnosticSeverity.OK, relayCheck.severity)
+        assertTrue(relayCheck.summary.contains("relay.example.net:53330"))
+    }
 }

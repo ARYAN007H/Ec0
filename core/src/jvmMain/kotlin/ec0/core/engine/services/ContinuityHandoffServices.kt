@@ -1,26 +1,21 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * Slice 11 Production-Grade Continuity Services (`jvmMain`):
- *   1. UsbAdbTunnelCoordinator — Tier-0 USB-C `adb forward` zero-Wi-Fi deterministic
- *      transport tunnel for both `ec0-engine` (`:49880`) and `CamDroid` (`:4747`).
+ * Continuity and handoff services (JVM / desktop & Android):
+ *   1. UsbAdbTunnelCoordinator — USB-C `adb forward` tunnel for `ec0-engine` (`:49880`)
+ *      and `CamDroid` (`:4747`).
  *   2. ContinuityVirtualMicBridge — PipeWire / PulseAudio virtual microphone
- *      (`pactl load-module module-pipe-source`) + `CamDroidV2Packet` A/V timestamp
- *      drift calculator.
- *   3. HandoffAndProximityService — Seamless browser/app URL Handoff (`xdg-open`),
- *      remote workstation lock (`loginctl lock-session`), and "Find My Phone" DND-override
- *      siren (`find_my_ring`).
+ *      (`pactl load-module module-pipe-source`) and A/V timestamp drift tracking.
+ *   3. HandoffAndProximityService — Browser/app URL handoff (`xdg-open`), remote
+ *      workstation lock (`loginctl lock-session`), and Find My Phone ring commands.
  *   4. LocalDaemonIpcServer & LocalDaemonIpcClient — Authenticated loopback IPC so
- *      KDE Dolphin / GNOME Nautilus context-menu invocations (`--send-files`) hand off
- *      file paths to the running desktop daemon in <5 ms.
- *   5. TransferThroughputTracker — Exponential moving-average (EMA) transfer speed
- *      (`MB/s`) and remaining-time (`ETA mm:ss`) calculator.
+ *      file manager integrations (`--send-files`) and CLI commands reach the running daemon.
+ *   5. TransferThroughputTracker — Exponential moving-average (EMA) speed & ETA tracker.
  */
 package ec0.core.engine.services
 
 import ec0.core.engine.CanonicalJson
 import ec0.core.engine.Ec0Envelope
-import ec0.core.engine.Ec0EnvelopeCodec
 import ec0.core.engine.EngineConstants
 import ec0.core.engine.EngineEncoding.toHex
 import ec0.core.engine.crypto.EncryptedIdentityStore
@@ -97,7 +92,6 @@ class UsbAdbTunnelCoordinator(
             val serial = parts[0]
             val state = parts[1]
             if (state != "device") continue
-            // Exclude wireless ADB (host:port) so only physical USB-C cables are treated as Tier-0
             if (serial.contains(":")) continue
             if (!SAFE_SERIAL_REGEX.matches(serial)) continue
             val modelToken = parts.firstOrNull { it.startsWith("model:") }
@@ -191,7 +185,7 @@ class ContinuityVirtualMicBridge(
         /**
          * Resolves a user-private `0700` runtime path (`$XDG_RUNTIME_DIR/ec0/camdroid-mic.pcm`
          * or `~/.config/ec0/run/camdroid-mic.pcm`) instead of world-writable `/tmp`
-         * to prevent local symlink-clobber / eavesdropping attacks (Feature #11 hygiene).
+         * to prevent local symlink-clobber / eavesdropping attacks.
          */
         fun defaultSecurePipePath(): String {
             val xdgRuntime = System.getenv("XDG_RUNTIME_DIR")?.trim().orEmpty()
@@ -204,6 +198,7 @@ class ContinuityVirtualMicBridge(
             return File(runDir, "camdroid-mic.pcm").absolutePath
         }
     }
+
     private val _virtualMicActive = MutableStateFlow(false)
     val virtualMicActive: StateFlow<Boolean> = _virtualMicActive.asStateFlow()
 
@@ -274,10 +269,8 @@ class HandoffAndProximityService(
     private val onHandoffOpenRequested: (HandoffOpenCommand) -> Unit = {},
     private val onWorkstationLockRequested: (WorkstationLockCommand) -> Unit = {},
     /**
-     * Phone-side ring executor hook. `private` on the desktop (the desktop is the
-     * RING INITIATOR — it dials its own siren), but the Android runtime assigns a
-     * post-construction executor here so a received CMD_FIND_MY_RING actually rings
-     * the phone (deep-integration slice A2). Public var by design.
+     * Phone-side ring executor hook. Assigned by the Android host service so incoming
+     * `CMD_FIND_MY_RING` commands trigger the device ringtone / siren.
      */
     var onFindMyRingRequested: (FindMyRingCommand) -> Unit = {},
 ) {
@@ -407,8 +400,8 @@ class HandoffAndProximityService(
 
 /**
  * Authenticated loopback CLI IPC server (`127.0.0.1`) so Dolphin / Nautilus
- * right-click "AirDrop" scripts (`ec0-desktop --send-files ...`) can hand file paths
- * to an already-running `ec0` desktop daemon in <5 ms without launching a second JVM.
+ * right-click integrations (`ec0-desktop --send-files ...`) can hand file paths
+ * to an already-running `ec0` desktop daemon without launching a second JVM.
  */
 class LocalDaemonIpcServer(
     private val descriptorFile: File = File(EncryptedIdentityStore.defaultConfigDir(), "daemon_ipc.json"),
@@ -471,7 +464,6 @@ class LocalDaemonIpcServer(
             val line = readBoundedLine(sock.getInputStream(), MAX_IPC_LINE_BYTES) ?: return
             val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
             val token = (obj["token"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return
-            // Constant-time compare (audit L1): gates arbitrary local commands & file handoff.
             val tokenOk = token.length == authTokenHex.length &&
                 ec0.core.engine.EngineEncoding.constantTimeEquals(
                     token.encodeToByteArray(),
@@ -655,7 +647,7 @@ data class TransferSpeedSample(
  * Exponential Moving Average (EMA) transfer throughput & ETA tracker.
  */
 class TransferThroughputTracker(
-    private val alphaPermille: Int = 350, // 0.35 EMA weight
+    private val alphaPermille: Int = 350,
 ) {
     private data class State(
         val lastBytes: Long,

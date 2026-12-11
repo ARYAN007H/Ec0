@@ -47,7 +47,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class EndToEndChaosMarathonTest {
+class ResilienceAndRecoveryTest {
 
     private class NoopMdnsTransport : MdnsDatagramTransport {
         override fun send(payload: ByteArray) = Unit

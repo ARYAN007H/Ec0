@@ -1,16 +1,16 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * VFS path hardening (walled-garden hardening): pure containment rules for the
- * phone↔desktop file-browsing protocol (B6). The phone-side receiver (future
- * slice) and the desktop download sink MUST share these exact rules so a
- * paired-but-compromised peer can never escape the explicitly granted roots.
+ * POSIX lexical path containment and filename sanitization for VFS browsing
+ * and downloads. Both desktop and phone enforce identical rules so a peer
+ * cannot traverse outside explicitly granted directories.
  *
- * Pure string logic — unit-testable on every target; JVM callers additionally
- * re-verify with `File.canonicalFile` at the write site (canonical resolution
- * catches symlinks the string rule cannot see).
+ * JVM callers additionally re-verify with `File.canonicalFile` at the I/O boundary
+ * to catch symlinks that lexical normalization cannot see.
  */
 package ec0.core.engine.protocol
+
+import ec0.core.engine.nativebridge.NativeAccelerator
 
 /** POSIX path containment + download-filename sanitization for VFS surfaces. */
 object VfsPathGuard {
@@ -24,6 +24,9 @@ object VfsPathGuard {
      * produced by canonical resolution — `File.canonicalFile` on JVM).
      */
     fun isInsideRoot(canonicalRoot: String, canonicalCandidate: String): Boolean {
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.vfsIsInsideRoot(canonicalRoot, canonicalCandidate)?.let { return it }
+        }
         val root = canonicalRoot.trimEnd('/')
         val candidate = canonicalCandidate.trimEnd('/')
         if (root.isEmpty()) return candidate.isNotEmpty() && candidate.startsWith("/")

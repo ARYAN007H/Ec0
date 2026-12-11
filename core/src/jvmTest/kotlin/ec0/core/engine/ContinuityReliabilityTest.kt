@@ -91,7 +91,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class Slice9ImprovementsTest {
+class ContinuityReliabilityTest {
 
     @Test
     fun encryptedIdentityStorePersistsAndReloadsEd25519IdentityWithChaCha20Poly1305() {

@@ -1,22 +1,16 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * Feature #14 — Production Observability, Diagnostics & Watchdog:
- *   1. SystemHealthDiagnosticsRunner: one-click health checks (mDNS, /dev/uinput,
- *      firewall, v4l2loopback, PipeWire/PulseAudio, adb/scrcpy, Keystore backend)
- *      using argv-only read-only probes with actionable auto-fix guidance.
- *   2. PiiRedactor & DiagnosticRingBuffer: bounded 500-entry log buffer that
- *      scrubs tokens, secrets, emails, phone numbers, IPs, and OTP codes.
- *   3. SupportBundleExporter: writes a redacted JSON diagnostics bundle inside
- *      `0700` `<configDir>/diagnostics/` with `0600` file permissions.
- *   4. ServiceCrashLoopWatchdog: sliding-window crash-loop detector with
- *      exponential backoff (1s..60s) and circuit-breaker trip.
+ * System observability, read-only health probes, PII-redacted diagnostics,
+ * and service crash-loop watchdog.
  */
 package ec0.core.engine.services
 
 import ec0.core.engine.CanonicalJson
 import ec0.core.engine.crypto.EncryptedIdentityStore
 import ec0.core.engine.crypto.KeySealerBackend
+import ec0.core.engine.nativebridge.RustCoreBridge
+import ec0.core.engine.transport.BlindRelayConfig
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -134,15 +128,61 @@ class SystemHealthDiagnosticsRunner(
     private val v4l2ModuleDir: File = File("/sys/module/v4l2loopback"),
     private val keystoreBackendProvider: () -> KeySealerBackend = { KeySealerBackend.FILE_0600 },
     private val multicastProbe: () -> Boolean = { defaultMulticastProbe() },
+    private val nativeRustProvider: () -> Pair<Boolean, String> = {
+        RustCoreBridge.isNativeAvailable to RustCoreBridge.engineBackendLabel
+    },
+    private val blindRelayProvider: () -> BlindRelayConfig? = { null },
 ) {
     fun runAllChecks(): List<DiagnosticCheckResult> = listOf(
+        checkNativeRustEngine(),
         checkKeystoreBackend(),
+        checkBlindRelay(),
         checkMdnsMulticast(),
         checkUinputPermissions(),
         checkPipeWireAudio(),
         checkV4l2Loopback(),
+        checkGvfsPhoneDrive(),
         checkAdbAndScrcpy(),
     )
+
+    private fun checkNativeRustEngine(): DiagnosticCheckResult {
+        val (loaded, label) = runCatching { nativeRustProvider() }
+            .getOrDefault(false to "JVM fallback")
+        return DiagnosticCheckResult(
+            id = "native_engine",
+            title = "Native Cryptographic Engine (Rust JNI)",
+            severity = if (loaded) DiagnosticSeverity.OK else DiagnosticSeverity.WARN,
+            summary = if (loaded) label else "Running pure-JVM fallback ($label).",
+            fixHint = if (loaded) "" else "Install the official release package containing libec0_core.so for native ML-KEM-768 and ChaCha20-Poly1305 acceleration.",
+        )
+    }
+
+    private fun checkBlindRelay(): DiagnosticCheckResult {
+        val cfg = runCatching { blindRelayProvider() }.getOrNull()
+        val configured = cfg?.isConfigured == true
+        return DiagnosticCheckResult(
+            id = "blind_relay",
+            title = "Off-LAN Blind Relay",
+            severity = DiagnosticSeverity.OK,
+            summary = if (configured) {
+                "Enabled (${cfg!!.host}:${cfg.port}; end-to-end encrypted ciphertext relay)."
+            } else {
+                "Local LAN only (no off-LAN relay configured)."
+            },
+            fixHint = if (configured) "" else "Optional: configure a self-hosted ec0-relay server in Settings for cellular / off-LAN sync.",
+        )
+    }
+
+    private fun checkGvfsPhoneDrive(): DiagnosticCheckResult {
+        val gioOk = commandRunner(listOf("gio", "version")) == 0
+        return DiagnosticCheckResult(
+            id = "gvfs_mount",
+            title = "Phone Drive Mounting (GVFS / WebDAV)",
+            severity = if (gioOk) DiagnosticSeverity.OK else DiagnosticSeverity.WARN,
+            summary = if (gioOk) "`gio` is available for rootless ~/Ec0-Phone mounting." else "`gio` not found; Dolphin/Nautilus WebDAV fallback still works.",
+            fixHint = if (gioOk) "" else "Install `gvfs` and `gvfs-dav` (or `gvfs-backends` on Debian/Ubuntu) for native ~/Ec0-Phone mounting.",
+        )
+    }
 
     private fun checkKeystoreBackend(): DiagnosticCheckResult {
         val backend = keystoreBackendProvider()

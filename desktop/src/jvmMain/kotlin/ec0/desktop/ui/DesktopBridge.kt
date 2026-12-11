@@ -1268,6 +1268,9 @@ class DesktopBridge(
         hub?.dismissClipboardToast()
     }
 
+    override val nativeEngineLabel: StateFlow<String> =
+        MutableStateFlow(ec0.core.engine.nativebridge.RustCoreBridge.engineBackendLabel)
+
     override val keystoreBackendLabel: StateFlow<String> =
         hub?.keySealerBackend?.map { it.displayName }
             ?.stateIn(bridgeScope, SharingStarted.Eagerly, "Local 0600 Key File")
@@ -1378,6 +1381,12 @@ class DesktopBridge(
         } else {
             combine(hub.node.connectionStates, settings, _rekeyTick) { _, s, _ ->
                 hub.node.requirePostQuantum = s.requirePostQuantum
+                hub.node.blindRelayConfig = ec0.core.engine.transport.BlindRelayConfig(
+                    host = s.blindRelayHost.trim(),
+                    port = s.blindRelayPort.coerceIn(1, 65535),
+                    authToken = s.blindRelayAuthToken.trim(),
+                    enabled = s.blindRelayEnabled,
+                )
                 val session = hub.node.activeSessions().firstOrNull()
                 if (session != null) {
                     ec0.ui.models.SessionSecurityUi(
