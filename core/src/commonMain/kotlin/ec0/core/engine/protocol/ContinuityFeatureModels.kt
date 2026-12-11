@@ -2,15 +2,15 @@
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
  * Production Ecosystem Continuity Protocol Models (`commonMain`):
- *   - Feature #1: Full-Duplex Call Audio & Phone-to-PC Audio Routing (`AudioRoutingProtocol`)
- *   - Feature #2: Insert from Phone — Photo, Document Scan & Continuity Sketch (`ContinuityCaptureProtocol`)
- *   - Feature #4: Wireless Second Display ("Sidecar") & Touch/Stylus Pass-through (`SidecarDisplayProtocol`)
- *   - Feature #5: Persistent SMS/MMS Inbox & Dual-SIM Send (`SmsInboxProtocol`)
- *   - Feature #6: Bidirectional Focus / Do Not Disturb & Meeting Sync (`FocusSyncProtocol`)
- *   - Feature #7: Passive Browser Tab & Media Timestamp Handoff (`BrowserHandoffProtocol`)
- *   - Feature #8: 0-RTT Session Migration & Wi-Fi Direct Turbo Negotiation (`TransportFailoverProtocol`)
- *   - Feature #11: Continuity Camera Studio Effects & Adaptive Bitrate (`CameraEffectsProtocol`)
- *   - Feature #12: Cross-Device Encrypted Clipboard Shelf (`ClipboardShelfEntry`)
+ *   - Full-Duplex Call Audio & Phone-to-PC Audio Routing (`AudioRoutingProtocol`)
+ *   - Insert from Phone — Photo, Document Scan & Continuity Sketch (`ContinuityCaptureProtocol`)
+ *   - Wireless Second Display ("Sidecar") & Touch/Stylus Pass-through (`SidecarDisplayProtocol`)
+ *   - Persistent SMS/MMS Inbox & Dual-SIM Send (`SmsInboxProtocol`)
+ *   - Bidirectional Focus / Do Not Disturb & Meeting Sync (`FocusSyncProtocol`)
+ *   - Passive Browser Tab & Media Timestamp Handoff (`BrowserHandoffProtocol`)
+ *   - 0-RTT Session Migration & Wi-Fi Direct Turbo Negotiation (`TransportFailoverProtocol`)
+ *   - Continuity Camera Studio Effects & Adaptive Bitrate (`CameraEffectsProtocol`)
+ *   - Cross-Device Encrypted Clipboard Shelf (`ClipboardShelfEntry`)
  *
  * Security invariants enforced at model construction (fail-closed):
  *   - Integer-only numeric fields (deterministic RFC 8785 CanonicalJson signing).
@@ -30,7 +30,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 // ---------------------------------------------------------------------------
-// Feature #1 — Full-Duplex Call Audio & AirPlay-Style Audio Sink
+// Full-Duplex Call Audio & AirPlay-Style Audio Sink
 // ---------------------------------------------------------------------------
 
 object AudioRoutingProtocol {
@@ -143,7 +143,7 @@ data class AudioRouteStatusInfo(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #2 — Insert from Phone (Photo, Document Scan, Continuity Sketch)
+// Insert from Phone (Photo, Document Scan, Continuity Sketch)
 // ---------------------------------------------------------------------------
 
 object ContinuityCaptureProtocol {
@@ -256,7 +256,7 @@ data class CaptureResultInfo(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #4 — Wireless Second Display ("Sidecar") & Touch/Stylus Pass-through
+// Wireless Second Display ("Sidecar") & Touch/Stylus Pass-through
 // ---------------------------------------------------------------------------
 
 object SidecarDisplayProtocol {
@@ -357,7 +357,7 @@ data class SidecarTouchInputEvent(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #5 — Persistent SMS / MMS Inbox & Dual-SIM Send
+// Persistent SMS / MMS Inbox & Dual-SIM Send
 // ---------------------------------------------------------------------------
 
 object SmsInboxProtocol {
@@ -463,7 +463,7 @@ data class SmsSendCommand(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #6 — Bidirectional Focus / Do Not Disturb & Meeting Auto-Focus
+// Bidirectional Focus / Do Not Disturb & Meeting Auto-Focus
 // ---------------------------------------------------------------------------
 
 object FocusSyncProtocol {
@@ -512,7 +512,7 @@ data class FocusStateInfo(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #7 — Passive Browser Tab & Media Timestamp Handoff
+// Passive Browser Tab & Media Timestamp Handoff
 // ---------------------------------------------------------------------------
 
 object BrowserHandoffProtocol {
@@ -565,7 +565,7 @@ data class BrowserTabHandoffInfo(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #8 — 0-RTT Session Migration & Wi-Fi Direct Turbo Negotiation
+// 0-RTT Session Migration & Wi-Fi Direct Turbo Negotiation
 // ---------------------------------------------------------------------------
 
 object TransportFailoverProtocol {
@@ -675,7 +675,7 @@ data class WifiDirectTurboCommand(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #11 — Continuity Camera Studio Effects & Hardware Decode
+// Continuity Camera Studio Effects & Hardware Decode
 // ---------------------------------------------------------------------------
 
 object CameraEffectsProtocol {
@@ -719,7 +719,7 @@ data class CameraEffectsCommand(
 }
 
 // ---------------------------------------------------------------------------
-// Feature #12 — Encrypted Cross-Device Clipboard Shelf Entry
+// Encrypted Cross-Device Clipboard Shelf Entry
 // ---------------------------------------------------------------------------
 
 data class ClipboardShelfEntry(

@@ -745,6 +745,9 @@ class AndroidAppState(
         serviceHost.runtime.node.clipboardShelfManager.dismissToast()
     }
 
+    override val nativeEngineLabel: StateFlow<String> =
+        MutableStateFlow(ec0.core.engine.nativebridge.RustCoreBridge.engineBackendLabel)
+
     override val keystoreBackendLabel: StateFlow<String> =
         MutableStateFlow(serviceHost.runtime.activeKeySealerBackend.displayName)
 
@@ -753,6 +756,12 @@ class AndroidAppState(
     override val sessionSecurity: StateFlow<ec0.ui.models.SessionSecurityUi> =
         combine(serviceHost.runtime.node.connectionStates, _settings, _rekeyTick) { _, s, _ ->
             serviceHost.runtime.node.requirePostQuantum = s.requirePostQuantum
+            serviceHost.runtime.node.blindRelayConfig = ec0.core.engine.transport.BlindRelayConfig(
+                host = s.blindRelayHost.trim(),
+                port = s.blindRelayPort.coerceIn(1, 65535),
+                authToken = s.blindRelayAuthToken.trim(),
+                enabled = s.blindRelayEnabled,
+            )
             val session = serviceHost.runtime.node.activeSessions().firstOrNull()
             if (session != null) {
                 ec0.ui.models.SessionSecurityUi(
@@ -1173,6 +1182,12 @@ class AndroidAppState(
         }
         Ec0CompanionService.updateCachedSettings(updatedSnapshot)
         serviceHost.runtime.node.requirePostQuantum = updatedSnapshot.requirePostQuantum
+        serviceHost.runtime.node.blindRelayConfig = ec0.core.engine.transport.BlindRelayConfig(
+            host = updatedSnapshot.blindRelayHost.trim(),
+            port = updatedSnapshot.blindRelayPort.coerceIn(1, 65535),
+            authToken = updatedSnapshot.blindRelayAuthToken.trim(),
+            enabled = updatedSnapshot.blindRelayEnabled,
+        )
         scope.launch(Dispatchers.IO) {
             runCatching { settingsStore.save(updatedSnapshot) }
         }

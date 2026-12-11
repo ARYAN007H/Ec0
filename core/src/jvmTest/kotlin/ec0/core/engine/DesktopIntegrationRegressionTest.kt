@@ -41,7 +41,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class LiveArtifactFixesRegressionTest {
+class DesktopIntegrationRegressionTest {
 
     private class RecordingExecutor(
         private val responder: (List<String>, ByteArray) -> BinaryCommandResult,

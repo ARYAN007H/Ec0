@@ -49,7 +49,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class Wave2ProductionUpgradesTest {
+class TransferAndTouchE2ETest {
 
     @Test
     fun phoneTouchCommandWireRoundtripAndValidation() {

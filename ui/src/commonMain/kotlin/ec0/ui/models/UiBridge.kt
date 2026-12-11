@@ -348,7 +348,7 @@ interface UiBridge {
     fun toggleCameraPortraitBlur() {}
     fun toggleCameraDeskView() {}
 
-    /** Feature #12: 20-item Clipboard Shelf + Non-intrusive Undo arrival toast. */
+    /** 20-item clipboard history shelf and undo arrival toast. */
     val clipboardShelf: StateFlow<List<ClipboardShelfItemUi>> get() = MutableStateFlow(emptyList())
     val clipboardToast: StateFlow<ClipboardToastUi?> get() = MutableStateFlow(null)
     fun toggleClipboardPin(entryId: String) {}
@@ -356,13 +356,14 @@ interface UiBridge {
     fun undoLastRemoteClipboard() {}
     fun dismissClipboardToast() {}
 
-    /** Feature #13 & #14: Hardware Keystore badge, System Health Diagnostics & Redacted Support Bundle. */
+    /** Native crypto engine backend, keystore sealing backend, and system diagnostics. */
+    val nativeEngineLabel: StateFlow<String> get() = MutableStateFlow("JVM fallback")
     val keystoreBackendLabel: StateFlow<String> get() = MutableStateFlow("Local 0600 Key File")
     val diagnosticChecks: StateFlow<List<DiagnosticCheckUi>> get() = MutableStateFlow(emptyList())
     fun runHealthDiagnostics() {}
     fun exportRedactedSupportBundle() {}
 
-    // ---- Wave 2 Production Upgrades ----
+    // ---- Embedded Screen Mirror & Touch Injection ----
 
     /** Live JPEG frame stream for the embedded Zero-ADB interactive Mirror Viewport. */
     val embeddedMirrorFrame: StateFlow<ByteArray?> get() = MutableStateFlow(null)
@@ -400,7 +401,7 @@ interface UiBridge {
     val updateStatusText: StateFlow<String?> get() = MutableStateFlow(null)
     fun checkForUpdates() {}
 
-    // ---- Wave 3 & 4 Controls ----
+    // ---- Notification Mute & Clipboard Controls ----
 
     /** Per-app notification mute/snooze controls. */
     val mutedNotificationApps: StateFlow<Set<String>> get() = MutableStateFlow(emptySet())
@@ -411,9 +412,9 @@ interface UiBridge {
     /** Clears all non-pinned items from the cross-device clipboard shelf. */
     fun clearUnpinnedClipboard() {}
 
-    // ---- Post-Quantum Cryptography & Forward-Secret Session Vault ----
+    // ---- Session Encryption & Verification ----
 
-    /** Live cryptographic suite, FIPS 203 ML-KEM-768 status, Safety Number, and rekey epoch. */
+    /** Live cryptographic suite, ML-KEM-768 status, Safety Number, and rekey epoch. */
     val sessionSecurity: StateFlow<SessionSecurityUi> get() = MutableStateFlow(SessionSecurityUi())
 
     /** Rotates forward-secret AEAD session keys immediately over the active encrypted link. */
@@ -422,43 +423,43 @@ interface UiBridge {
     /** Copies the current session's 16-digit Safety Number (SAS) to the local clipboard. */
     fun copySafetyNumber() {}
 
-    // ---- Production 10-Pillar Continuity Overlays & Hardware Bridges ----
+    // ---- Continuity Overlays & Hardware Bridges ----
 
-    /** Pillar 1: Floating Universal Control screen-edge HUD + instant cursor return. */
+    /** Floating Universal Control screen-edge HUD and instant cursor return. */
     val universalControlHud: StateFlow<UniversalControlHudUi> get() = MutableStateFlow(UniversalControlHudUi())
     fun returnUniversalControlCursor() {}
 
-    /** Pillar 2: Floating 2FA OTP pill with live 60-second countdown. */
+    /** Floating 2FA OTP pill with live 60-second countdown. */
     val pendingOtpUi: StateFlow<PendingOtpUi?> get() = MutableStateFlow(null)
     fun dismissPendingOtp() {}
 
-    /** Pillar 3: Active Continuity Capture request mode ("photo" / "document_scan" / "sketch") while awaiting phone. */
+    /** Active Continuity Capture request mode ("photo" / "document_scan" / "sketch") while awaiting phone. */
     val pendingCaptureMode: StateFlow<String?> get() = MutableStateFlow(null)
 
-    /** Pillar 5: Live Two-Way PipeWire Audio Sink, Call Audio, and Wireless Mic state. */
+    /** Live two-way PipeWire audio sink, call audio, and wireless mic state. */
     val audioBridgeUi: StateFlow<AudioBridgeUi> get() = MutableStateFlow(AudioBridgeUi())
 
-    /** Pillar 6: Dismiss active floating Handoff pill or send current clipboard URL to phone. */
+    /** Dismiss active floating Handoff pill or send current clipboard URL to phone. */
     fun dismissBrowserTabHandoff() {}
     fun sendCurrentClipboardUrlToPhone() {}
 
-    /** Pillar 7: Instant Screenshot / Photo / Capture corner preview card. */
+    /** Instant screenshot / photo / capture corner preview card. */
     val screenshotPreview: StateFlow<ScreenshotPreviewUi?> get() = MutableStateFlow(null)
     fun copyScreenshotPreview() {}
     fun saveScreenshotPreview() {}
     fun dismissScreenshotPreview() {}
 
-    /** Pillar 8: Launch an Android app inside an isolated virtual display with preset & screen-off toggle. */
+    /** Launches an Android app inside an isolated virtual display with preset & screen-off toggle. */
     fun launchPhoneAppWithPreset(packageName: String, preset: String = "phone", turnScreenOff: Boolean = true) {
         launchPhoneApp(packageName)
     }
 
-    /** Pillar 9: Post-Quantum Challenge-Response Biometric Unlock. */
+    /** Challenge-response biometric desktop unlock state. */
     val biometricUnlockUi: StateFlow<BiometricUnlockUi> get() = MutableStateFlow(BiometricUnlockUi())
     fun requestBiometricDesktopUnlock() {}
     fun respondBiometricUnlock(approved: Boolean) {}
 
-    /** Pillar 10: Native Linux File-Manager Phone Drive mount path & opener. */
+    /** Native Linux file-manager Phone Drive mount path & opener. */
     val phoneDriveSymlinkPath: StateFlow<String?> get() = MutableStateFlow(null)
     fun openPhoneDriveInFileManager() {}
 }

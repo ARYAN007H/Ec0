@@ -66,7 +66,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-class AppleEcosystemE2EVerificationTest {
+class FullStackContinuityE2ETest {
 
     private fun awaitCondition(timeoutMs: Long = 8_000L, predicate: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs

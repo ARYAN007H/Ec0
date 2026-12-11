@@ -1,8 +1,9 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * Shared Material 3 Expressive cards surfacing Features #1..#15 cleanly
- * across desktop and mobile hosts via `UiBridge`.
+ * Shared Material 3 continuity feature cards rendered across desktop and Android
+ * hosts via `UiBridge`: Continuity Capture/Audio/Studio, Focus/Sidecar/Wi-Fi Direct,
+ * SMS Inbox, System Diagnostics, Single-App Virtual Display, and Biometric Unlock.
  */
 package ec0.ui.widgets
 
@@ -60,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,7 +93,6 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 fontWeight = FontWeight.Bold,
             )
 
-            // Feature #5: Pending 2FA OTP Auto-Type Banner
             pendingOtp?.let { code ->
                 Surface(
                     shape = Ec0Shapes.chip,
@@ -117,7 +118,6 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 }
             }
 
-            // Feature #7: Passive Browser Tab & Video Timestamp Resume Banner
             activeTab?.let { tab ->
                 Surface(
                     shape = Ec0Shapes.chip,
@@ -153,7 +153,6 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                 }
             }
 
-            // Feature #2: Insert from Phone (Photo, Document Scan, Live Finger/Stylus Sketch)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Insert from Phone",
@@ -197,7 +196,6 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-            // Pillar 5: Two-Way PipeWire Audio & Wireless Mic Bridge
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "Two-Way PipeWire Audio & Wireless Mic",
@@ -255,7 +253,6 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-            // Feature #11: Continuity Camera Studio Effects + Adaptive Bitrate
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -318,10 +315,9 @@ fun FocusSidecarAndTurboCard(bridge: UiBridge) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.DoNotDisturbOn, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Focus Sync, Sidecar & Turbo Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Focus Sync, Sidecar & Direct Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
 
-            // Feature #6: Focus Mode pills
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -354,7 +350,6 @@ fun FocusSidecarAndTurboCard(bridge: UiBridge) {
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-            // Feature #4 Sidecar + Feature #8 Wi-Fi Direct Turbo
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -379,7 +374,7 @@ fun FocusSidecarAndTurboCard(bridge: UiBridge) {
                 ) {
                     Icon(Icons.Filled.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (turboActive) "Wi-Fi Direct Turbo: ON" else "Wi-Fi Direct 5 GHz Turbo")
+                    Text(if (turboActive) "Wi-Fi Direct: ON" else "Wi-Fi Direct 5 GHz")
                 }
             }
         }
@@ -469,6 +464,7 @@ fun SmsInboxCard(bridge: UiBridge) {
 
 @Composable
 fun HealthDiagnosticsCard(bridge: UiBridge) {
+    val nativeEngineLabel by bridge.nativeEngineLabel.collectAsState()
     val keystoreLabel by bridge.keystoreBackendLabel.collectAsState()
     val checks by bridge.diagnosticChecks.collectAsState()
 
@@ -482,10 +478,16 @@ fun HealthDiagnosticsCard(bridge: UiBridge) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.HealthAndSafety, contentDescription = null, tint = ec0Colors().success, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Health Center & Hardware Key Sealing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("System Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Keystore backend: $keystoreLabel",
+                        "Crypto engine: $nativeEngineLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Keystore: $keystoreLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -570,7 +572,6 @@ fun SingleAppVirtualDisplayCard(bridge: UiBridge) {
                 }
             }
 
-            // Virtual Display geometry preset
             val presets = listOf("phone" to "Phone 1080p", "tablet" to "Tablet 1440p", "compact" to "Compact 720p")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 presets.forEachIndexed { idx, (wire, label) ->
@@ -584,7 +585,6 @@ fun SingleAppVirtualDisplayCard(bridge: UiBridge) {
                 }
             }
 
-            // Hardware video codec selector
             val codecs = listOf("h264" to "H.264", "h265" to "H.265 / HEVC", "av1" to "AV1")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 codecs.forEachIndexed { idx, (wire, label) ->
@@ -674,7 +674,7 @@ fun BiometricHardwareKeyCard(bridge: UiBridge) {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Use your phone's fingerprint sensor as a single-use signed hardware key over the post-quantum link",
+                        "Use your phone's fingerprint sensor as a single-use signed hardware key over the encrypted link",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -726,4 +726,3 @@ fun BiometricHardwareKeyCard(bridge: UiBridge) {
         }
     }
 }
-

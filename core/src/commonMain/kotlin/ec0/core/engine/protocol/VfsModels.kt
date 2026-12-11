@@ -1,14 +1,11 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * B6 — VFS wire models (PROPOSED — coordination entry in agentchat.md,
- * agent-1 implements the phone-side receiver against these exact shapes;
- * field names follow the established snake_case envelope style from
- * InputModels.kt / NotificationModels.kt).
+ * Virtual Filesystem (VFS) wire models for scoped phone-storage browsing and
+ * chunked file transfer between paired desktop and Android devices.
  *
- * Flow: desktop browses the PHONE's storage scoped to the phone's granted
- * roots. Desktop sends cmd vfs_list / cmd vfs_download; the phone answers
- * with info vfs_dir / streamed info vfs_chunk; failures are info vfs_error.
+ * Flow: desktop sends `vfs_list` / `vfs_download` / `vfs_upload`; phone replies
+ * with `vfs_dir` / streamed `vfs_chunk` / `vfs_upload_ack` or `vfs_error`.
  */
 package ec0.core.engine.protocol
 

@@ -2395,6 +2395,7 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             val runner = SystemHealthDiagnosticsRunner(
                 keystoreBackendProvider = { _keySealerBackend.value },
+                blindRelayProvider = { node.blindRelayConfig },
             )
             val results = runner.runAllChecks()
             _diagnosticChecks.value = results
@@ -2410,7 +2411,10 @@ class ContinuityHubController(
     fun exportRedactedSupportBundle(): File? {
         return runCatching {
             val checks = _diagnosticChecks.value.ifEmpty {
-                SystemHealthDiagnosticsRunner(keystoreBackendProvider = { _keySealerBackend.value }).runAllChecks()
+                SystemHealthDiagnosticsRunner(
+                    keystoreBackendProvider = { _keySealerBackend.value },
+                    blindRelayProvider = { node.blindRelayConfig },
+                ).runAllChecks()
             }
             val file = SupportBundleExporter.exportRedactedBundle(
                 configDir = EncryptedIdentityStore.defaultConfigDir(),

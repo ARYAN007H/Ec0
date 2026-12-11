@@ -28,6 +28,9 @@ kotlin {
             // DeviceType/ProtocolType wire codecs live here now (moved from core)
             api(libs.kotlinx.serialization.json)
         }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
 
     jvmToolchain(17)

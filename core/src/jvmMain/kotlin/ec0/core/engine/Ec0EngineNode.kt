@@ -81,6 +81,7 @@ import ec0.core.engine.smartconnect.SmartConnectConstants
 import ec0.core.engine.smartconnect.SmartConnectNodeCoordinator
 import ec0.core.engine.smartconnect.SmartConnectPairedPeerRecord
 import ec0.core.engine.smartconnect.protocol.SmartConnectPeerStatusSnapshot
+import ec0.core.engine.transport.BlindRelayConfig
 import ec0.core.engine.transport.BulkDataPlaneClient
 import ec0.core.engine.transport.BulkDataPlaneServer
 import ec0.core.engine.transport.BulkStreamFrame
@@ -423,6 +424,10 @@ class Ec0EngineNode(
     @Volatile
     var requirePostQuantum: Boolean = false
 
+    /** Optional self-hosted blind ciphertext relay configuration for off-LAN / cellular failover. */
+    @Volatile
+    var blindRelayConfig: BlindRelayConfig? = null
+
     private fun currentPostQuantumMode(): ec0.core.engine.crypto.PostQuantumMode =
         if (requirePostQuantum) {
             ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED
@@ -594,6 +599,7 @@ class Ec0EngineNode(
                 explicitHost = explicitHost,
                 explicitPort = explicitPort,
                 includeGatewayFallback = false,
+                blindRelayConfig = blindRelayConfig,
             )
             attachAuthenticatedSession(session, isOutbound = true)
             session

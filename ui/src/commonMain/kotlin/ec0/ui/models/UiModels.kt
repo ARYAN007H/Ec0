@@ -265,9 +265,14 @@ data class SettingsState(
     val mirrorVideoCodec: String = "h264",
     /** Virtual display geometry preset for Single-App Mirroring (`phone`, `tablet`, `compact`). */
     val virtualDisplayPreset: String = "phone",
+    /** Optional self-hosted blind ciphertext relay (`ec0-relay`) for off-LAN / cellular sync. */
+    val blindRelayEnabled: Boolean = false,
+    val blindRelayHost: String = "",
+    val blindRelayPort: Int = 53330,
+    val blindRelayAuthToken: String = "",
 )
 
-/** B6: one phone-side file entry rendered by the VFS browser. */
+/** One phone-side file entry rendered by the VFS browser. */
 data class VfsEntry(
     val name: String,
     val isDir: Boolean,
@@ -276,7 +281,7 @@ data class VfsEntry(
     val mimeHint: String? = null,
 )
 
-/** B6: VFS browser UI state — parsed listing or an honest error. */
+/** VFS browser UI state — parsed listing or an honest error. */
 data class VfsBrowseState(
     val path: String? = null,
     val entries: List<VfsEntry> = emptyList(),
@@ -285,7 +290,7 @@ data class VfsBrowseState(
     val lastUploadedPath: String? = null,
 )
 
-/** Feature #12: One item in the 20-slot cross-device encrypted clipboard shelf. */
+/** One item in the 20-slot cross-device encrypted clipboard shelf. */
 data class ClipboardShelfItemUi(
     val id: String,
     val preview: String,
@@ -299,14 +304,14 @@ data class ClipboardShelfItemUi(
     val smartValue: String? = null,
 )
 
-/** Feature #12: Non-intrusive clipboard arrival toast with 1-click Undo. */
+/** Non-intrusive clipboard arrival toast with 1-click Undo. */
 data class ClipboardToastUi(
     val id: String,
     val message: String,
     val canUndo: Boolean,
 )
 
-/** Feature #5: Persistent SMS/MMS inbox thread summary. */
+/** Persistent SMS/MMS inbox thread summary. */
 data class SmsThreadUi(
     val threadId: String,
     val address: String,
@@ -316,7 +321,7 @@ data class SmsThreadUi(
     val messageCount: Int,
 )
 
-/** Feature #7: Passive browser tab & video timestamp handoff banner. */
+/** Passive browser tab & video timestamp handoff banner. */
 data class BrowserTabHandoffUi(
     val url: String,
     val title: String,
@@ -324,7 +329,7 @@ data class BrowserTabHandoffUi(
     val mediaPositionSec: Long = 0L,
 )
 
-/** Feature #11: Continuity Camera Studio Effects + Adaptive Bitrate state. */
+/** Continuity Camera Studio Effects and adaptive bitrate state. */
 data class CameraEffectsUi(
     val centerStage: Boolean = false,
     val portraitBlur: Boolean = false,
@@ -333,7 +338,7 @@ data class CameraEffectsUi(
     val targetBitrateKbps: Int = 6000,
 )
 
-/** Feature #14: One system health diagnostic probe result. */
+/** One system health diagnostic probe result. */
 data class DiagnosticCheckUi(
     val id: String,
     val title: String,

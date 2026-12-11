@@ -124,14 +124,17 @@ jobs:
           cp rust-core/target/aarch64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
           cp rust-core/target/aarch64-linux-android/release/libec0_core.so native-handoff/libec0_core_android_arm64.so
 
-          # Also verify x86_64 Android target compiles cleanly for emulator testing
+          # Also build & bundle x86_64 Android ABI for emulators and Chromebooks
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN/x86_64-linux-android28-clang"
           export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang"
           export CXX_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang++"
           export AR_x86_64_linux_android="$TOOLCHAIN/llvm-ar"
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
             --target x86_64-linux-android -p ec0-ffi
-          ls -lh android-app/src/main/jniLibs/arm64-v8a/libec0_core.so rust-core/target/x86_64-linux-android/release/libec0_core.so
+          mkdir -p android-app/src/main/jniLibs/x86_64
+          cp rust-core/target/x86_64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/x86_64/libec0_core.so
+          cp rust-core/target/x86_64-linux-android/release/libec0_core.so native-handoff/libec0_core_android_x86_64.so
+          ls -lh android-app/src/main/jniLibs/arm64-v8a/libec0_core.so android-app/src/main/jniLibs/x86_64/libec0_core.so
 
       - name: Benchmark Static musl ec0d & ec0-relay
         run: |
@@ -165,10 +168,10 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Run Hybrid Engine, Android & Desktop Unit Tests (EC0_REQUIRE_NATIVE_RUST=1)
+      - name: Run Hybrid Engine, UI, Android & Desktop Unit Tests (EC0_REQUIRE_NATIVE_RUST=1)
         env:
           EC0_REQUIRE_NATIVE_RUST: "1"
-        run: gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
+        run: gradle :ui:jvmTest :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
 
       - name: Test Web Showcase Pure Logic
         run: node --test web/core-logic.test.mjs
@@ -224,11 +227,12 @@ jobs:
       - name: Place native binaries into Gradle resource trees
         run: |
           set -euo pipefail
-          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64 android-app/src/main/jniLibs/arm64-v8a
+          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64 android-app/src/main/jniLibs/arm64-v8a android-app/src/main/jniLibs/x86_64
           cp native-handoff/libec0_core_linux.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
           cp native-handoff/ec0d desktop/resources/linux-x64/ec0d
           chmod +x desktop/resources/linux-x64/ec0d native-handoff/ec0d native-handoff/ec0-relay
           cp native-handoff/libec0_core_android_arm64.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
+          cp native-handoff/libec0_core_android_x86_64.so android-app/src/main/jniLibs/x86_64/libec0_core.so
 
       - name: Setup Gradle (cached)
         uses: gradle/actions/setup-gradle@v4
@@ -283,7 +287,9 @@ jobs:
           PLAY_AAB="android-app/build/outputs/bundle/playRelease/android-app-play-release.aab"
           ls -lh "$DIRECT_APK" "$PLAY_AAB"
           unzip -l "$DIRECT_APK" | grep 'lib/arm64-v8a/libec0_core.so'
+          unzip -l "$DIRECT_APK" | grep 'lib/x86_64/libec0_core.so'
           unzip -l "$PLAY_AAB" | grep 'base/lib/arm64-v8a/libec0_core.so'
+          unzip -l "$PLAY_AAB" | grep 'base/lib/x86_64/libec0_core.so'
           PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
           test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
           echo "Verifying Play merged manifest ($PLAY_MANIFEST) has zero restricted SMS/All-Files permissions..."

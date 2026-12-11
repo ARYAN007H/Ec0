@@ -508,7 +508,7 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        SettingsCard("Post-Quantum Encryption & Session Vault") {
+        SettingsCard("Session Encryption") {
             val pqAccent = if (sessionSecurity.postQuantumActive) {
                 ec0Colors().success
             } else if (sessionSecurity.connected) {
@@ -537,9 +537,9 @@ fun SettingsPanel(bridge: UiBridge) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         when {
-                            sessionSecurity.postQuantumActive -> "Quantum-Resistant Link Active"
-                            sessionSecurity.connected -> "Classical X25519 Link (Peer Legacy)"
-                            else -> "NIST FIPS 203 ML-KEM-768 Ready"
+                            sessionSecurity.postQuantumActive -> "Encrypted (ML-KEM-768 + X25519)"
+                            sessionSecurity.connected -> "Encrypted (X25519 legacy peer)"
+                            else -> "ML-KEM-768 + X25519 ready"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -557,8 +557,8 @@ fun SettingsPanel(bridge: UiBridge) {
                     border = BorderStroke(1.dp, pqAccent.copy(alpha = 0.4f)),
                 ) {
                     Text(
-                        if (sessionSecurity.postQuantumActive) "PQ · FIPS 203"
-                        else if (sessionSecurity.connected) "Classical"
+                        if (sessionSecurity.postQuantumActive) "ML-KEM-768"
+                        else if (sessionSecurity.connected) "X25519"
                         else "Standby",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -637,9 +637,9 @@ fun SettingsPanel(bridge: UiBridge) {
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Strict Post-Quantum Only (ML-KEM-768)", style = MaterialTheme.typography.titleSmall)
+                    Text("Require hybrid ML-KEM-768", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Rejects any device that attempts to downgrade from hybrid ML-KEM-768 + X25519",
+                        "Reject connections that attempt to downgrade from hybrid ML-KEM-768 + X25519",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -649,6 +649,71 @@ fun SettingsPanel(bridge: UiBridge) {
                     onCheckedChange = { required ->
                         bridge.updateSettings { s -> s.copy(requirePostQuantum = required) }
                     },
+                )
+            }
+        }
+
+        SettingsCard("Off-LAN Blind Relay") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enable self-hosted relay fallback", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Used only when direct LAN discovery fails (cellular or isolated Wi-Fi). The relay sees ciphertext only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.blindRelayEnabled,
+                    onCheckedChange = { enabled ->
+                        bridge.updateSettings { s -> s.copy(blindRelayEnabled = enabled) }
+                    },
+                )
+            }
+            if (settings.blindRelayEnabled) {
+                var hostDraft by remember(settings.blindRelayHost) { mutableStateOf(settings.blindRelayHost) }
+                var portDraft by remember(settings.blindRelayPort) { mutableStateOf(settings.blindRelayPort.toString()) }
+                var tokenDraft by remember(settings.blindRelayAuthToken) { mutableStateOf(settings.blindRelayAuthToken) }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = hostDraft,
+                        onValueChange = { v ->
+                            hostDraft = v
+                            bridge.updateSettings { it.copy(blindRelayHost = v.trim()) }
+                        },
+                        label = { Text("Relay host") },
+                        placeholder = { Text("relay.example.com") },
+                        singleLine = true,
+                        shape = Ec0Shapes.chip,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = portDraft,
+                        onValueChange = { v ->
+                            val clean = v.filter { it.isDigit() }.take(5)
+                            portDraft = clean
+                            val parsed = clean.toIntOrNull()?.coerceIn(1, 65535) ?: 53330
+                            bridge.updateSettings { it.copy(blindRelayPort = parsed) }
+                        },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        shape = Ec0Shapes.chip,
+                        modifier = Modifier.width(104.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = tokenDraft,
+                    onValueChange = { v ->
+                        tokenDraft = v
+                        bridge.updateSettings { it.copy(blindRelayAuthToken = v.trim()) }
+                    },
+                    label = { Text("Shared relay token (optional)") },
+                    singleLine = true,
+                    shape = Ec0Shapes.chip,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -711,7 +776,6 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        // Features #13 & #14: Key Sealing & Health Diagnostics Center
         HealthDiagnosticsCard(bridge)
 
         SettingsCard("About") {
@@ -722,12 +786,12 @@ fun SettingsPanel(bridge: UiBridge) {
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "ec0 v1.0.0 — unified cross-device ecosystem",
+                        "ec0 v1.0.0",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Self-contained continuity suite · NIST FIPS 203 ML-KEM-768 + X25519 Post-Quantum Hybrid · Ed25519 · ChaCha20-Poly1305 · GPL-3.0",
+                        "Android and Linux continuity · ML-KEM-768 + X25519 · Ed25519 · ChaCha20-Poly1305 · GPL-3.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

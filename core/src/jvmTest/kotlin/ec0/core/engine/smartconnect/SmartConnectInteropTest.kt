@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-class SmartConnectSliceATest {
+class SmartConnectInteropTest {
 
     @Test
     fun sealedDiscoveryFrameMatchesDesignDocGoldenVectorAndBlocksUnpairHazards() {

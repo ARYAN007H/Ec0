@@ -62,7 +62,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class Wave3And4ProductionSuiteTest {
+class MultiServiceStressTest {
 
     @Test
     fun linkQualityEngineGradesRttJitterAndUsbTunnel() {
