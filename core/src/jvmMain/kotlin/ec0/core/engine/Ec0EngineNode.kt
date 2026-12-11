@@ -458,7 +458,7 @@ class Ec0EngineNode(
             engineLog.info(
                 "Session authenticated: peer=${session.peerAlias} id=${session.peerDeviceId} suite=${session.cipherSuiteLabel}",
             )
-            attachAuthenticatedSession(session)
+            attachAuthenticatedSession(session, isOutbound = false)
         },
         // Handshake rejections were invisible before — every server-side failure
         // (bad pairing proof, timeout, protocol error) must say why.
@@ -499,6 +499,8 @@ class Ec0EngineNode(
      * mDNS multicast is filtered (hotspot client isolation drops it routinely).
      */
     private val lastKnownPeerIps = ConcurrentHashMap<String, String>()
+    private val sessionAttachedAtMs = ConcurrentHashMap<String, Long>()
+    private val sessionIsOutbound = ConcurrentHashMap<String, Boolean>()
     private val batchSeqByPeer = ConcurrentHashMap<String, AtomicLong>()
     private val bulkDataPlaneServer = BulkDataPlaneServer(clockMs = clockMs)
     private val sessionExecutor = Executors.newCachedThreadPool { r ->
@@ -593,7 +595,7 @@ class Ec0EngineNode(
                 explicitPort = explicitPort,
                 includeGatewayFallback = false,
             )
-            attachAuthenticatedSession(session)
+            attachAuthenticatedSession(session, isOutbound = true)
             session
         } catch (e: Exception) {
             setConnectionState(peerDeviceId, EngineConnectionState.BACKOFF)
@@ -898,8 +900,9 @@ class Ec0EngineNode(
         return items.size
     }
 
-    private fun attachAuthenticatedSession(session: Ec0Session) {
+    private fun attachAuthenticatedSession(session: Ec0Session, isOutbound: Boolean = false) {
         val peerId = session.peerDeviceId.lowercase()
+        val now = clockMs()
         session.peerRemoteIp?.let { remoteIp ->
             lastKnownPeerIps[peerId] = remoteIp
             // The peer dialed US, so our client-side resolver never learned its endpoint —
@@ -908,19 +911,52 @@ class Ec0EngineNode(
                 peerId,
                 remoteIp,
                 EngineConstants.PRIMARY_PORT,
-                clockMs(),
+                now,
             )
         }
         refreshPinnedPeers()
         // Register session BEFORE publishing CONNECTED, both atomically under stateLock,
-        // and guard activeSessionFor with stateLock as well. This guarantees:
-        //  1. Reactive connectionStates collectors waking on CONNECTED always see activeSessionFor != null.
-        //  2. Callers observing activeSessionFor != null always see connectionStates == CONNECTED.
-        //  3. A fast-exiting receive loop can never have DISCONNECTED overwritten by CONNECTED.
+        // and guard activeSessionFor with stateLock as well. Also deterministically
+        // deduplicate simultaneous inbound+outbound reconnect races (within 3s) using
+        // antisymmetric deviceId ordering so both peers keep the EXACT same socket.
+        var rejectedAsDuplicate = false
         val previous = stateLock.withLock {
-            val prev = sessionsByPeer.put(peerId, session)
-            setConnectionState(peerId, EngineConnectionState.CONNECTED)
-            prev
+            val existing = sessionsByPeer[peerId]
+            val existingAt = sessionAttachedAtMs[peerId] ?: 0L
+            val existingOutbound = sessionIsOutbound[peerId]
+            if (
+                existing != null &&
+                existing !== session &&
+                !existing.isClosed &&
+                existingOutbound != null &&
+                existingOutbound != isOutbound &&
+                (now - existingAt) in 0L..SIMULTANEOUS_SESSION_DEDUP_WINDOW_MS
+            ) {
+                val preferOutbound = localIdentity.deviceId.lowercase() < peerId
+                if (isOutbound != preferOutbound) {
+                    rejectedAsDuplicate = true
+                    null
+                } else {
+                    sessionsByPeer.put(peerId, session)
+                    sessionAttachedAtMs[peerId] = now
+                    sessionIsOutbound[peerId] = isOutbound
+                    setConnectionState(peerId, EngineConnectionState.CONNECTED)
+                    existing
+                }
+            } else {
+                val prev = sessionsByPeer.put(peerId, session)
+                sessionAttachedAtMs[peerId] = now
+                sessionIsOutbound[peerId] = isOutbound
+                setConnectionState(peerId, EngineConnectionState.CONNECTED)
+                prev
+            }
+        }
+        if (rejectedAsDuplicate) {
+            engineLog.info(
+                "Deduplicated simultaneous session for peer=$peerId (outbound=$isOutbound) — keeping canonical link",
+            )
+            runCatching { session.close() }
+            return
         }
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
@@ -1138,7 +1174,7 @@ class Ec0EngineNode(
             }
         }
 
-    private fun refreshPinnedPeers() {
+    fun refreshPinnedPeers() {
         _pinnedPeers.value = pinStore.all()
     }
 
@@ -1171,5 +1207,6 @@ class Ec0EngineNode(
     companion object {
         const val CATEGORY_SYS: String = "sys"
         const val CMD_OFFLINE_FLUSH: String = "offline_flush"
+        const val SIMULTANEOUS_SESSION_DEDUP_WINDOW_MS: Long = 3_000L
     }
 }

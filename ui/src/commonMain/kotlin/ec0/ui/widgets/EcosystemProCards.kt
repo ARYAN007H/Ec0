@@ -276,7 +276,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.centerStage) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Center Stage")
+                    Text("Center Stage", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = bridge::toggleCameraPortraitBlur,
@@ -285,7 +285,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.portraitBlur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Portrait Blur")
+                    Text("Portrait Blur", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = bridge::toggleCameraDeskView,
@@ -294,7 +294,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.deskView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Desk View")
+                    Text("Desk View", maxLines = 1, softWrap = false)
                 }
             }
         }

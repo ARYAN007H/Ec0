@@ -373,12 +373,27 @@ class CamDroidStreamReceiver(
      * The previous `ffmpeg` process MUST be closed BEFORE launching the replacement, otherwise
      * the replacement fails immediately with `EBUSY` and freezes the webcam feed.
      */
+    @Volatile
+    private var awaitingFreshKeyframe: Boolean = false
+
+    @Volatile
+    private var skippedWhileAwaitingKeyframe: Int = 0
+
     fun reconfigureSinkForEffects(): Boolean = synchronized(lock) {
         if (sessionEnded.get()) return false
         val config = receivedConfig.get() ?: return false
+        val isH264 = config.codec.equals("h264", ignoreCase = true)
         val previous = synchronized(sinkWriteLock) {
             val prev = sink
             sink = null
+            if (isH264) {
+                // Never replay a stale pre-toggle keyframe into a brand-new ffmpeg decoder
+                // while inbound P-frames reference later intermediate frames — that causes
+                // smeared green macroblock stripes! Demand a fresh IDR from the phone instead.
+                lastH264Keyframe = null
+                awaitingFreshKeyframe = true
+                skippedWhileAwaitingKeyframe = 0
+            }
             prev
         }
         runCatching { previous?.close() }
@@ -394,15 +409,10 @@ class CamDroidStreamReceiver(
                 return false
             }
             synchronized(sinkWriteLock) {
-                if (config.codec.equals("h264", ignoreCase = true)) {
-                    lastH264Keyframe?.let { cachedKey ->
-                        runCatching {
-                            replacement.stdin.write(cachedKey)
-                            replacement.stdin.flush()
-                        }
-                    }
-                }
                 sink = replacement
+            }
+            if (isH264) {
+                sendControl(CamDroidControlCommand.RequestKeyframe)
             }
             true
         } catch (_: Exception) {
@@ -439,9 +449,12 @@ class CamDroidStreamReceiver(
         val filterChain = buildList {
             addAll(studioFilters)
             // Always normalize to constant lockedW x lockedH (even dimensions) + clean YUYV 4:2:2
-            // so portrait/landscape sensor flips or effect toggles never break v4l2loopback stride.
-            add("scale=$lockedW:$lockedH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
-            add("pad=$lockedW:$lockedH:(ow-iw)/2:(oh-ih)/2")
+            // without duplicating scale/pad when studioFilters already locked target dimensions.
+            val alreadyScaled = studioFilters.any { it.startsWith("scale=$lockedW:$lockedH") }
+            if (!alreadyScaled) {
+                add("scale=$lockedW:$lockedH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
+                add("pad=$lockedW:$lockedH:(ow-iw)/2:(oh-ih)/2")
+            }
             add("format=yuyv422")
         }.joinToString(",")
 
@@ -531,8 +544,13 @@ class CamDroidStreamReceiver(
         val isH264 = cfg?.codec?.equals("h264", ignoreCase = true) == true
         var failureReason: String? = null
         synchronized(sinkWriteLock) {
-            if (isH264 && CamDroidStreamServer.isAnnexBKeyOrConfig(packet.payload)) {
+            val isKeyOrConfig = isH264 && CamDroidStreamServer.isAnnexBKeyOrConfig(packet.payload)
+            if (isKeyOrConfig) {
                 lastH264Keyframe = packet.payload
+                if (awaitingFreshKeyframe) {
+                    awaitingFreshKeyframe = false
+                    skippedWhileAwaitingKeyframe = 0
+                }
             }
             val activeSink = sink // volatile read — MUST NOT take [lock] (see field doc)
             if (activeSink == null || cfg == null) {
@@ -540,6 +558,18 @@ class CamDroidStreamReceiver(
                 framesDropped.incrementAndGet()
                 update { it.copy(framesDropped = it.framesDropped + 1) }
                 return
+            }
+            if (isH264 && awaitingFreshKeyframe) {
+                // Drop stale inter-frames after an effects hot-reload until the fresh IDR arrives
+                // (bounded at 45 frames ≈ 1.5s fallback if a third-party peer ignores RequestKeyframe).
+                if (skippedWhileAwaitingKeyframe < 45) {
+                    skippedWhileAwaitingKeyframe++
+                    framesDropped.incrementAndGet()
+                    update { it.copy(framesDropped = it.framesDropped + 1) }
+                    return
+                }
+                awaitingFreshKeyframe = false
+                skippedWhileAwaitingKeyframe = 0
             }
             if (!activeSink.isAlive) {
                 val diag = activeSink.lastDiagnosticOutput()?.let { " ($it)" }.orEmpty()

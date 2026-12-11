@@ -400,6 +400,16 @@ class ContinuityHubController(
     private val _embeddedMirrorActive = MutableStateFlow(false)
     val embeddedMirrorActive: StateFlow<Boolean> = _embeddedMirrorActive.asStateFlow()
 
+    private val embeddedMirrorGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private val _selectedPeerDeviceId = MutableStateFlow<String?>(null)
+    val selectedPeerDeviceId: StateFlow<String?> = _selectedPeerDeviceId.asStateFlow()
+
+    fun selectActivePeer(deviceId: String) {
+        val clean = deviceId.trim().lowercase().takeIf { it.isNotEmpty() }
+        _selectedPeerDeviceId.value = clean
+    }
+
     private val _commandPaletteTrigger = MutableStateFlow(0L)
     val commandPaletteTrigger: StateFlow<Long> = _commandPaletteTrigger.asStateFlow()
 
@@ -508,12 +518,31 @@ class ContinuityHubController(
         _pairingQrMatrix.value = runCatching { QrCodeMatrix.encodeText(uri) }.getOrNull()
     }
 
+    private var pairingQrPeerObserverJob: Job? = null
+
     private fun startPairingQrRefreshLoop() {
         pairingQrRefreshJob?.cancel()
+        pairingQrPeerObserverJob?.cancel()
         pairingQrRefreshJob = scope.launch {
             while (isActive) {
                 delay(90_000L)
                 runCatching { refreshPairingQr() }
+            }
+        }
+        // Immediately rotate a fresh single-use pairing QR nonce whenever a phone pairs
+        // or unpairs so a second phone can scan right away without waiting 90s (L3).
+        pairingQrPeerObserverJob = scope.launch {
+            var lastPeerIds = node.pinnedPeers.value.map { it.deviceId.lowercase() }.toSet()
+            node.pinnedPeers.collect { peers ->
+                val nextIds = peers.map { it.deviceId.lowercase() }.toSet()
+                if (nextIds != lastPeerIds) {
+                    lastPeerIds = nextIds
+                    runCatching { refreshPairingQr() }
+                }
+                val currentSel = _selectedPeerDeviceId.value
+                if (currentSel != null && currentSel !in nextIds) {
+                    _selectedPeerDeviceId.value = peers.firstOrNull()?.deviceId?.lowercase()
+                }
             }
         }
     }
@@ -1426,7 +1455,10 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             try {
                 mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp, codec=$cleanCodec, popOut=$popOutExternal)")
-                val peer = node.pinnedPeers.value
+                val preferredId = _selectedPeerDeviceId.value
+                val peer = preferredId?.let { sel ->
+                    node.pinnedPeers.value.firstOrNull { it.deviceId.equals(sel, ignoreCase = true) }
+                } ?: node.pinnedPeers.value
                     .firstOrNull { node.activeSessionFor(it.deviceId) != null }
                     ?: node.pinnedPeers.value.firstOrNull()
                     ?: throw IOException("No paired phone — pair first, then mirror")
@@ -1450,6 +1482,7 @@ class ContinuityHubController(
 
                 // Tier 1 & 2 path: Full interactive scrcpy (supports per-app virtual displays + audio + touch/keyboard)
                 if (serial != null) {
+                    embeddedMirrorGeneration.incrementAndGet()
                     _embeddedMirrorActive.value = false
                     _embeddedMirrorFrame.value = null
                     val cmd = ScrcpyMirrorStartCommand(
@@ -1476,20 +1509,32 @@ class ContinuityHubController(
                 val caps = _linuxCapabilities.value
                 val useEmbedded = !popOutExternal && caps.hasFfmpeg
                 if (startApp == null && activeSession != null && (useEmbedded || caps.hasFfplay)) {
+                    val mirrorGen = embeddedMirrorGeneration.incrementAndGet()
                     val (listenPort, tokenHex) = if (useEmbedded) {
                         _embeddedMirrorFrame.value = null
-                        _embeddedMirrorActive.value = true
-                        node.scrcpyCoordinator.startEmbeddedZeroAdbMirrorReceiver(
-                            onFrame = { jpeg -> _embeddedMirrorFrame.value = jpeg },
+                        val started = node.scrcpyCoordinator.startEmbeddedZeroAdbMirrorReceiver(
+                            onFrame = { jpeg ->
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    _embeddedMirrorFrame.value = jpeg
+                                }
+                            },
                             onEnded = {
-                                _embeddedMirrorActive.value = false
-                                _embeddedMirrorFrame.value = null
+                                // Only clear UI overlay if this exact session is still the active generation!
+                                // Prevents a replaced receiver's async teardown from hiding the new MirrorViewportOverlay (V1).
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    _embeddedMirrorActive.value = false
+                                    _embeddedMirrorFrame.value = null
+                                }
                             },
                             onError = { detail ->
-                                mirrorLog.warning("Embedded mirror decoder: $detail")
-                                _statusBanner.value = "Mirror decoder: $detail"
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    mirrorLog.warning("Embedded mirror decoder: $detail")
+                                    _statusBanner.value = "Mirror decoder: $detail"
+                                }
                             },
                         )
+                        _embeddedMirrorActive.value = true
+                        started
                     } else {
                         _embeddedMirrorActive.value = false
                         _embeddedMirrorFrame.value = null
@@ -1603,6 +1648,7 @@ class ContinuityHubController(
     }
 
     fun stopScreenMirror() {
+        embeddedMirrorGeneration.incrementAndGet()
         _embeddedMirrorActive.value = false
         _embeddedMirrorFrame.value = null
         node.scrcpyCoordinator.stopLocalMirror()
@@ -1656,9 +1702,13 @@ class ContinuityHubController(
 
                 // Idempotency guard: if already streaming with the exact same configuration,
                 // keep the active OBS v4l2loopback feed undisturbed instead of resetting it.
+                // Normalize both "1920x1080" (phone status) and "1080p" (wire label) so we never
+                // falsely tear down & re-arm CameraX on repeated Start clicks (fixes L5 churn).
                 val currentStatus = node.cameraStatus.value
+                val normalizedCurrentRes = normalizeCameraResolutionLabel(currentStatus.resolution)
+                val normalizedRequestedRes = normalizeCameraResolutionLabel(wireResolution)
                 if (currentStatus.state == CameraStreamState.STREAMING &&
-                    currentStatus.resolution.equals(wireResolution, ignoreCase = true) &&
+                    normalizedCurrentRes == normalizedRequestedRes &&
                     currentStatus.fps == wireFps &&
                     currentStatus.codec.equals(safeCodec, ignoreCase = true)
                 ) {
@@ -2196,12 +2246,14 @@ class ContinuityHubController(
             srv.start()
             webDavMountServer = srv
             _webDavMountUrl.value = srv.mountUrl
-            val symlink = srv.syncPhoneDriveSymlink()
+            // Attempt GVFS mount in a bounded window so ~/Ec0-Phone opens directly in Files/Dolphin (V2).
+            val gvfsDir = runCatching { srv.mountViaGio(timeoutMs = 2_500L) }.getOrNull()
+            val symlink = srv.syncPhoneDriveSymlink(targetDir = gvfsDir ?: srv.resolveGvfsMountDirectory())
             _phoneDriveSymlinkPath.value = symlink?.toString()
             _statusBanner.value = if (symlink != null) {
                 "Phone Drive mounted at $symlink (${srv.mountUrl})"
             } else {
-                "Phone Drive WebDAV mounted on loopback ${srv.mountUrl}"
+                "Phone Drive WebDAV live at ${srv.mountUrl} (browse below or open in Files)"
             }
             return srv.mountUrl
         } catch (e: Exception) {
@@ -2464,17 +2516,31 @@ class ContinuityHubController(
         }
     }
 
+    private fun normalizeCameraResolutionLabel(raw: String): String = when (raw.trim().lowercase()) {
+        "1920x1080", "1080p", "fhd" -> "1080p"
+        "1280x720", "720p", "hd" -> "720p"
+        "3840x2160", "2160p", "4k" -> "2160p"
+        else -> raw.trim().lowercase()
+    }
+
     private fun activeSessionOrNull() =
-        targetPeerDeviceIds().firstNotNullOfOrNull { node.activeSessionFor(it) }
+        _selectedPeerDeviceId.value?.let { node.activeSessionFor(it) }
+            ?: targetPeerDeviceIds().firstNotNullOfOrNull { node.activeSessionFor(it) }
 
     private fun targetPeerDeviceIds(): Set<String> {
+        val selected = _selectedPeerDeviceId.value
         val pinned = node.pinnedPeers.value.map { it.deviceId.lowercase() }
         val connected = node.connectionStates.value.keys
-        return (pinned + connected).toSet()
+        return linkedSetOf<String>().apply {
+            if (selected != null) add(selected)
+            addAll(pinned)
+            addAll(connected)
+        }
     }
 
     override fun close() {
         pairingQrRefreshJob?.cancel()
+        pairingQrPeerObserverJob?.cancel()
         reconnectJob?.cancel()
         presenceBeaconJob?.cancel()
         presenceAuthJob?.cancel()

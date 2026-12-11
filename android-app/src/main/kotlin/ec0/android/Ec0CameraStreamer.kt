@@ -220,8 +220,11 @@ internal class HardwareH264Encoder(
      * plane's exact `rowStride` and `pixelStride`, and queues with `required` bytes
      * directly without calling `getInputBuffer(inputIdx)` (which invalidates the InputImage).
      */
+    private val codecLock = Any()
+
     fun encodeNv21(nv21: ByteArray, width: Int, height: Int): ByteArray? {
-        val targetW = width and 1.inv()
+        return synchronized(codecLock) {
+            val targetW = width and 1.inv()
         val targetH = height and 1.inv()
         if (targetW < 320 || targetH < 240) return null
         if (codec == null || configuredWidth != targetW || configuredHeight != targetH) {
@@ -281,7 +284,8 @@ internal class HardwareH264Encoder(
                 activeCodec.releaseOutputBuffer(outIdx, false)
             }
         }
-        return if (emittedOut.size() > 0) emittedOut.toByteArray() else null
+        if (emittedOut.size() > 0) emittedOut.toByteArray() else null
+        }
     }
 
     /** Copies NV21 (Y + interleaved VU) into MediaCodec's planar/semi-planar YUV_420_888 InputImage. */
@@ -421,29 +425,38 @@ internal class HardwareH264Encoder(
     }
 
     fun requestKeyFrame() {
-        val activeCodec = codec ?: return
-        runCatching {
-            val params = android.os.Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+        synchronized(codecLock) {
+            val activeCodec = codec ?: return
+            runCatching {
+                val params = android.os.Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+                activeCodec.setParameters(params)
             }
-            activeCodec.setParameters(params)
         }
     }
 
     fun updateBitrate(bitrateBps: Int) {
-        val activeCodec = codec ?: return
-        runCatching {
-            val params = android.os.Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps.coerceIn(500_000, 20_000_000))
+        synchronized(codecLock) {
+            val activeCodec = codec ?: return
+            runCatching {
+                val params = android.os.Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps.coerceIn(500_000, 20_000_000))
+                }
+                activeCodec.setParameters(params)
             }
-            activeCodec.setParameters(params)
         }
     }
 
     private fun releaseCodec() {
-        runCatching { codec?.stop() }
-        runCatching { codec?.release() }
-        codec = null
+        synchronized(codecLock) {
+            val active = codec ?: return
+            codec = null
+            // Flush queued buffers before stop/release to avoid MediaCodec discarded-buffer warnings (L7).
+            runCatching { active.flush() }
+            runCatching { active.stop() }
+            runCatching { active.release() }
+        }
     }
 
     override fun close() {
@@ -765,7 +778,13 @@ class CameraXFrameSource(
     private val closed = AtomicBoolean(false)
     private val cameraRef = AtomicReference<androidx.camera.core.Camera?>(null)
     private val lastFrameMs = AtomicLong(0L)
-    private val minIntervalMs = (1000L / fps.coerceIn(1, 60)).coerceAtLeast(1L)
+    // Allow 25% HAL cadence jitter (e.g., 24ms gate for 30fps) so slightly early 31-32ms
+    // Camera2 frames are not dropped and cut in half to 15-20fps (fixes L9).
+    private val minIntervalMs = ((1000L / fps.coerceIn(1, 60)) * 75L / 100L).coerceAtLeast(1L)
+    private val fpsWindowStartMs = AtomicLong(0L)
+    private val fpsWindowFrames = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _measuredFps = java.util.concurrent.atomic.AtomicInteger(fps)
+    val measuredFps: Int get() = _measuredFps.get()
 
     // Optional hardware MediaCodec H.264 encoder when desktop requested `h264`.
     private val h264Encoder: HardwareH264Encoder? = if (preferH264) {
@@ -848,9 +867,9 @@ class CameraXFrameSource(
     private fun pumpFrame(proxy: ImageProxy, sink: (ByteArray) -> Unit, onError: (String) -> Unit) {
         try {
             if (closed.get()) return
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             val last = lastFrameMs.get()
-            if (now - last < minIntervalMs) return
+            if (last > 0L && now - last < minIntervalMs) return
             if (!lastFrameMs.compareAndSet(last, now)) return
 
             val rotation = proxy.imageInfo.rotationDegrees
@@ -870,6 +889,19 @@ class CameraXFrameSource(
                 return
             }
             if (encoded != null && !closed.get()) {
+                val winStart = fpsWindowStartMs.get()
+                if (winStart == 0L) {
+                    fpsWindowStartMs.set(now)
+                    fpsWindowFrames.set(1)
+                } else {
+                    val count = fpsWindowFrames.incrementAndGet()
+                    val elapsed = now - winStart
+                    if (elapsed >= 1_000L) {
+                        _measuredFps.set(((count * 1_000L) / elapsed).toInt().coerceIn(1, 120))
+                        fpsWindowStartMs.set(now)
+                        fpsWindowFrames.set(0)
+                    }
+                }
                 sink(encoded)
             }
         } finally {
@@ -1126,18 +1158,40 @@ class CameraXFrameSource(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching {
-            mainHandler.post {
-                runCatching {
-                    provider?.unbindAll()
-                    lifecycleOwner.destroy()
-                }.onFailure {
-                    android.util.Log.w("ec0.camera", "source teardown: ${it.message}")
+        // Clean quiesced CameraX teardown (eliminates ImageReader abandonLocked L6,
+        // MediaCodec discarded buffers L7, and AIBinder_linkToDeath L8):
+        //   1. Clear analyzer + unbind UseCase synchronously on the main looper BEFORE
+        //      shutting down analyzerExecutor so no ImageProxy is ever rejected or abandoned.
+        //   2. Transition Lifecycle cleanly (RESUMED -> STARTED -> CREATED -> DESTROYED).
+        //   3. Await analyzerExecutor termination, THEN close HardwareH264Encoder.
+        val teardownTask = {
+            runCatching { analysisUseCase?.clearAnalyzer() }
+            runCatching { analysisUseCase?.let { provider?.unbind(it) } }
+            runCatching { provider?.unbindAll() }
+            runCatching { lifecycleOwner.destroyCleanly() }
+                .onFailure { android.util.Log.w("ec0.camera", "source teardown: ${it.message}") }
+            cameraRef.set(null)
+            analysisUseCase = null
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            teardownTask()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val posted = runCatching {
+                mainHandler.post {
+                    try {
+                        teardownTask()
+                    } finally {
+                        latch.countDown()
+                    }
                 }
+            }.getOrDefault(false)
+            if (posted) {
+                runCatching { latch.await(1_500L, TimeUnit.MILLISECONDS) }
             }
         }
         analyzerExecutor.shutdown()
-        runCatching { analyzerExecutor.awaitTermination(1, TimeUnit.SECONDS) }
+        runCatching { analyzerExecutor.awaitTermination(1_500L, TimeUnit.MILLISECONDS) }
         runCatching { h264Encoder?.close() }
     }
 
@@ -1153,11 +1207,20 @@ class CameraXFrameSource(
             }
         }
 
-        fun destroy() {
-            if (registry.currentState != Lifecycle.State.INITIALIZED) {
-                runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY) }
-                    .onFailure { android.util.Log.w("ec0.camera", "lifecycle destroy: ${it.message}") }
-            }
+        fun destroyCleanly() {
+            val state = registry.currentState
+            if (state == Lifecycle.State.INITIALIZED || state == Lifecycle.State.DESTROYED) return
+            runCatching {
+                if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                }
+                if (registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                }
+                if (registry.currentState != Lifecycle.State.DESTROYED) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+                }
+            }.onFailure { android.util.Log.w("ec0.camera", "lifecycle destroy: ${it.message}") }
         }
     }
 }

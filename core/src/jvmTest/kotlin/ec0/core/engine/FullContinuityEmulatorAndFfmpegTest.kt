@@ -270,7 +270,7 @@ class FullContinuityEmulatorAndFfmpegTest {
             // Verify ffmpeg argv included low-latency flags, even-dimension scale, yuyv422, and Studio filter chain
             assertEquals(2, launchedArgvs.size)
             assertTrue(launchedArgvs[0].contains("yuyv422"))
-            assertTrue(launchedArgvs[0].any { it.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2") })
+            assertTrue(launchedArgvs[0].any { it.contains("scale=640:360:force_original_aspect_ratio=decrease") && it.contains("pad=640:360:") })
             assertTrue(launchedArgvs[1].any { it.contains("vignette=PI/5") && it.contains("crop=") })
         } finally {
             feederRunning.set(false)

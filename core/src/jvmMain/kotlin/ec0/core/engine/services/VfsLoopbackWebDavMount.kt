@@ -175,18 +175,50 @@ class VfsLoopbackWebDavServer(
     }
 
     /**
+     * Attempts to mount this loopback WebDAV server via GVFS (`gio mount`) passing the
+     * per-session credentials exclusively via stdin (never argv) so `$XDG_RUNTIME_DIR/gvfs`
+     * and `~/Ec0-Phone` become browsable in any Linux file manager (Dolphin, Nautilus, Thunar).
+     */
+    fun mountViaGio(timeoutMs: Long = 4_000L): java.io.File? {
+        if (!running.get() || boundPort <= 0 || authToken.isBlank()) return null
+        resolveGvfsMountDirectory()?.let { existing ->
+            syncPhoneDriveSymlink(targetDir = existing)
+            return existing
+        }
+        runCatching {
+            val proc = ProcessBuilder("gio", "mount", "dav://ec0@127.0.0.1:$boundPort/")
+                .redirectErrorStream(true)
+                .start()
+            proc.outputStream.use { out ->
+                // gio mount prompts for Password (username is already in URI)
+                out.write("$authToken\n".toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+            proc.waitFor(timeoutMs.coerceIn(500L, 10_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (proc.isAlive) proc.destroyForcibly()
+        }
+        val mounted = resolveGvfsMountDirectory()
+        if (mounted != null) {
+            syncPhoneDriveSymlink(targetDir = mounted)
+        }
+        return mounted
+    }
+
+    /**
      * Ordered list of safe argv-only commands to open the mounted Phone Drive in the
      * user's native Linux file manager (GNOME Files / KDE Dolphin / XDG fallback).
      */
     fun buildOpenInFileManagerCommands(): List<List<String>> {
         val gvfsDir = resolveGvfsMountDirectory()
+        val symlink = defaultPhoneDriveLinkPath().toFile()
         return buildList {
             if (gvfsDir != null && gvfsDir.exists()) {
-                add(listOf("xdg-open", gvfsDir.absolutePath))
+                val target = if (symlink.exists()) symlink.absolutePath else gvfsDir.absolutePath
+                add(listOf("xdg-open", target))
             }
             if (authToken.isNotBlank()) {
-                add(listOf("dolphin", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
                 add(listOf("kioclient", "exec", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
+                add(listOf("dolphin", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
             }
             add(listOf("gio", "open", "dav://ec0@127.0.0.1:$boundPort/"))
             add(listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$boundPort/"))

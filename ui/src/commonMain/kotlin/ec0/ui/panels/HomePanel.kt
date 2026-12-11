@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -74,6 +75,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SensorDoor
 import androidx.compose.material.icons.filled.SkipNext
@@ -197,14 +199,18 @@ fun HomePanel(
         val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
         val tiles by bridge.tiles.collectAsState()
         val phoneApps by bridge.phoneApps.collectAsState()
+        val ec0PairingQr by bridge.pairingQr.collectAsState()
+        val bridgeSelectedPeerId by bridge.selectedPeerDeviceId.collectAsState()
+        var showPairDeviceQr by remember { mutableStateOf(false) }
 
-        // Adaptive bento: 3-up on wide windows, 2-up on medium, 1-up on phones.
-        val tileColumns = if (compact) 1 else if (maxWidth >= 960.dp) 3 else 2
+        // Adaptive bento: 3-up on wide windows, 2-up on medium (>= 680dp), 1-up on narrow panes & phones (V5).
+        val tileColumns = if (compact || maxWidth < 680.dp) 1 else if (maxWidth >= 1040.dp) 3 else 2
 
         val tilePeers = (connectedPeers.map { it.deviceId } + tiles.map { it.deviceId }).distinct()
-        var activeDeviceId by remember { mutableStateOf<String?>(null) }
-        val activeId = activeDeviceId?.takeIf { it in tilePeers } ?: tilePeers.firstOrNull()
-        val activePeerSummary = connectedPeers.firstOrNull { it.deviceId == activeId }
+        val activeId = bridgeSelectedPeerId?.let { sel ->
+            tilePeers.firstOrNull { it.equals(sel, ignoreCase = true) }
+        } ?: tilePeers.firstOrNull()
+        val activePeerSummary = connectedPeers.firstOrNull { it.deviceId.equals(activeId, ignoreCase = true) }
             ?: connectedPeers.firstOrNull()
         val extraNearby = remember(devices, connectedPeers) {
             filterUnpairedNearbyDevices(devices, connectedPeers)
@@ -263,7 +269,7 @@ fun HomePanel(
                 }
             }
 
-            // Clean studio header bar: device name + live encrypted link chip + Scan button.
+            // Clean studio header bar: device name + live encrypted link chip + Pair Device + Scan buttons.
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -278,19 +284,98 @@ fun HomePanel(
                         PeerLinkChip(link)
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                FilledTonalButton(
-                    onClick = bridge::startScan,
-                    enabled = !scanning,
-                    shape = Ec0Shapes.pill,
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (scanning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (!compact && ec0PairingQr != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (!showPairDeviceQr) bridge.refreshPairingQr()
+                                showPairDeviceQr = !showPairDeviceQr
+                            },
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showPairDeviceQr) "Hide QR" else "Pair device", maxLines = 1, softWrap = false)
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (scanning) "Scanning" else "Scan", maxLines = 1, softWrap = false)
+                    FilledTonalButton(
+                        onClick = bridge::startScan,
+                        enabled = !scanning,
+                        shape = Ec0Shapes.pill,
+                    ) {
+                        if (scanning) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (scanning) "Scanning" else "Scan", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            // Inline multi-device pairing QR panel so users can pair Phone #2/#3 without unpairing Phone #1 (L1/L3).
+            AnimatedVisibility(visible = showPairDeviceQr && ec0PairingQr != null) {
+                ec0PairingQr?.let { qr ->
+                    Card(
+                        shape = Ec0Shapes.card,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(18.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(modifier = Modifier.size(156.dp)) {
+                                drawRect(color = androidx.compose.ui.graphics.Color.White)
+                                val quietZone = 2
+                                val totalModules = qr.size + quietZone * 2
+                                if (qr.size > 0 && qr.modules.size >= qr.size * qr.size) {
+                                    val cellSize = size.minDimension / totalModules.toFloat()
+                                    for (y in 0 until qr.size) {
+                                        for (x in 0 until qr.size) {
+                                            if (qr.modules[y * qr.size + x]) {
+                                                val x0 = kotlin.math.floor((x + quietZone) * cellSize)
+                                                val y0 = kotlin.math.floor((y + quietZone) * cellSize)
+                                                val x1 = kotlin.math.ceil((x + quietZone + 1) * cellSize)
+                                                val y1 = kotlin.math.ceil((y + quietZone + 1) * cellSize)
+                                                drawRect(
+                                                    color = androidx.compose.ui.graphics.Color.Black,
+                                                    topLeft = androidx.compose.ui.geometry.Offset(x0, y0),
+                                                    size = androidx.compose.ui.geometry.Size(x1 - x0, y1 - y0),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "Pair another phone",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Scan with ec0 on another Android phone to connect multiple devices simultaneously over post-quantum ML-KEM-768 + X25519.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TileButton("Refresh QR", subtle = true) { bridge.refreshPairingQr() }
+                                    TileButton("Done", subtle = true) { showPairDeviceQr = false }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -301,13 +386,13 @@ fun HomePanel(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 ) {
                     tilePeers.forEach { deviceId ->
-                        val summary = connectedPeers.firstOrNull { it.deviceId == deviceId }
+                        val summary = connectedPeers.firstOrNull { it.deviceId.equals(deviceId, ignoreCase = true) }
                         val alias = summary?.alias
                             ?: devices.firstOrNull { it.id == deviceId }?.alias
                             ?: deviceId.take(8)
-                        val selected = activeId == deviceId
+                        val selected = activeId.equals(deviceId, ignoreCase = true)
                         FilledTonalButton(
-                            onClick = { activeDeviceId = deviceId },
+                            onClick = { bridge.selectActivePeer(deviceId) },
                             shape = Ec0Shapes.pill,
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
@@ -326,7 +411,12 @@ fun HomePanel(
                                     ),
                             )
                             Spacer(Modifier.width(7.dp))
-                            Text(alias, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                            Text(
+                                alias,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
@@ -1255,6 +1345,9 @@ private fun ClipboardTile(
                 "Auto-sync",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             TileButton("Push", subtle = true) { bridge.pushClipboardNow() }

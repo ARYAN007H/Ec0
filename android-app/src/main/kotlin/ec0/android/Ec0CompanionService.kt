@@ -121,6 +121,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -822,39 +823,21 @@ class CompanionServiceHost(
         get() = runtime.pairingState
 
     /**
-     * Reactive list of pinned (trusted) engine peers, combining the runtime's
-     * persisted [AndroidCompanionRuntime.pinnedPeers] and [ec0.core.engine.Ec0EngineNode.pinnedPeers].
+     * Reactive list of pinned (trusted) engine peers sourced directly from
+     * [ec0.core.engine.Ec0EngineNode.pinnedPeers] so local & wire unpairs clear UI immediately (L4).
      */
-    val pinnedPeers: StateFlow<List<PinnedPeer>> = combine(
-        runtime.pinnedPeers,
-        runtime.node.pinnedPeers,
-    ) { fromRuntime, fromNode ->
-        val byId = LinkedHashMap<String, PinnedPeer>()
-        for (p in fromRuntime) byId[p.deviceId.lowercase()] = p
-        for (p in fromNode) byId[p.deviceId.lowercase()] = p
-        byId.values.toList()
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = runtime.refreshPinnedPeers(),
-    )
+    val pinnedPeers: StateFlow<List<PinnedPeer>> = runtime.node.pinnedPeers
 
     /**
-     * Reactive count of trusted peers (`0` on first run prior to pairing).
+     * Reactive count of trusted peers (`0` on first run or after unpairing all devices).
      */
-    val trustedPeerCount: StateFlow<Int> = combine(
-        runtime.pinnedPeers,
-        runtime.node.pinnedPeers,
-    ) { fromRuntime, fromNode ->
-        val ids = HashSet<String>()
-        for (p in fromRuntime) ids.add(p.deviceId.lowercase())
-        for (p in fromNode) ids.add(p.deviceId.lowercase())
-        ids.size
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = runtime.refreshPinnedPeers().size,
-    )
+    val trustedPeerCount: StateFlow<Int> = runtime.node.pinnedPeers
+        .map { it.size }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = runtime.refreshPinnedPeers().size,
+        )
 
     /**
      * Starts the companion runtime engine server (`startMdns = true`), acquires the
@@ -1249,9 +1232,62 @@ class Ec0CompanionService : Service() {
         private val _pendingProjectionMirror = MutableStateFlow<PendingProjectionMirrorRequest?>(null)
         val pendingProjectionMirror: StateFlow<PendingProjectionMirrorRequest?> = _pendingProjectionMirror.asStateFlow()
 
+        private const val MIRROR_PROMPT_CHANNEL_ID = "ec0_mirror_prompt"
+        private const val MIRROR_PROMPT_NOTIF_ID = 4102
+
+        private fun showMirrorApprovalNotification(ctx: Context) {
+            runCatching {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    nm.getNotificationChannel(MIRROR_PROMPT_CHANNEL_ID) == null
+                ) {
+                    val ch = android.app.NotificationChannel(
+                        MIRROR_PROMPT_CHANNEL_ID,
+                        "Screen Mirror Requests",
+                        android.app.NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "Prompts to approve desktop Zero-ADB screen mirroring"
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("ec0_approve_mirror", true)
+                }
+                val pi = android.app.PendingIntent.getActivity(
+                    ctx,
+                    MIRROR_PROMPT_NOTIF_ID,
+                    launchIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.app.Notification.Builder(ctx, MIRROR_PROMPT_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.app.Notification.Builder(ctx)
+                }
+                    .setSmallIcon(android.R.drawable.ic_menu_view)
+                    .setContentTitle("Approve Screen Mirror")
+                    .setContentText("Tap to share your phone screen with your paired desktop")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                nm.notify(MIRROR_PROMPT_NOTIF_ID, notif)
+            }
+        }
+
+        private fun cancelMirrorApprovalNotification() {
+            runCatching {
+                val ctx = appContextHolder ?: return
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+                nm.cancel(MIRROR_PROMPT_NOTIF_ID)
+            }
+        }
+
         fun startProjectionMirrorWithGrant(resultCode: Int, resultData: Intent): Boolean {
             val req = _pendingProjectionMirror.value ?: return false
             _pendingProjectionMirror.value = null
+            cancelMirrorApprovalNotification()
             mediaProjectionActiveFlag = true
             // Android 14/15 requires startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             // BEFORE calling MediaProjectionManager.getMediaProjection().
@@ -1276,10 +1312,12 @@ class Ec0CompanionService : Service() {
 
         fun dismissPendingProjectionMirror() {
             _pendingProjectionMirror.value = null
+            cancelMirrorApprovalNotification()
         }
 
         fun stopActiveScreenMirror() {
             mediaProjectionActiveFlag = false
+            cancelMirrorApprovalNotification()
             runCatching { activeScreenMirrorStreamer?.stop() }
             val promote = activePromoteHook ?: activeServiceInstance?.let { svc -> { svc.promoteToForeground() } }
             runCatching { promote?.invoke() }
@@ -1497,10 +1535,14 @@ class Ec0CompanionService : Service() {
                                 maxFps = fps,
                                 bitrateKbps = bitrate,
                             )
+                            // Surface a tappable heads-up prompt when app is backgrounded so
+                            // the user can approve MediaProjection immediately (V1).
+                            showMirrorApprovalNotification(appContext)
                         }
                         true
                     } else if (bodyType == "mirror_projection_stop") {
                         _pendingProjectionMirror.value = null
+                        cancelMirrorApprovalNotification()
                         stopActiveScreenMirror()
                         true
                     } else {

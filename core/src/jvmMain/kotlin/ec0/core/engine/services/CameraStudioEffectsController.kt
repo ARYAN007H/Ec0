@@ -149,13 +149,15 @@ class CameraStudioEffectsController(
         val safeW = (targetWidth.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
         val safeH = (targetHeight.coerceIn(240, 2160) and 1.inv()).coerceAtLeast(240)
         if (effects.deskView) {
-            // Ultrawide top-down perspective crop scaled to constant locked v4l2 dimensions
-            add("crop=iw*0.85:ih*0.65:iw*0.075:ih*0.30")
-            add("scale=$safeW:$safeH")
+            // Even-aligned lower-center desk crop with aspect-preserving fit + pad (zero chroma stripe corruption)
+            add("crop=floor(iw*0.85/2)*2:floor(ih*0.65/2)*2:floor(iw*0.075/2)*2:floor(ih*0.30/2)*2")
+            add("scale=$safeW:$safeH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
+            add("pad=$safeW:$safeH:(ow-iw)/2:(oh-ih)/2")
         } else if (effects.centerStage) {
-            // Subtle 1.18x smart-framing punch-in crop centered on subject
-            add("crop=iw*0.85:ih*0.85:(iw-iw*0.85)/2:(ih-ih*0.85)/2")
-            add("scale=$safeW:$safeH")
+            // Even-aligned 1.18x smart-framing punch-in crop centered on subject
+            add("crop=floor(iw*0.84/2)*2:floor(ih*0.84/2)*2:floor(iw*0.08/2)*2:floor(ih*0.08/2)*2")
+            add("scale=$safeW:$safeH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
+            add("pad=$safeW:$safeH:(ow-iw)/2:(oh-ih)/2")
         }
         if (effects.portraitBlur) {
             // Lightweight vignette/soft-edge focus effect without external ML model deps

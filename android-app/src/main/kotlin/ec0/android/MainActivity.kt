@@ -891,32 +891,36 @@ class AndroidAppState(
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
         override fun unpair(deviceId: String) {
-            // CRITICAL ORDERING: send wire CMD_UNPAIR FIRST while the authenticated
-            // session is still open so the desktop immediately revokes our pin too,
-            // THEN drop the local pin & close the session.
+            // CRITICAL ORDERING (off main thread to prevent NetworkOnMainThreadException):
+            // send wire CMD_UNPAIR FIRST while the authenticated session is still open so the
+            // desktop immediately revokes our pin too, THEN drop the local pin & refresh state.
             val normalized = deviceId.lowercase()
-            val liveSession = serviceHost.runtime.node.activeSessionFor(normalized)
-                ?: serviceHost.runtime.node.activeSessionFor(deviceId)
-            liveSession?.let { session ->
-                runCatching {
-                    session.sendCmd(
-                        cmdType = EngineConstants.CMD_UNPAIR,
-                        cmdBody = kotlinx.serialization.json.buildJsonObject {
-                            put("reason", kotlinx.serialization.json.JsonPrimitive("user_unpair"))
-                            put(
-                                "device_id",
-                                kotlinx.serialization.json.JsonPrimitive(
-                                    serviceHost.runtime.node.localIdentity.deviceId,
-                                ),
-                            )
-                        },
-                        category = EngineConstants.CATEGORY_SYSTEM,
-                        timestampMs = System.currentTimeMillis(),
-                    )
+            scope.launch(Dispatchers.IO) {
+                val liveSession = serviceHost.runtime.node.activeSessionFor(normalized)
+                    ?: serviceHost.runtime.node.activeSessionFor(deviceId)
+                liveSession?.let { session ->
+                    runCatching {
+                        session.sendCmd(
+                            cmdType = EngineConstants.CMD_UNPAIR,
+                            cmdBody = kotlinx.serialization.json.buildJsonObject {
+                                put("reason", kotlinx.serialization.json.JsonPrimitive("user_unpair"))
+                                put(
+                                    "device_id",
+                                    kotlinx.serialization.json.JsonPrimitive(
+                                        serviceHost.runtime.node.localIdentity.deviceId,
+                                    ),
+                                )
+                            },
+                            category = EngineConstants.CATEGORY_SYSTEM,
+                            timestampMs = System.currentTimeMillis(),
+                        )
+                    }
                 }
+                serviceHost.runtime.node.unpairPeer(normalized)
+                serviceHost.runtime.refreshPinnedPeers()
+                serviceHost.resetPairingState()
+                _statusBanner.value = "Device unpaired"
             }
-            serviceHost.runtime.node.unpairPeer(normalized)
-            serviceHost.resetPairingState()
         }
 
         override fun setCapability(deviceId: String, wireName: String, granted: Boolean) {
@@ -1509,6 +1513,15 @@ class MainActivity : ComponentActivity() {
             val trustedPeerCount by state.trustedPeerCount.collectAsState()
             val systemDark = isSystemInDarkTheme()
             var onboardingCompleted by rememberSaveable { mutableStateOf(false) }
+            var hadTrustedPeer by rememberSaveable { mutableStateOf(trustedPeerCount > 0) }
+            androidx.compose.runtime.LaunchedEffect(trustedPeerCount) {
+                if (trustedPeerCount > 0) {
+                    hadTrustedPeer = true
+                } else if (hadTrustedPeer) {
+                    hadTrustedPeer = false
+                    onboardingCompleted = false
+                }
+            }
             val showRemoteInput by state.showRemoteInput.collectAsState()
             val showDeviceManagement by state.showDeviceManagement.collectAsState()
             val mediaSession by state.mediaSession.collectAsState()

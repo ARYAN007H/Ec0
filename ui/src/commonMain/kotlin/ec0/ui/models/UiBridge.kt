@@ -166,6 +166,15 @@ interface UiBridge {
     val pairingQr: StateFlow<PairingQr?> get() = MutableStateFlow<PairingQr?>(null)
     val trustedPeerCount: StateFlow<Int> get() = MutableStateFlow(0)
 
+    /** Currently selected active peer for single-device actions (Mirror, Camera, VFS, Ring). */
+    val selectedPeerDeviceId: StateFlow<String?> get() = MutableStateFlow(null)
+
+    /** Selects which paired phone receives single-target Continuity actions. */
+    fun selectActivePeer(deviceId: String) {}
+
+    /** Immediately rotates a fresh single-use pairing QR nonce so another phone can pair now. */
+    fun refreshPairingQr() {}
+
     // ---- Ecosystem Hero & Dashboard flows ----
 
     /** Connected/pinned peers with live battery, transport, and verification metadata. */

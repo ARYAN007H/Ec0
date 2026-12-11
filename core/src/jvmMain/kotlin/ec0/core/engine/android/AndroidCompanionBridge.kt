@@ -211,16 +211,15 @@ class AndroidCompanionRuntime(
     )
     private var reconnectJob: kotlinx.coroutines.Job? = null
 
-    private val _pinnedPeers = MutableStateFlow<List<PinnedPeer>>(pinStore.all())
-    val pinnedPeers: StateFlow<List<PinnedPeer>> = _pinnedPeers.asStateFlow()
+    val pinnedPeers: StateFlow<List<PinnedPeer>>
+        get() = node.pinnedPeers
 
     private val _pairingState = MutableStateFlow<PairingStepState>(PairingStepState.Idle)
     val pairingState: StateFlow<PairingStepState> = _pairingState.asStateFlow()
 
     fun refreshPinnedPeers(): List<PinnedPeer> {
-        val current = pinStore.all()
-        _pinnedPeers.value = current
-        return current
+        node.refreshPinnedPeers()
+        return node.pinnedPeers.value
     }
 
     fun start(startMdns: Boolean = false) {

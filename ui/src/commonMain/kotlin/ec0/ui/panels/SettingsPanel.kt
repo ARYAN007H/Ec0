@@ -299,6 +299,65 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
+        // Native ec0 pairing QR (ec0://pair?...) — always available on desktop so users can pair
+        // Phone #2 / #3 simultaneously without unpairing Phone #1 (fixes L1 & L3).
+        val ec0Qr by bridge.pairingQr.collectAsState()
+        ec0Qr?.let { qr ->
+            SettingsCard("Pair another ec0 device (QR)") {
+                val bgSurface = Color.White
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Canvas(modifier = Modifier.size(180.dp)) {
+                        drawRect(color = bgSurface)
+                        val quietZone = 2
+                        val totalModules = qr.size + quietZone * 2
+                        if (qr.size > 0 && qr.modules.size >= qr.size * qr.size) {
+                            val cellSize = size.minDimension / totalModules.toFloat()
+                            for (y in 0 until qr.size) {
+                                for (x in 0 until qr.size) {
+                                    if (qr.modules[y * qr.size + x]) {
+                                        val x0 = kotlin.math.floor((x + quietZone) * cellSize)
+                                        val y0 = kotlin.math.floor((y + quietZone) * cellSize)
+                                        val x1 = kotlin.math.ceil((x + quietZone + 1) * cellSize)
+                                        val y1 = kotlin.math.ceil((y + quietZone + 1) * cellSize)
+                                        drawRect(
+                                            color = Color.Black,
+                                            topLeft = Offset(x0, y0),
+                                            size = Size(x1 - x0, y1 - y0),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Multi-device PQ-encrypted pairing",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Scan this QR with the ec0 Android app to add another phone without removing existing paired devices. Rotates automatically after every pair.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = bridge::refreshPairingQr,
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Text("New QR code", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
         // Optional Smart Connect pairing QR (only when coordinator is active on desktop)
         pairingQr?.let { qr ->
             SettingsCard("Quick-pair QR (Smart Connect compatible)") {

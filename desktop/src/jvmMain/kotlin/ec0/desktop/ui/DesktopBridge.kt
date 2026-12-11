@@ -154,6 +154,17 @@ class DesktopBridge(
             hub.pinnedPeers.map { it.size }.stateIn(bridgeScope, SharingStarted.Eagerly, 0)
         }
 
+    override val selectedPeerDeviceId: StateFlow<String?> =
+        hub?.selectedPeerDeviceId ?: MutableStateFlow(null)
+
+    override fun selectActivePeer(deviceId: String) {
+        hub?.selectActivePeer(deviceId)
+    }
+
+    override fun refreshPairingQr() {
+        hub?.refreshPairingQr()
+    }
+
     override val statusBanner: StateFlow<String?> =
         if (hub == null) {
             MutableStateFlow(null)
@@ -744,6 +755,7 @@ class DesktopBridge(
     }
 
     override fun startMirrorFor(deviceId: String) {
+        if (deviceId.isNotBlank()) hub?.selectActivePeer(deviceId)
         val s = appState.settings.value
         hub?.startScreenMirror(
             host = mirrorHostFor(deviceId),
@@ -759,6 +771,7 @@ class DesktopBridge(
     }
 
     override fun startCameraFor(deviceId: String) {
+        if (deviceId.isNotBlank()) hub?.selectActivePeer(deviceId)
         val s = appState.settings.value
         hub?.startContinuityCamera(
             host = mirrorHostFor(deviceId),
@@ -813,13 +826,19 @@ class DesktopBridge(
         }
     }.stateIn(bridgeScope, SharingStarted.Eagerly, null)
 
-    override fun vfsDownload(path: String) {
-        val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
+    private fun resolveActiveVfsDeviceId(h: ContinuityHubController): String? {
+        val selected = h.selectedPeerDeviceId.value
+        if (selected != null && h.node.activeSessionFor(selected) != null) return selected
+        return h.peerPresence.value.keys.firstOrNull { nodeId ->
             h.node.activeSessionFor(nodeId) != null
         } ?: h.pinnedPeers.value.firstOrNull { p ->
             h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        }?.deviceId
+    }
+
+    override fun vfsDownload(path: String) {
+        val h = hub ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         vfsDesktopService.download(
             sender = { cmdType, body ->
@@ -837,11 +856,7 @@ class DesktopBridge(
         val files = extractFiles(fileRef).filter { it.isFile }
         if (files.isEmpty()) return
         val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
-            h.node.activeSessionFor(nodeId) != null
-        } ?: h.pinnedPeers.value.firstOrNull { p ->
-            h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         bridgeScope.launch(Dispatchers.IO) {
             for (file in files) {
@@ -864,11 +879,7 @@ class DesktopBridge(
 
     override fun vfsBrowse(path: String) {
         val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
-            h.node.activeSessionFor(nodeId) != null
-        } ?: h.pinnedPeers.value.firstOrNull { p ->
-            h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         vfsDesktopService.browse(
             sender = { cmdType, body ->
@@ -1111,6 +1122,9 @@ class DesktopBridge(
             h.stopWebDavPhoneMount()
         } else {
             h.startWebDavPhoneMount(buildAwaitableWebDavDataSource())
+            // Immediately populate the in-app Phone Storage browser so files appear even
+            // if the user's file manager lacks GVFS/KIO WebDAV plugins (V2).
+            runCatching { vfsBrowse("/") }
         }
     }
 
