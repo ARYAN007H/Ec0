@@ -180,7 +180,7 @@ object UinputSetupScript {
     fun script(): String = daemonScript()
 
     fun daemonScript(): String = """
-        import fcntl, struct, os, sys
+        import fcntl, struct, os, sys, time
         UINPUT = "/dev/uinput"
         UI_SET_EVBIT = 0x40045564
         UI_SET_RELBIT = 0x40045565
@@ -202,12 +202,19 @@ object UinputSetupScript {
             setup = struct.pack("<HHHH80sI", 0x06, 0x1ac0, 0x0001, 0x0001, b"ec0 virtual input", 0)
             fcntl.ioctl(fd, UI_DEV_SETUP, setup)
             fcntl.ioctl(fd, UI_DEV_CREATE)
+            sys.stdout.write("READY\n")
+            sys.stdout.flush()
             stdin = sys.stdin.buffer
             while True:
                 chunk = stdin.read(24)
                 if not chunk or len(chunk) < 24:
                     break
-                os.write(fd, chunk)
+                for _ in range(4):
+                    try:
+                        os.write(fd, chunk)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.002)
         finally:
             try:
                 fcntl.ioctl(fd, UI_DEV_DESTROY)
@@ -236,6 +243,7 @@ class UinputEventSink(
         )
     },
     private val onCloseExtra: () -> Unit = {},
+    private val isAliveProvider: () -> Boolean = { true },
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "uinput-flush").apply { isDaemon = true } },
 ) : InputEventSink, AutoCloseable {
@@ -246,13 +254,17 @@ class UinputEventSink(
     private val buffer = ByteBuffer.allocateDirect(ringCapacity * 24).order(ByteOrder.LITTLE_ENDIAN)
     private var channel: WritableByteChannel? = null
     private val closed = AtomicBoolean(false)
+    @Volatile
+    private var brokenPipe = false
     private val lock = Any()
 
-    val sinkAvailable: Boolean = forceChannel || File(devicePath).canWrite()
+    private val initialAvailable: Boolean = forceChannel || File(devicePath).canWrite()
+    val sinkAvailable: Boolean
+        get() = initialAvailable && !closed.get() && !brokenPipe && isAliveProvider() && channel != null
     private var lastFlushNanos = timeSource()
 
     init {
-        if (sinkAvailable) {
+        if (initialAvailable) {
             channel = runCatching { openChannel(devicePath) }.getOrNull()
         }
     }
@@ -406,6 +418,7 @@ class UinputEventSink(
     private fun appendEncoded(encoded: ByteArray) {
         flushLocked()
         runCatching { channel?.write(ByteBuffer.wrap(encoded)) }
+            .onFailure { brokenPipe = true }
     }
 
     private fun flushLocked() {
@@ -428,6 +441,8 @@ class UinputEventSink(
             while (buffer.hasRemaining()) {
                 ch.write(buffer)
             }
+        }.onFailure {
+            brokenPipe = true
         }
         ringSize = 0
         lastFlushNanos = timeSource()
@@ -445,22 +460,32 @@ class UinputEventSink(
 
     companion object {
         /**
-         * Launches the persistent python3 uinput helper process and returns a
-         * [UinputEventSink] streaming 24-byte little-endian evdev frames into it.
-         * Returns null when `/dev/uinput` is not writable or python3 is unavailable.
+         * Launches the persistent python3 uinput helper process, awaits its `"READY"`
+         * handshake after `UI_DEV_CREATE`, and returns a [UinputEventSink] streaming
+         * 24-byte little-endian evdev frames into it. Returns null when `/dev/uinput`
+         * is not writable, python3 is unavailable, or `ioctl(UI_DEV_CREATE)` fails.
          */
         fun openWithPersistentHelper(): UinputEventSink? {
             if (!File("/dev/uinput").canWrite()) return null
             val proc = runCatching {
                 ProcessBuilder("python3", "-u", "-c", UinputSetupScript.daemonScript())
-                    .redirectErrorStream(false)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
             }.getOrNull() ?: return null
-            if (!proc.isAlive) return null
+            // Wait up to 1.5s for Python to open /dev/uinput and issue UI_DEV_CREATE.
+            val ready = java.util.concurrent.CompletableFuture.supplyAsync {
+                runCatching { proc.inputStream.bufferedReader().readLine()?.trim() == "READY" }.getOrDefault(false)
+            }
+            val ok = runCatching { ready.get(1_500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!ok || !proc.isAlive) {
+                runCatching { proc.destroyForcibly() }
+                return null
+            }
             val pipeChannel = Channels.newChannel(proc.outputStream)
             return UinputEventSink(
                 forceChannel = true,
                 openChannel = { pipeChannel },
+                isAliveProvider = { proc.isAlive },
                 onCloseExtra = {
                     runCatching { proc.outputStream.close() }
                     runCatching { proc.destroy() }
@@ -476,31 +501,87 @@ class UinputEventSink(
  * falls back seamlessly to [LinuxInputInjectionBridge] (`ydotool` / `xdotool`).
  */
 class AdaptiveLinuxInputSink(
-    private val uinputSink: UinputEventSink? = UinputEventSink.openWithPersistentHelper(),
+    uinputSink: UinputEventSink? = UinputEventSink.openWithPersistentHelper(),
     private val fallbackBridge: LinuxInputInjectionBridge = LinuxInputInjectionBridge(),
 ) : InputEventSink, AutoCloseable {
 
+    @Volatile
+    private var activeUinputSink: UinputEventSink? = uinputSink
+
+    @Volatile
+    private var lastAutoUpgradeAttemptMs: Long = 0L
+
     val usingDirectUinput: Boolean
-        get() = uinputSink?.sinkAvailable == true
+        get() = activeUinputSink?.sinkAvailable == true
+
+    /**
+     * Attempts to hot-open the persistent `/dev/uinput` helper (e.g. immediately after
+     * the user approves the 1-click PolicyKit udev/ACL setup in Desktop Settings).
+     */
+    @Synchronized
+    fun tryUpgradeToUinput(): Boolean {
+        if (activeUinputSink?.sinkAvailable == true) return true
+        runCatching { activeUinputSink?.close() }
+        val opened = UinputEventSink.openWithPersistentHelper()
+        activeUinputSink = opened
+        return opened?.sinkAvailable == true
+    }
+
+    private fun ensureLiveUinputOrNull(): UinputEventSink? {
+        val current = activeUinputSink
+        if (current != null && current.sinkAvailable) return current
+        val now = System.currentTimeMillis()
+        if (now - lastAutoUpgradeAttemptMs >= 3_000L && File("/dev/uinput").canWrite()) {
+            lastAutoUpgradeAttemptMs = now
+            if (tryUpgradeToUinput()) {
+                return activeUinputSink?.takeIf { it.sinkAvailable }
+            }
+        }
+        return null
+    }
 
     override fun onPointerEvent(event: InputPointerEvent) {
-        if (uinputSink != null && uinputSink.sinkAvailable) {
-            uinputSink.onPointerEvent(event)
+        val u = ensureLiveUinputOrNull()
+        if (u != null) {
+            u.onPointerEvent(event)
         } else {
             fallbackBridge.onPointerEvent(event)
         }
     }
 
     override fun onKeyEvent(event: InputKeyEvent) {
-        if (uinputSink != null && uinputSink.sinkAvailable) {
-            uinputSink.onKeyEvent(event)
+        val u = ensureLiveUinputOrNull()
+        if (u != null) {
+            u.onKeyEvent(event)
         } else {
             fallbackBridge.onKeyEvent(event)
         }
     }
 
     override fun close() {
-        runCatching { uinputSink?.close() }
+        runCatching { activeUinputSink?.close() }
+        activeUinputSink = null
+    }
+}
+
+/** Safe 1-click PolicyKit installer for persistent `/dev/uinput` remote trackpad access. */
+object UinputSetupHelper {
+    private val SAFE_USERNAME = Regex("^[a-z_][a-z0-9_-]{0,31}$")
+    const val UDEV_RULE_CONTENT: String =
+        """KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput""""
+
+    fun buildPkexecSetupCommand(username: String = System.getProperty("user.name").orEmpty()): List<String>? {
+        val cleanUser = username.trim()
+        if (!SAFE_USERNAME.matches(cleanUser)) return null
+        val script = buildString {
+            append("modprobe uinput || true; ")
+            append("printf '%s\\n' '").append(UDEV_RULE_CONTENT).append("' > /etc/udev/rules.d/99-ec0-uinput.rules && ")
+            append("usermod -aG input ").append(cleanUser).append(" || true; ")
+            append("udevadm control --reload-rules && udevadm trigger /dev/uinput || true; ")
+            append("if command -v setfacl >/dev/null 2>&1; then setfacl -m u:").append(cleanUser).append(":rw /dev/uinput; ")
+            append("else chgrp input /dev/uinput && chmod 0660 /dev/uinput; fi")
+        }
+        return listOf("pkexec", "sh", "-c", script)
     }
 }
 

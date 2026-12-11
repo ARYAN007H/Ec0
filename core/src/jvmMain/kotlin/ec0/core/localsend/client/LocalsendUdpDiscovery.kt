@@ -80,6 +80,7 @@ class LocalsendUdpDiscovery(
                 val announceTimesMs = listOf(100L, 500L, 2000L)
                 val start = System.currentTimeMillis()
                 var nextAnnounce = 0
+                val localAddresses = collectLocalHostAddresses()
                 val found = LinkedHashMap<String, UiDevice>()
                 val deadline = start + timeoutMs
                 val buf = ByteArray(65_536)
@@ -108,8 +109,17 @@ class LocalsendUdpDiscovery(
                         debugLog("parse-fail: ${it.message}")
                         null
                     } ?: continue
-                    if (msg.fingerprint == ownFingerprint()) continue // our own echo
-                    val key = "${packet.address.hostAddress}:${msg.port}:${msg.fingerprint}"
+                    val senderIp = packet.address?.hostAddress
+                    if (shouldIgnorePacket(
+                            senderHostAddress = senderIp,
+                            msgFingerprint = msg.fingerprint,
+                            ownFingerprint = ownFingerprint(),
+                            localAddresses = localAddresses,
+                        )
+                    ) {
+                        continue
+                    }
+                    val key = "${senderIp}:${msg.port}:${msg.fingerprint}"
                     found[key] = UiDevice(
                         id = "localsend-${msg.fingerprint.take(16)}",
                         alias = msg.alias,
@@ -162,5 +172,35 @@ class LocalsendUdpDiscovery(
     companion object {
         /** Reference: packages/core/src/multicast/mod.rs:28 */
         const val MULTICAST_GROUP = "224.0.0.167"
+
+        /** Collects all non-loopback and loopback addresses assigned to local network interfaces. */
+        fun collectLocalHostAddresses(): Set<String> = runCatching {
+            val result = HashSet<String>()
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (nif in interfaces) {
+                for (addr in nif.inetAddresses.toList()) {
+                    addr.hostAddress?.substringBefore('%')?.lowercase()?.let { result.add(it) }
+                }
+            }
+            result.add("127.0.0.1")
+            result.add("::1")
+            result
+        }.getOrDefault(setOf("127.0.0.1", "::1"))
+
+        /**
+         * Pure self-exclusion predicate: drops announcements matching our own
+         * fingerprint OR originating from one of our own local NIC IP addresses.
+         */
+        fun shouldIgnorePacket(
+            senderHostAddress: String?,
+            msgFingerprint: String,
+            ownFingerprint: String,
+            localAddresses: Set<String>,
+        ): Boolean {
+            if (msgFingerprint.isNotBlank() && msgFingerprint == ownFingerprint) return true
+            val normalizedIp = senderHostAddress?.substringBefore('%')?.trim()?.lowercase()
+            if (!normalizedIp.isNullOrEmpty() && normalizedIp in localAddresses) return true
+            return false
+        }
     }
 }

@@ -11,6 +11,7 @@ import ec0.core.engine.EngineConnectionState
 import ec0.core.engine.protocol.CallActionCommand
 import ec0.core.engine.protocol.CamDroidControlCommand
 import ec0.core.engine.protocol.CameraStreamState
+import ec0.core.engine.protocol.ClipboardSmartDetector
 import ec0.core.engine.protocol.FileTransferState
 import ec0.core.engine.protocol.MediaPlaybackState
 import ec0.core.engine.protocol.OtpCodeExtractor
@@ -153,6 +154,17 @@ class DesktopBridge(
             hub.pinnedPeers.map { it.size }.stateIn(bridgeScope, SharingStarted.Eagerly, 0)
         }
 
+    override val selectedPeerDeviceId: StateFlow<String?> =
+        hub?.selectedPeerDeviceId ?: MutableStateFlow(null)
+
+    override fun selectActivePeer(deviceId: String) {
+        hub?.selectActivePeer(deviceId)
+    }
+
+    override fun refreshPairingQr() {
+        hub?.refreshPairingQr()
+    }
+
     override val statusBanner: StateFlow<String?> =
         if (hub == null) {
             MutableStateFlow(null)
@@ -178,11 +190,24 @@ class DesktopBridge(
                     val beacon = presence[id] ?: presence[peer.deviceId]
                     val fp = ec0.core.kdeconnect.Sha256.digest(peer.publicKeyRaw)
                         .joinToString("") { "%02x".format(it) }.take(16)
+                    val storageLabel = beacon?.takeIf { it.storageTotalMb > 0 }?.let { b ->
+                        val freeGb = b.storageFreeMb / 1024.0
+                        val totalGb = b.storageTotalMb / 1024.0
+                        "%.1f/%.0f GB free".format(freeGb, totalGb)
+                    }
+                    val tempCelsius = beacon?.takeIf { it.batteryTempDeciC > 0 }?.let { b ->
+                        "%.1f°C".format(b.batteryTempDeciC / 10.0)
+                    }
+                    val wifiSignal = beacon?.wifiSignalPct?.takeIf { it in 0..100 }
+                    val liveSession = hub.node.activeSessionFor(peer.deviceId)
+                    val pqActive = liveSession?.isPostQuantum == true
                     ConnectedPeerSummary(
                         deviceId = peer.deviceId,
                         alias = peer.alias,
                         transport = when {
+                            tunnel != null && pqActive -> "USB-C PQ-Encrypted"
                             tunnel != null -> "USB-C Direct"
+                            connected && pqActive -> "Wi-Fi PQ-Encrypted"
                             connected -> "Wi-Fi Encrypted"
                             else -> "Offline"
                         },
@@ -192,6 +217,11 @@ class DesktopBridge(
                         screenOn = beacon?.screenOn ?: true,
                         fingerprintPrefix = fp,
                         usbActive = tunnel != null,
+                        storageLabel = storageLabel,
+                        tempCelsius = tempCelsius,
+                        wifiSignalPct = wifiSignal,
+                        postQuantumActive = pqActive,
+                        cipherSuite = liveSession?.cipherSuiteLabel ?: "",
                     )
                 }.sortedByDescending { it.connected }
             }.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList())
@@ -235,9 +265,12 @@ class DesktopBridge(
     private fun mirrorPoll() = flow {
         while (true) {
             emit(
-                runCatching { hub?.node?.scrcpyCoordinator?.isMirroring == true }.getOrDefault(false),
+                runCatching {
+                    hub?.node?.scrcpyCoordinator?.isMirroring == true ||
+                        hub?.embeddedMirrorActive?.value == true
+                }.getOrDefault(false),
             )
-            delay(3_000L)
+            delay(1_000L)
         }
     }
 
@@ -312,14 +345,23 @@ class DesktopBridge(
                     timestampMs = it.timestampMs,
                     appIconB64 = it.appIconB64,
                     actions = it.actions,
+                    appPackage = it.packageName,
                 )
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
 
     override val phoneApps: StateFlow<List<AndroidAppUi>> =
         hub?.peerApps?.map { byPeer ->
-            byPeer.values.firstOrNull().orEmpty().map {
-                AndroidAppUi(packageName = it.packageName, label = it.label)
+            val seenPkg = HashSet<String>()
+            val seenLabel = HashSet<String>()
+            byPeer.values.firstOrNull().orEmpty().mapNotNull { app ->
+                val pkgKey = app.packageName.trim().lowercase()
+                val lblKey = app.label.trim().lowercase()
+                if (pkgKey.isNotEmpty() && lblKey.isNotEmpty() && seenPkg.add(pkgKey) && seenLabel.add(lblKey)) {
+                    AndroidAppUi(packageName = app.packageName, label = app.label)
+                } else {
+                    null
+                }
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
 
@@ -368,7 +410,8 @@ class DesktopBridge(
                 hub.usbTunnelStatus,
                 hub.node.connectionStates,
                 hub.linkRttSamplesMs,
-            ) { tunnel, states, rtts ->
+                hub.linkQuality,
+            ) { tunnel, states, rtts, quality ->
                 val connected = states.values.any { it == EngineConnectionState.CONNECTED }
                 val label = when {
                     tunnel != null -> "USB-C Direct"
@@ -379,6 +422,9 @@ class DesktopBridge(
                     transportLabel = label,
                     rttSamplesMs = rtts.map { it.toInt() },
                     autoFailoverActive = tunnel != null && connected,
+                    gradeLabel = quality.grade.label,
+                    jitterMs = quality.jitterMs,
+                    recommendedBitrateMbps = (quality.recommendedMirrorBitrateKbps / 1000).coerceAtLeast(2),
                 )
             }.stateIn(bridgeScope, SharingStarted.Eagerly, LinkTelemetryUi())
         }
@@ -403,10 +449,27 @@ class DesktopBridge(
                         actionLabel = if (caps.v4l2DeviceReady) null else "Load driver",
                     ),
                     SetupCheckItem(
+                        id = "uinput",
+                        title = "Remote Trackpad & Keyboard input",
+                        subtitle = if (caps.remoteInputReady) {
+                            "Active via ${caps.remoteInputBackendLabel}"
+                        } else {
+                            "Grant /dev/uinput access for universal Wayland & X11 trackpad control"
+                        },
+                        ready = caps.remoteInputReady,
+                        actionLabel = if (caps.remoteInputReady) null else "Enable uinput",
+                    ),
+                    SetupCheckItem(
                         id = "scrcpy",
                         title = "Screen Mirror & App Streaming engine",
-                        subtitle = if (caps.hasScrcpy) "scrcpy ready for wireless & USB mirroring" else "Install scrcpy >= 2.2 from your distro packages",
-                        ready = caps.hasScrcpy,
+                        subtitle = if (caps.hasScrcpy) {
+                            "scrcpy + Zero-ADB MediaProjection ready"
+                        } else if (caps.hasFfplay) {
+                            "Zero-ADB MediaProjection ready (install scrcpy for interactive USB/Wireless control)"
+                        } else {
+                            "Install scrcpy or ffmpeg (ffplay) for instant screen mirroring"
+                        },
+                        ready = caps.screenMirrorReady,
                     ),
                     SetupCheckItem(
                         id = "autostart",
@@ -430,6 +493,7 @@ class DesktopBridge(
     override fun runSetupCheckAction(checkId: String) {
         when (checkId) {
             "v4l2" -> hub?.setupV4l2LoopbackWithPkexec()
+            "uinput" -> hub?.setupUinputWithPkexec()
             "autostart" -> setAutostartOnLogin(true)
             "menus" -> installDesktopIntegration()
         }
@@ -691,6 +755,7 @@ class DesktopBridge(
     }
 
     override fun startMirrorFor(deviceId: String) {
+        if (deviceId.isNotBlank()) hub?.selectActivePeer(deviceId)
         val s = appState.settings.value
         hub?.startScreenMirror(
             host = mirrorHostFor(deviceId),
@@ -701,7 +766,12 @@ class DesktopBridge(
         )
     }
 
+    override fun pairWirelessAdb(hostPort: String, pairingCode: String) {
+        hub?.pairWirelessAdb(hostPort, pairingCode)
+    }
+
     override fun startCameraFor(deviceId: String) {
+        if (deviceId.isNotBlank()) hub?.selectActivePeer(deviceId)
         val s = appState.settings.value
         hub?.startContinuityCamera(
             host = mirrorHostFor(deviceId),
@@ -756,13 +826,19 @@ class DesktopBridge(
         }
     }.stateIn(bridgeScope, SharingStarted.Eagerly, null)
 
-    override fun vfsDownload(path: String) {
-        val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
+    private fun resolveActiveVfsDeviceId(h: ContinuityHubController): String? {
+        val selected = h.selectedPeerDeviceId.value
+        if (selected != null && h.node.activeSessionFor(selected) != null) return selected
+        return h.peerPresence.value.keys.firstOrNull { nodeId ->
             h.node.activeSessionFor(nodeId) != null
         } ?: h.pinnedPeers.value.firstOrNull { p ->
             h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        }?.deviceId
+    }
+
+    override fun vfsDownload(path: String) {
+        val h = hub ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         vfsDesktopService.download(
             sender = { cmdType, body ->
@@ -780,11 +856,7 @@ class DesktopBridge(
         val files = extractFiles(fileRef).filter { it.isFile }
         if (files.isEmpty()) return
         val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
-            h.node.activeSessionFor(nodeId) != null
-        } ?: h.pinnedPeers.value.firstOrNull { p ->
-            h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         bridgeScope.launch(Dispatchers.IO) {
             for (file in files) {
@@ -807,11 +879,7 @@ class DesktopBridge(
 
     override fun vfsBrowse(path: String) {
         val h = hub ?: return
-        val deviceId = h.peerPresence.value.keys.firstOrNull { nodeId ->
-            h.node.activeSessionFor(nodeId) != null
-        } ?: h.pinnedPeers.value.firstOrNull { p ->
-            h.node.activeSessionFor(p.deviceId) != null
-        }?.deviceId ?: return
+        val deviceId = resolveActiveVfsDeviceId(h) ?: return
         val session = h.node.activeSessionFor(deviceId) ?: return
         vfsDesktopService.browse(
             sender = { cmdType, body ->
@@ -879,7 +947,7 @@ class DesktopBridge(
             canReceive = true,
             clipboardSync = clipboardSyncEnabled.value,
             notifications = notificationRelayEnabled.value,
-            photoSync = false,
+            photoSync = hub != null,
             remoteInput = true,
         )
 
@@ -912,8 +980,10 @@ class DesktopBridge(
         hub?.clearFinishedTransfers()
     }
 
-    override fun updateSettings(transform: (SettingsState) -> SettingsState) =
+    override fun updateSettings(transform: (SettingsState) -> SettingsState) {
         appState.updateSettings(transform)
+        hub?.node?.requirePostQuantum = appState.settings.value.requirePostQuantum
+    }
 
     override val incomingRequest: StateFlow<ec0.ui.models.IncomingRequest?> = appState.incomingRequest
 
@@ -1052,6 +1122,9 @@ class DesktopBridge(
             h.stopWebDavPhoneMount()
         } else {
             h.startWebDavPhoneMount(buildAwaitableWebDavDataSource())
+            // Immediately populate the in-app Phone Storage browser so files appear even
+            // if the user's file manager lacks GVFS/KIO WebDAV plugins (V2).
+            runCatching { vfsBrowse("/") }
         }
     }
 
@@ -1155,6 +1228,10 @@ class DesktopBridge(
     override val clipboardShelf: StateFlow<List<ClipboardShelfItemUi>> =
         hub?.clipboardShelfEntries?.map { entries ->
             entries.map { e ->
+                val detected = ClipboardSmartDetector.detect(
+                    rawText = e.fullText ?: e.previewText,
+                    isSensitive = e.isSensitive,
+                )
                 ClipboardShelfItemUi(
                     id = e.id,
                     preview = e.previewText,
@@ -1163,6 +1240,9 @@ class DesktopBridge(
                     pinned = e.pinned,
                     sensitive = e.isSensitive,
                     timestampMs = e.createdAtMs,
+                    imageBytesB64 = e.imageBytesB64,
+                    smartKind = detected.kind.name,
+                    smartValue = detected.extractedValue.takeIf { it.isNotBlank() },
                 )
             }
         }?.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList()) ?: MutableStateFlow(emptyList())
@@ -1212,5 +1292,280 @@ class DesktopBridge(
 
     override fun exportRedactedSupportBundle() {
         hub?.exportRedactedSupportBundle()
+    }
+
+    override val embeddedMirrorFrame: StateFlow<ByteArray?> =
+        hub?.embeddedMirrorFrame ?: MutableStateFlow(null)
+
+    override val embeddedMirrorActive: StateFlow<Boolean> =
+        hub?.embeddedMirrorActive ?: MutableStateFlow(false)
+
+    override fun sendPhoneTouch(
+        action: String,
+        xPermille: Int,
+        yPermille: Int,
+        endXPermille: Int,
+        endYPermille: Int,
+        durationMs: Int,
+        text: String?,
+    ) {
+        hub?.sendPhoneTouch(
+            ec0.core.engine.protocol.PhoneTouchCommand(
+                action = action,
+                xPermille = xPermille,
+                yPermille = yPermille,
+                endXPermille = endXPermille,
+                endYPermille = endYPermille,
+                durationMs = durationMs,
+                text = text,
+            ),
+        )
+    }
+
+    override fun saveMirrorScreenshot() {
+        hub?.saveMirrorScreenshot()
+    }
+
+    override fun popOutMirrorWindow() {
+        hub?.popOutMirrorWindow()
+    }
+
+    override val commandPaletteTrigger: StateFlow<Long> =
+        hub?.commandPaletteTrigger ?: MutableStateFlow(0L)
+
+    override val outboxPendingCount: StateFlow<Int> =
+        hub?.outboxPendingCount ?: MutableStateFlow(0)
+
+    override val universalControlBackend: StateFlow<String> =
+        hub?.linuxCapabilities?.map { it.universalControlBackendLabel }
+            ?.stateIn(bridgeScope, SharingStarted.Eagerly, "Pointer Edge Watcher")
+            ?: MutableStateFlow("Pointer Edge Watcher")
+
+    override val updateStatusText: StateFlow<String?> =
+        hub?.updateStatusText ?: MutableStateFlow(null)
+
+    override fun checkForUpdates() {
+        hub?.checkForUpdates()
+    }
+
+    override val mutedNotificationApps: StateFlow<Set<String>> =
+        hub?.mutedNotificationPackages ?: MutableStateFlow(emptySet())
+
+    override fun muteNotificationApp(packageName: String) {
+        hub?.muteNotificationPackage(packageName)
+    }
+
+    override fun snoozeNotificationApp(packageName: String, minutes: Int) {
+        hub?.snoozeNotificationPackage(packageName, minutes)
+    }
+
+    override fun unmuteNotificationApp(packageName: String) {
+        hub?.unmuteNotificationPackage(packageName)
+    }
+
+    override fun clearUnpinnedClipboard() {
+        hub?.clearUnpinnedClipboard()
+    }
+
+    private val _rekeyTick = MutableStateFlow(0)
+    private val _securityNotice = MutableStateFlow<String?>(null)
+
+    override val sessionSecurity: StateFlow<ec0.ui.models.SessionSecurityUi> =
+        if (hub == null) {
+            settings.map { s ->
+                ec0.ui.models.SessionSecurityUi(strictPostQuantumRequired = s.requirePostQuantum)
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+        } else {
+            combine(hub.node.connectionStates, settings, _rekeyTick) { _, s, _ ->
+                hub.node.requirePostQuantum = s.requirePostQuantum
+                val session = hub.node.activeSessions().firstOrNull()
+                if (session != null) {
+                    ec0.ui.models.SessionSecurityUi(
+                        connected = true,
+                        postQuantumActive = session.isPostQuantum,
+                        cipherSuite = session.cipherSuiteLabel,
+                        safetyNumber = session.safetyNumber,
+                        rekeyEpoch = session.rekeyEpoch,
+                        strictPostQuantumRequired = s.requirePostQuantum,
+                    )
+                } else {
+                    ec0.ui.models.SessionSecurityUi(
+                        connected = false,
+                        postQuantumActive = false,
+                        cipherSuite = "ML-KEM-768 + X25519 · ChaCha20-Poly1305 (ready)",
+                        safetyNumber = "",
+                        rekeyEpoch = 0,
+                        strictPostQuantumRequired = s.requirePostQuantum,
+                    )
+                }
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+        }
+
+    override fun rotateSessionKeysNow() {
+        val h = hub ?: return
+        bridgeScope.launch(Dispatchers.IO) {
+            val epoch = h.node.rotateAllSessionKeys()
+            _rekeyTick.value += 1
+            if (epoch != null) {
+                h.postStatusNotice("Session keys rotated cleanly — forward-secrecy epoch #$epoch active")
+            } else {
+                h.postStatusNotice("Connect a paired device first to rotate session keys")
+            }
+        }
+    }
+
+    override fun copySafetyNumber() {
+        val sas = sessionSecurity.value.safetyNumber
+        if (sas.isBlank()) return
+        runCatching {
+            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            cb.setContents(java.awt.datatransfer.StringSelection(sas), null)
+        }
+        hub?.postStatusNotice("Safety Number copied: $sas")
+    }
+
+    override val universalControlHud: StateFlow<ec0.ui.models.UniversalControlHudUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.UniversalControlHudUi())
+        } else {
+            combine(
+                hub.universalControlActivePeer,
+                settings,
+                universalControlBackend,
+                connectedPeers,
+            ) { peerId, s, backend, peers ->
+                val alias = peers.firstOrNull { it.deviceId.equals(peerId, ignoreCase = true) }?.alias
+                    ?: peers.firstOrNull { it.connected }?.alias
+                    ?: "Paired Phone"
+                ec0.ui.models.UniversalControlHudUi(
+                    active = peerId != null,
+                    peerAlias = alias,
+                    edge = s.universalControlEdge,
+                    backend = backend,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.UniversalControlHudUi())
+        }
+
+    override fun returnUniversalControlCursor() {
+        hub?.returnCursorToLocalDesktop()
+    }
+
+    override val pendingOtpUi: StateFlow<ec0.ui.models.PendingOtpUi?> =
+        if (hub == null) {
+            MutableStateFlow(null)
+        } else {
+            combine(hub.pendingOtpMeta, hub.pendingOtpExpiresAtMs) { meta, expiresAt ->
+                meta?.let { (code, sender) ->
+                    ec0.ui.models.PendingOtpUi(
+                        code = code,
+                        sender = sender.ifBlank { "Verification" },
+                        expiresAtMs = expiresAt,
+                    )
+                }
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+        }
+
+    override fun dismissPendingOtp() {
+        hub?.dismissPendingOtp()
+    }
+
+    override val pendingCaptureMode: StateFlow<String?> =
+        hub?.pendingCaptureRequest?.map { it?.mode }
+            ?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+            ?: MutableStateFlow(null)
+
+    override val audioBridgeUi: StateFlow<ec0.ui.models.AudioBridgeUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.AudioBridgeUi())
+        } else {
+            combine(
+                hub.audioRouteStatus,
+                hub.virtualMicActive,
+                hub.duckedPlayerName,
+            ) { status, mic, ducked ->
+                ec0.ui.models.AudioBridgeUi(
+                    active = status.active,
+                    mode = status.mode,
+                    sampleRateHz = status.sampleRateHz,
+                    channels = status.channels,
+                    virtualMicActive = mic,
+                    duckedPlayerName = ducked,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.AudioBridgeUi())
+        }
+
+    override fun dismissBrowserTabHandoff() {
+        hub?.dismissBrowserTabHandoff()
+    }
+
+    override fun sendCurrentClipboardUrlToPhone() {
+        hub?.sendCurrentClipboardUrlToPhone()
+    }
+
+    override val screenshotPreview: StateFlow<ec0.ui.models.ScreenshotPreviewUi?> =
+        hub?.screenshotPreview?.map { prev ->
+            prev?.let {
+                ec0.ui.models.ScreenshotPreviewUi(
+                    fileName = it.fileName,
+                    mime = it.mime,
+                    width = it.width,
+                    height = it.height,
+                    sizeBytes = it.sizeBytes,
+                    sourceKind = it.sourceKind,
+                    previewBytes = it.previewBytes,
+                    savedLocalPath = it.savedLocalPath,
+                )
+            }
+        }?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+            ?: MutableStateFlow(null)
+
+    override fun copyScreenshotPreview() {
+        hub?.copyScreenshotPreview()
+    }
+
+    override fun saveScreenshotPreview() {
+        hub?.saveScreenshotPreview()
+    }
+
+    override fun dismissScreenshotPreview() {
+        hub?.dismissScreenshotPreview()
+    }
+
+    override fun launchPhoneAppWithPreset(packageName: String, preset: String, turnScreenOff: Boolean) {
+        val codec = settings.value.mirrorVideoCodec.takeIf { it != "auto" }
+        hub?.launchPhoneAppWithPreset(
+            packageName = packageName,
+            preset = preset,
+            turnScreenOff = turnScreenOff,
+            videoCodec = codec,
+        )
+    }
+
+    override val biometricUnlockUi: StateFlow<ec0.ui.models.BiometricUnlockUi> =
+        if (hub == null) {
+            MutableStateFlow(ec0.ui.models.BiometricUnlockUi())
+        } else {
+            combine(
+                hub.node.biometricUnlockService.awaitingApproval,
+                hub.node.biometricUnlockService.lastOutcome,
+            ) { awaiting, outcome ->
+                ec0.ui.models.BiometricUnlockUi(
+                    awaitingPhoneApproval = awaiting != null,
+                    pendingDesktopAlias = awaiting?.desktopAlias,
+                    pendingAction = awaiting?.action,
+                    lastOutcomeText = outcome?.detail,
+                )
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, ec0.ui.models.BiometricUnlockUi())
+        }
+
+    override fun requestBiometricDesktopUnlock() {
+        hub?.requestBiometricDesktopUnlock()
+    }
+
+    override val phoneDriveSymlinkPath: StateFlow<String?> =
+        hub?.phoneDriveSymlinkPath ?: MutableStateFlow(null)
+
+    override fun openPhoneDriveInFileManager() {
+        hub?.openPhoneDriveInFileManager()
     }
 }

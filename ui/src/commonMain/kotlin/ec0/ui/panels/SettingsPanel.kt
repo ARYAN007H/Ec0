@@ -3,6 +3,7 @@
  */
 package ec0.ui.panels
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,7 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -74,8 +78,10 @@ fun SettingsPanel(bridge: UiBridge) {
         emptyList()
     }
     val settings by bridge.settings.collectAsState()
+    val sessionSecurity by bridge.sessionSecurity.collectAsState()
     val pairingQr by bridge.smartConnectPairingQr.collectAsState()
     val setupChecks by bridge.setupChecks.collectAsState()
+    val updateStatusText by bridge.updateStatusText.collectAsState()
     var aliasDraft by remember(settings.alias) { mutableStateOf(settings.alias) }
 
     Column(
@@ -250,40 +256,14 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        // Desktop-only: Linux File Manager context menus + Login Autostart
+        // System presence & invisible OS integration
         if (bridge.hasDesktopIntegration) {
-            SettingsCard("Desktop integration") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.FolderOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text("File manager context menus", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Adds \"Send via ec0\" to Dolphin & Nautilus right-click menus",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = bridge::installDesktopIntegration,
-                        shape = Ec0Shapes.pill,
-                    ) {
-                        Text("Install")
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            SettingsCard("System presence & tray") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Start in background on login", style = MaterialTheme.typography.titleSmall)
+                        Text("Start silently in tray on login", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Writes ~/.config/autostart/ec0.desktop so ec0 launches silently into the system tray",
+                            "Launches ec0 --tray on desktop login with zero startup window; single-instance IPC wakes this window on demand",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -292,6 +272,88 @@ fun SettingsPanel(bridge: UiBridge) {
                         checked = settings.autostartOnLogin,
                         onCheckedChange = { enabled -> bridge.setAutostartOnLogin(enabled) },
                     )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Keep running in tray on close", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Closing the window keeps clipboard, OTP auto-type, Focus, VFS mount, and AirDrop active from the tray menu",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.minimizeToTray,
+                        onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(minimizeToTray = checked) } },
+                    )
+                }
+            }
+        } else {
+            SettingsCard("Invisible system integration") {
+                Text(
+                    "ec0 works across Android without opening this window: highlight text anywhere and tap \"Send to PC\", share links or files from Chrome/Gallery straight to your Linux desktop, long-press the ec0 icon for instant actions, or add the 4 Quick Settings tiles (Clipboard sync, Send to PC, Focus sync, Lock my PC). Paired devices reconnect automatically after reboot.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // Native ec0 pairing QR (ec0://pair?...) — always available on desktop so users can pair
+        // Phone #2 / #3 simultaneously without unpairing Phone #1 (fixes L1 & L3).
+        val ec0Qr by bridge.pairingQr.collectAsState()
+        ec0Qr?.let { qr ->
+            SettingsCard("Pair another ec0 device (QR)") {
+                val bgSurface = Color.White
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Canvas(modifier = Modifier.size(180.dp)) {
+                        drawRect(color = bgSurface)
+                        val quietZone = 2
+                        val totalModules = qr.size + quietZone * 2
+                        if (qr.size > 0 && qr.modules.size >= qr.size * qr.size) {
+                            val cellSize = size.minDimension / totalModules.toFloat()
+                            for (y in 0 until qr.size) {
+                                for (x in 0 until qr.size) {
+                                    if (qr.modules[y * qr.size + x]) {
+                                        val x0 = kotlin.math.floor((x + quietZone) * cellSize)
+                                        val y0 = kotlin.math.floor((y + quietZone) * cellSize)
+                                        val x1 = kotlin.math.ceil((x + quietZone + 1) * cellSize)
+                                        val y1 = kotlin.math.ceil((y + quietZone + 1) * cellSize)
+                                        drawRect(
+                                            color = Color.Black,
+                                            topLeft = Offset(x0, y0),
+                                            size = Size(x1 - x0, y1 - y0),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Multi-device PQ-encrypted pairing",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Scan this QR with the ec0 Android app to add another phone without removing existing paired devices. Rotates automatically after every pair.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = bridge::refreshPairingQr,
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Text("New QR code", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }
@@ -394,11 +456,16 @@ fun SettingsPanel(bridge: UiBridge) {
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Theme", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Theme",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
                 val options = listOf("System", "Light", "Dark")
-                SingleChoiceSegmentedButtonRow {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     options.forEachIndexed { index, label ->
                         SegmentedButton(
                             selected = when (label) {
@@ -418,7 +485,7 @@ fun SettingsPanel(bridge: UiBridge) {
                                 }
                             },
                             shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                        ) { Text(label) }
+                        ) { Text(label, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -439,22 +506,150 @@ fun SettingsPanel(bridge: UiBridge) {
                     )
                 }
             }
-            if (bridge.hasDesktopIntegration) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Minimize to tray on close", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Closing the window keeps ec0 running in the system tray",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = settings.minimizeToTray,
-                        onCheckedChange = { checked -> bridge.updateSettings { s -> s.copy(minimizeToTray = checked) } },
+        }
+
+        SettingsCard("Post-Quantum Encryption & Session Vault") {
+            val pqAccent = if (sessionSecurity.postQuantumActive) {
+                ec0Colors().success
+            } else if (sessionSecurity.connected) {
+                ec0Colors().warning
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = pqAccent,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        when {
+                            sessionSecurity.postQuantumActive -> "Quantum-Resistant Link Active"
+                            sessionSecurity.connected -> "Classical X25519 Link (Peer Legacy)"
+                            else -> "NIST FIPS 203 ML-KEM-768 Ready"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        sessionSecurity.cipherSuite,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = Ec0Shapes.pill,
+                    color = pqAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, pqAccent.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        if (sessionSecurity.postQuantumActive) "PQ · FIPS 203"
+                        else if (sessionSecurity.connected) "Classical"
+                        else "Standby",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pqAccent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (sessionSecurity.connected && sessionSecurity.safetyNumber.isNotBlank()) {
+                Surface(
+                    shape = Ec0Shapes.chip,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Session Safety Number (verify on both devices)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                sessionSecurity.safetyNumber,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = bridge::copySafetyNumber,
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Forward-Secrecy Key Ratchet · Epoch #${sessionSecurity.rekeyEpoch}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Session keys automatically ratchet every 30 min (or rotate on demand)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = bridge::rotateSessionKeysNow,
+                    enabled = sessionSecurity.connected,
+                    shape = Ec0Shapes.pill,
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rotate Keys", maxLines = 1, softWrap = false)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Strict Post-Quantum Only (ML-KEM-768)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Rejects any device that attempts to downgrade from hybrid ML-KEM-768 + X25519",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.requirePostQuantum,
+                    onCheckedChange = { required ->
+                        bridge.updateSettings { s -> s.copy(requirePostQuantum = required) }
+                    },
+                )
             }
         }
 
@@ -520,12 +715,40 @@ fun SettingsPanel(bridge: UiBridge) {
         HealthDiagnosticsCard(bridge)
 
         SettingsCard("About") {
-            Text("ec0 — unified cross-device ecosystem", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "Self-contained continuity suite · Ed25519 + X25519 + ChaCha20-Poly1305 end-to-end encryption · GPL-3.0",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "ec0 v1.0.0 — unified cross-device ecosystem",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Self-contained continuity suite · NIST FIPS 203 ML-KEM-768 + X25519 Post-Quantum Hybrid · Ed25519 · ChaCha20-Poly1305 · GPL-3.0",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    updateStatusText?.takeIf { it.isNotBlank() }?.let { status ->
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                if (bridge.hasDesktopIntegration) {
+                    FilledTonalButton(
+                        onClick = bridge::checkForUpdates,
+                        shape = Ec0Shapes.pill,
+                    ) {
+                        Text("Check for updates", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -539,11 +762,12 @@ private fun SettingsCard(
     Card(
         shape = Ec0Shapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             content()
         }
     }

@@ -17,8 +17,10 @@ androidxLifecycle = "2.8.7"
 androidxDatastore = "1.1.1"
 androidxCameraX = "1.4.2"
 zxing = "3.5.3"
+bouncycastle = "1.80"
 
 [libraries]
+bcprov-jdk18on = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }

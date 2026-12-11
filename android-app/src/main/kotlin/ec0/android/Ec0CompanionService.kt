@@ -79,7 +79,9 @@ import ec0.core.engine.protocol.InputPointerEvent
 import ec0.core.engine.protocol.MediaControlCommand
 import ec0.core.engine.protocol.MediaSessionInfo
 import ec0.core.engine.protocol.NotificationActionCommand
+import ec0.core.engine.protocol.NotificationPostInfo
 import ec0.core.engine.protocol.NotificationReplyCommand
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.PresenceBeaconInfo
 import ec0.core.engine.protocol.ProximitySecurityProtocol
 import ec0.core.engine.protocol.ScrcpyMirrorStartCommand
@@ -119,6 +121,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -176,16 +179,36 @@ class AndroidHonestPlatformCallbacks(
     private val mediaLog = Logger.getLogger("ec0.android.media")
     private val proLog = Logger.getLogger("ec0.android.pro")
 
+    private val audioCaptureStreamer = Ec0AudioCaptureStreamer(appContext)
+
     @Volatile
     private var currentAudioRoute: AudioRouteStatusInfo = AudioRouteStatusInfo(active = false, mode = "idle")
 
     override fun onApplyRemoteClipboard(item: ClipboardItem): Boolean {
         if (clipboardSyncGate?.enabled == false) return false
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        if (item.mime.startsWith("image/", ignoreCase = true)) {
+            return runCatching {
+                val ext = if (item.mime.contains("jpeg", ignoreCase = true)) "jpg" else "png"
+                val dir = File(appContext.cacheDir, "shared_clipboard").apply { mkdirs() }
+                val outFile = File(dir, "ec0_clip_${item.sha256Hex.take(12)}.$ext")
+                outFile.writeBytes(item.bytes)
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    outFile,
+                )
+                val clip = ClipData.newUri(appContext.contentResolver, "ec0 image", uri)
+                cm.setPrimaryClip(clip)
+                clipboardEchoGuard?.lastAppliedFromDesktopSha256 = item.sha256Hex
+                runCatching { onClipboardShelfRecord(item) }
+                true
+            }.getOrDefault(false)
+        }
         if (!item.mime.startsWith("text/", ignoreCase = true)) return false
         val text = runCatching { item.asUtf8Text() }.getOrNull() ?: return false
         return runCatching {
-            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: return false
             val clip = ClipData.newPlainText("ec0", text)
             if (item.isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 clip.description.extras = PersistableBundle().apply {
@@ -210,10 +233,20 @@ class AndroidHonestPlatformCallbacks(
     override fun onDismissSystemNotification(notifId: String): Boolean =
         Ec0NotificationListener.dismissSystemNotification(notifId)
 
-    override fun onInjectKeyEvent(event: InputKeyEvent): Boolean = false
+    override fun onInjectKeyEvent(event: InputKeyEvent): Boolean {
+        val text = event.text ?: return false
+        return if (event.action == ec0.core.engine.protocol.InputProtocol.KEY_ACTION_COMMIT_TEXT) {
+            Ec0UniversalControlAccessibilityService.commitText(text)
+        } else {
+            false
+        }
+    }
 
     override fun onInjectPointerEvent(event: InputPointerEvent): Boolean =
         Ec0UniversalControlAccessibilityService.onRemotePointerEvent(event)
+
+    override fun onPhoneTouch(command: PhoneTouchCommand): Boolean =
+        Ec0UniversalControlAccessibilityService.onPhoneTouchCommand(command)
 
     override fun onCursorHandoff(command: CursorHandoffCommand): Boolean =
         Ec0UniversalControlAccessibilityService.onCursorHandoff(command)
@@ -281,25 +314,54 @@ class AndroidHonestPlatformCallbacks(
 
     override fun onAudioRouteCommand(command: AudioRouteCommand): AudioRouteStatusInfo {
         val next = when (command.action) {
-            AudioRoutingProtocol.ACTION_START_CALL_AUDIO -> AudioRouteStatusInfo(
-                active = true,
-                mode = "call_duplex",
-                codec = command.codec,
-                sampleRateHz = command.sampleRateHz,
-                channels = command.channels,
-            )
-            AudioRoutingProtocol.ACTION_START_MEDIA_SINK -> AudioRouteStatusInfo(
-                active = true,
-                mode = "media_sink",
-                codec = command.codec,
-                sampleRateHz = command.sampleRateHz,
-                channels = command.channels,
-            )
+            AudioRoutingProtocol.ACTION_START_CALL_AUDIO -> {
+                val started = if (!command.streamHost.isNullOrBlank() && command.streamPort > 0 && !command.streamTokenHex.isNullOrBlank()) {
+                    audioCaptureStreamer.start(
+                        host = command.streamHost!!,
+                        port = command.streamPort,
+                        tokenHex = command.streamTokenHex!!,
+                        sampleRateHz = command.sampleRateHz,
+                        channels = command.channels,
+                    )
+                } else {
+                    true
+                }
+                AudioRouteStatusInfo(
+                    active = started,
+                    mode = if (started) "call_duplex" else "idle",
+                    codec = command.codec,
+                    sampleRateHz = command.sampleRateHz,
+                    channels = command.channels,
+                )
+            }
+            AudioRoutingProtocol.ACTION_START_MEDIA_SINK -> {
+                val started = if (!command.streamHost.isNullOrBlank() && command.streamPort > 0 && !command.streamTokenHex.isNullOrBlank()) {
+                    audioCaptureStreamer.start(
+                        host = command.streamHost!!,
+                        port = command.streamPort,
+                        tokenHex = command.streamTokenHex!!,
+                        sampleRateHz = command.sampleRateHz,
+                        channels = command.channels,
+                    )
+                } else {
+                    true
+                }
+                AudioRouteStatusInfo(
+                    active = started,
+                    mode = if (started) "media_sink" else "idle",
+                    codec = command.codec,
+                    sampleRateHz = command.sampleRateHz,
+                    channels = command.channels,
+                )
+            }
             AudioRoutingProtocol.ACTION_STOP_CALL_AUDIO,
-            AudioRoutingProtocol.ACTION_STOP_MEDIA_SINK -> AudioRouteStatusInfo(
-                active = false,
-                mode = "idle",
-            )
+            AudioRoutingProtocol.ACTION_STOP_MEDIA_SINK -> {
+                audioCaptureStreamer.stop()
+                AudioRouteStatusInfo(
+                    active = false,
+                    mode = "idle",
+                )
+            }
             else -> currentAudioRoute
         }
         currentAudioRoute = next
@@ -345,19 +407,25 @@ class AndroidHonestPlatformCallbacks(
         }
     }
 
-    private fun hasSmsReadPermission(): Boolean = runCatching {
-        androidx.core.content.ContextCompat.checkSelfPermission(
-            appContext,
-            android.Manifest.permission.READ_SMS,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    private fun hasSmsReadPermission(): Boolean {
+        if (!BuildConfig.ENABLE_SMS_CONTINUITY) return false
+        return runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.READ_SMS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
 
-    private fun hasSmsSendPermission(): Boolean = runCatching {
-        androidx.core.content.ContextCompat.checkSelfPermission(
-            appContext,
-            android.Manifest.permission.SEND_SMS,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    private fun hasSmsSendPermission(): Boolean {
+        if (!BuildConfig.ENABLE_SMS_CONTINUITY) return false
+        return runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.SEND_SMS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
 
     override fun onSmsSyncRequested(): List<SmsMessageRecord> {
         if (!hasSmsReadPermission()) return emptyList()
@@ -525,6 +593,7 @@ class AndroidHonestPlatformCallbacks(
      * future VFS executor agree.
      */
     private fun hasVfsReadAccess(): Boolean {
+        if (!BuildConfig.ENABLE_ALL_FILES_STORAGE) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
         }
@@ -598,11 +667,38 @@ class AndroidHonestPlatformCallbacks(
             }
         }
 
+        val (storageFreeMb, storageTotalMb) = runCatching {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val freeMb = (stat.availableBytes / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            val totalMb = (stat.totalBytes / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            freeMb to totalMb
+        }.getOrDefault(0 to 0)
+
+        val batteryTempDeciC = runCatching {
+            val intent = appContext.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.coerceAtLeast(0) ?: 0
+        }.getOrDefault(0)
+
+        val wifiSignalPct = runCatching {
+            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val rssi = wm?.connectionInfo?.rssi ?: -127
+            if (rssi <= -120 || rssi >= 0) {
+                -1
+            } else {
+                (((rssi + 95) * 100) / 50).coerceIn(0, 100)
+            }
+        }.getOrDefault(-1)
+
         return PresenceBeaconInfo(
             batteryPct = batteryPct,
             isCharging = isCharging,
             screenOn = screenOn,
             capabilities = liveCapabilities,
+            storageFreeMb = storageFreeMb,
+            storageTotalMb = storageTotalMb,
+            batteryTempDeciC = batteryTempDeciC,
+            wifiSignalPct = wifiSignalPct,
         )
     }
 }
@@ -727,39 +823,21 @@ class CompanionServiceHost(
         get() = runtime.pairingState
 
     /**
-     * Reactive list of pinned (trusted) engine peers, combining the runtime's
-     * persisted [AndroidCompanionRuntime.pinnedPeers] and [ec0.core.engine.Ec0EngineNode.pinnedPeers].
+     * Reactive list of pinned (trusted) engine peers sourced directly from
+     * [ec0.core.engine.Ec0EngineNode.pinnedPeers] so local & wire unpairs clear UI immediately (L4).
      */
-    val pinnedPeers: StateFlow<List<PinnedPeer>> = combine(
-        runtime.pinnedPeers,
-        runtime.node.pinnedPeers,
-    ) { fromRuntime, fromNode ->
-        val byId = LinkedHashMap<String, PinnedPeer>()
-        for (p in fromRuntime) byId[p.deviceId.lowercase()] = p
-        for (p in fromNode) byId[p.deviceId.lowercase()] = p
-        byId.values.toList()
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = runtime.refreshPinnedPeers(),
-    )
+    val pinnedPeers: StateFlow<List<PinnedPeer>> = runtime.node.pinnedPeers
 
     /**
-     * Reactive count of trusted peers (`0` on first run prior to pairing).
+     * Reactive count of trusted peers (`0` on first run or after unpairing all devices).
      */
-    val trustedPeerCount: StateFlow<Int> = combine(
-        runtime.pinnedPeers,
-        runtime.node.pinnedPeers,
-    ) { fromRuntime, fromNode ->
-        val ids = HashSet<String>()
-        for (p in fromRuntime) ids.add(p.deviceId.lowercase())
-        for (p in fromNode) ids.add(p.deviceId.lowercase())
-        ids.size
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = runtime.refreshPinnedPeers().size,
-    )
+    val trustedPeerCount: StateFlow<Int> = runtime.node.pinnedPeers
+        .map { it.size }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = runtime.refreshPinnedPeers().size,
+        )
 
     /**
      * Starts the companion runtime engine server (`startMdns = true`), acquires the
@@ -899,18 +977,25 @@ class Ec0CompanionService : Service() {
     }
 
     private val binder = LocalBinder()
+    private val serviceUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var lastNotificationPeer: String? = null
+    private var connectionObserverStarted = false
 
     override fun onCreate() {
         super.onCreate()
+        activeServiceInstance = this
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
+        observeConnectionForQuietShade(host)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeServiceInstance = this
         promoteToForeground()
         val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
         host.start()
+        observeConnectionForQuietShade(host)
 
         val pairUri = intent?.getStringExtra(EXTRA_PAIR_URI)?.takeIf { it.isNotBlank() }
         if (pairUri != null) {
@@ -922,8 +1007,81 @@ class Ec0CompanionService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        if (activeServiceInstance === this) {
+            activeServiceInstance = null
+        }
+        serviceUiScope.cancel()
         shutdownActiveHost()
         super.onDestroy()
+    }
+
+    private fun observeConnectionForQuietShade(host: CompanionServiceHost) {
+        if (connectionObserverStarted) return
+        connectionObserverStarted = true
+        serviceUiScope.launch {
+            host.runtime.node.connectionStates.collect {
+                val peerName = connectedDesktopAlias()
+                if (peerName != lastNotificationPeer) {
+                    lastNotificationPeer = peerName
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.notify(NOTIFICATION_ID, buildCompanionNotification(peerName))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildCompanionNotification(peerName: String?): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val pushClipPi = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, Ec0QuickShareActivity::class.java).apply {
+                action = Ec0QuickShareActivity.ACTION_QUICK_PUSH_CLIPBOARD
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val lockPcPi = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, Ec0QuickShareActivity::class.java).apply {
+                action = Ec0QuickShareActivity.ACTION_QUICK_LOCK_PC
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = if (peerName != null) "Connected to $peerName" else "ec0 Continuity ready"
+        val text = if (peerName != null) {
+            "Post-quantum link active · Clipboard, AirDrop & Focus synced"
+        } else {
+            "Waiting quietly for paired PC on local network"
+        }
+
+        return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(pendingIntent)
+            .addAction(
+                Notification.Action.Builder(null, "Send Clipboard", pushClipPi).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(null, "Lock PC", lockPcPi).build(),
+            )
+            .setOngoing(true)
+            .build()
     }
 
     private fun promoteToForeground() {
@@ -933,31 +1091,17 @@ class Ec0CompanionService : Service() {
                 val channel = NotificationChannel(
                     NOTIFICATION_CHANNEL_ID,
                     "ec0 Companion Service",
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_MIN,
                 ).apply {
-                    description = "Keeps your phone connected to your paired PC for file transfer, clipboard, and notification sync."
+                    description = "Quietly keeps your phone linked to your paired Linux PC without status-bar clutter."
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
             }
 
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-
-            val notification = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setContentTitle("ec0 companion active")
-                .setContentText("Listening for paired PC connections on local network")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentIntent(pendingIntent)
-                .setOngoing(true)
-                .build()
+            val peerName = connectedDesktopAlias()
+            lastNotificationPeer = peerName
+            val notification = buildCompanionNotification(peerName)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // Android 11+ (R): background camera capture requires the
@@ -969,11 +1113,12 @@ class Ec0CompanionService : Service() {
                     this,
                     android.Manifest.permission.CAMERA,
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                val serviceType = if (cameraGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                if (cameraGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
+                if (mediaProjectionActiveFlag && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 }
                 startForeground(
                     NOTIFICATION_ID,
@@ -1015,15 +1160,45 @@ class Ec0CompanionService : Service() {
                 return fp
             }
 
+        private fun androidDefaultSettings(): SettingsState = SettingsState(
+            alias = Build.MODEL.orEmpty().ifBlank { "Android" },
+            deviceModel = "${Build.MANUFACTURER.orEmpty()} ${Build.MODEL.orEmpty()}".trim().ifBlank { "Android" },
+            deviceType = DeviceType.MOBILE,
+            protocol = ProtocolType.HTTP,
+        )
+
+        internal fun repairDesktopDefaultPollution(
+            loaded: SettingsState,
+            fallback: SettingsState,
+        ): SettingsState {
+            val isPollutedDesktopDefault =
+                loaded.deviceType == DeviceType.DESKTOP ||
+                    (loaded.alias.equals("ec0-desktop", ignoreCase = true) &&
+                        loaded.deviceModel.equals("Linux", ignoreCase = true))
+            if (!isPollutedDesktopDefault) return loaded
+            return loaded.copy(
+                alias = fallback.alias,
+                deviceModel = fallback.deviceModel,
+                deviceType = DeviceType.MOBILE,
+            )
+        }
+
         private fun persistOwnFingerprint(fp: String) {
             val context = appContextHolder ?: return
             val scope = activeServiceScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
             scope.launch {
                 runCatching {
                     val store = AndroidSettingsStore(context)
-                    val current = store.load()
-                    if (current.ownFingerprint.isBlank()) {
-                        store.save(current.copy(ownFingerprint = fp))
+                    val fallback = androidDefaultSettings()
+                    val current = repairDesktopDefaultPollution(store.load(fallback), fallback)
+                    val updated = if (current.ownFingerprint.isBlank()) {
+                        current.copy(ownFingerprint = fp)
+                    } else {
+                        current
+                    }
+                    if (updated != current || current.ownFingerprint.isBlank()) {
+                        store.save(updated)
+                        _latestSettings.value = updated
                     }
                 }
             }
@@ -1040,6 +1215,120 @@ class Ec0CompanionService : Service() {
         /** Continuity Camera streamer — torn down with the service host. */
         @Volatile
         private var activeCameraStreamer: Ec0CameraStreamer? = null
+
+        /** Zero-ADB MediaProjection screen mirror streamer. */
+        @Volatile
+        private var activeScreenMirrorStreamer: Ec0ScreenMirrorStreamer? = null
+
+        @Volatile
+        private var activePromoteHook: (() -> Unit)? = null
+
+        @Volatile
+        private var activeServiceInstance: Ec0CompanionService? = null
+
+        @Volatile
+        internal var mediaProjectionActiveFlag: Boolean = false
+
+        private val _pendingProjectionMirror = MutableStateFlow<PendingProjectionMirrorRequest?>(null)
+        val pendingProjectionMirror: StateFlow<PendingProjectionMirrorRequest?> = _pendingProjectionMirror.asStateFlow()
+
+        private const val MIRROR_PROMPT_CHANNEL_ID = "ec0_mirror_prompt"
+        private const val MIRROR_PROMPT_NOTIF_ID = 4102
+
+        private fun showMirrorApprovalNotification(ctx: Context) {
+            runCatching {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    nm.getNotificationChannel(MIRROR_PROMPT_CHANNEL_ID) == null
+                ) {
+                    val ch = android.app.NotificationChannel(
+                        MIRROR_PROMPT_CHANNEL_ID,
+                        "Screen Mirror Requests",
+                        android.app.NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "Prompts to approve desktop Zero-ADB screen mirroring"
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("ec0_approve_mirror", true)
+                }
+                val pi = android.app.PendingIntent.getActivity(
+                    ctx,
+                    MIRROR_PROMPT_NOTIF_ID,
+                    launchIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.app.Notification.Builder(ctx, MIRROR_PROMPT_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.app.Notification.Builder(ctx)
+                }
+                    .setSmallIcon(android.R.drawable.ic_menu_view)
+                    .setContentTitle("Approve Screen Mirror")
+                    .setContentText("Tap to share your phone screen with your paired desktop")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                nm.notify(MIRROR_PROMPT_NOTIF_ID, notif)
+            }
+        }
+
+        private fun cancelMirrorApprovalNotification() {
+            runCatching {
+                val ctx = appContextHolder ?: return
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+                nm.cancel(MIRROR_PROMPT_NOTIF_ID)
+            }
+        }
+
+        fun startProjectionMirrorWithGrant(resultCode: Int, resultData: Intent): Boolean {
+            val req = _pendingProjectionMirror.value ?: return false
+            _pendingProjectionMirror.value = null
+            cancelMirrorApprovalNotification()
+            mediaProjectionActiveFlag = true
+            // Android 14/15 requires startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            // BEFORE calling MediaProjectionManager.getMediaProjection().
+            val promote = activePromoteHook ?: activeServiceInstance?.let { svc -> { svc.promoteToForeground() } }
+            if (promote != null) {
+                runCatching { promote.invoke() }
+            } else {
+                appContextHolder?.let { ctx ->
+                    runCatching {
+                        ctx.startForegroundService(Intent(ctx, Ec0CompanionService::class.java))
+                    }
+                }
+            }
+            val streamer = activeScreenMirrorStreamer ?: return false
+            val started = streamer.startWithProjectionGrant(resultCode, resultData, req)
+            if (!started) {
+                mediaProjectionActiveFlag = false
+                runCatching { promote?.invoke() }
+            }
+            return started
+        }
+
+        fun dismissPendingProjectionMirror() {
+            _pendingProjectionMirror.value = null
+            cancelMirrorApprovalNotification()
+        }
+
+        fun stopActiveScreenMirror() {
+            mediaProjectionActiveFlag = false
+            cancelMirrorApprovalNotification()
+            runCatching { activeScreenMirrorStreamer?.stop() }
+            val promote = activePromoteHook ?: activeServiceInstance?.let { svc -> { svc.promoteToForeground() } }
+            runCatching { promote?.invoke() }
+        }
+
+        fun activeCameraStatusFlow(): StateFlow<ec0.core.engine.protocol.CameraStatusInfo>? =
+            activeCameraStreamer?.liveStatus
+
+        fun stopActiveCameraFromPhone() {
+            runCatching { activeCameraStreamer?.stopFromPhone() }
+        }
 
         /** Incoming call monitor — torn down with the service host. */
         @Volatile
@@ -1122,6 +1411,10 @@ class Ec0CompanionService : Service() {
         ): CompanionServiceHost {
             synchronized(hostLock) {
                 activeHost?.let { existing ->
+                    if (promoteHook != null) {
+                        activePromoteHook = promoteHook
+                        activeCameraStreamer?.onArming = promoteHook
+                    }
                     existing.start()
                     return existing
                 }
@@ -1149,9 +1442,12 @@ class Ec0CompanionService : Service() {
 
                 // Continuity Camera streamer: armed ONLY by a Start command with
                 // a one-shot token delivered over the encrypted engine session.
+                activePromoteHook = promoteHook
                 val cameraStreamer = Ec0CameraStreamer(appContext)
                 cameraStreamer.onArming = promoteHook
                 activeCameraStreamer = cameraStreamer
+                val screenMirrorStreamer = Ec0ScreenMirrorStreamer(appContext)
+                activeScreenMirrorStreamer = screenMirrorStreamer
 
                 var runtimeHolder: AndroidCompanionRuntime? = null
                 val callMonitor = Ec0CallStateMonitor(appContext) { callInfo ->
@@ -1183,31 +1479,89 @@ class Ec0CompanionService : Service() {
                     masterKeyProvider = hardwareKeySealer,
                 )
                 runtimeHolder = runtime
+                findMyRingController.onStoppedLocally = {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val sessions = runtime.node.pinnedPeers.value.mapNotNull { peer ->
+                            runtime.node.activeSessionFor(peer.deviceId)
+                                ?: runtime.node.activeSessionFor(peer.deviceId.lowercase())
+                        }.ifEmpty {
+                            runtime.node.connectionStates.value
+                                .filterValues { it == EngineConnectionState.CONNECTED }
+                                .keys
+                                .mapNotNull { runtime.node.activeSessionFor(it) }
+                        }
+                        for (session in sessions) {
+                            runCatching {
+                                runtime.node.handoffAndProximityService.triggerFindMyPhoneRing(
+                                    start = false,
+                                    durationSeconds = 1,
+                                    session = session,
+                                )
+                            }
+                        }
+                    }
+                }
                 callMonitor.start()
 
-                // Wire hardened phone-side VFS responder (with bounded photo thumbnails & opt-in uploads).
+                // Wire hardened phone-side VFS responder (with bounded photo thumbnails, opt-in uploads, and non-blocking async downloads).
+                // App-scoped `ec0-Transfers` root is always readable without MANAGE_EXTERNAL_STORAGE;
+                // public roots (`Downloads`, `DCIM`, `Pictures`, `Documents`) unlock automatically once
+                // All Files Access is granted.
                 val vfsPhoneService = ec0.core.engine.services.VfsPhoneService(
                     rootsProvider = { buildAndroidVfsRoots(appContext) },
-                    accessGranted = { hasExternalStorageAccess(appContext) },
+                    accessGranted = { true },
                     allowUploads = { _latestSettings.value.allowVfsUploads },
                     thumbnailProvider = { file -> buildSafeVfsThumbnail(file) },
+                    asyncExecutor = { block -> serviceScope.launch(Dispatchers.IO) { runCatching(block) } },
+                    deniedRootHint = {
+                        if (hasExternalStorageAccess(appContext)) null
+                        else "grant 'All files access' in ec0 on your phone to browse DCIM/Downloads"
+                    },
                 )
                 runtime.node.controlEnvelopeInterceptor = { peerDeviceId, envelope ->
-                    val session = runtime.node.activeSessionFor(peerDeviceId)
-                    if (session != null) {
-                        vfsPhoneService.handleControlEnvelope(
-                            peerDeviceId = peerDeviceId,
-                            envelope = envelope,
-                            sendInfo = { infoType, body ->
-                                session.sendInfo(
-                                    infoType = infoType,
-                                    infoBody = body,
-                                    category = ec0.core.engine.protocol.VfsProtocol.CATEGORY_VFS,
-                                )
-                            },
-                        )
+                    val bodyType = envelope.bodyType
+                    if (bodyType == "mirror_projection_start") {
+                        val body = envelope.innerBodyObject
+                        val host = (body?.get("host") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                        val port = (body?.get("port") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        val token = (body?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                        val fps = (body?.get("max_fps") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 60
+                        val bitrate = (body?.get("bitrate_kbps") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 6_000
+                        if (!host.isNullOrBlank() && port != null && port in 1..65535 && !token.isNullOrBlank()) {
+                            _pendingProjectionMirror.value = PendingProjectionMirrorRequest(
+                                host = host,
+                                port = port,
+                                tokenHex = token,
+                                maxFps = fps,
+                                bitrateKbps = bitrate,
+                            )
+                            // Surface a tappable heads-up prompt when app is backgrounded so
+                            // the user can approve MediaProjection immediately (V1).
+                            showMirrorApprovalNotification(appContext)
+                        }
+                        true
+                    } else if (bodyType == "mirror_projection_stop") {
+                        _pendingProjectionMirror.value = null
+                        cancelMirrorApprovalNotification()
+                        stopActiveScreenMirror()
+                        true
                     } else {
-                        false
+                        val session = runtime.node.activeSessionFor(peerDeviceId)
+                        if (session != null) {
+                            vfsPhoneService.handleControlEnvelope(
+                                peerDeviceId = peerDeviceId,
+                                envelope = envelope,
+                                sendInfo = { infoType, body ->
+                                    session.sendInfo(
+                                        infoType = infoType,
+                                        infoBody = body,
+                                        category = ec0.core.engine.protocol.VfsProtocol.CATEGORY_VFS,
+                                    )
+                                },
+                            )
+                        } else {
+                            false
+                        }
                     }
                 }
 
@@ -1355,7 +1709,67 @@ class Ec0CompanionService : Service() {
                 activeHost = host
                 activeClipboardWatcher = clipboardWatcher
                 clipboardWatcher.start()
+                val screenshotObserver = Ec0ScreenshotObserver(
+                    appContext = appContext,
+                    scope = serviceScope,
+                    isEnabled = { _latestSettings.value.autoRelayScreenshots },
+                    onScreenshotReady = { info ->
+                        runtime.node.activeSessions().forEach { session ->
+                            runtime.node.sendScreenshotArrival(session.peerDeviceId, info)
+                        }
+                    },
+                )
+                activeScreenshotObserver = screenshotObserver
+                screenshotObserver.start()
                 host.start()
+                // Wire Continuity Capture AFTER host.start() so AndroidCompanionRuntime.start()
+                // does not overwrite the interactive sheet handler with the silent headless path.
+                runtime.node.continuityCaptureService.onRemoteCaptureRequestHandler = { cmd, _ ->
+                    _incomingCaptureRequest.value = cmd
+                    if (!isAppFocusedForClipboard) {
+                        runCatching {
+                            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                            if (nm != null) {
+                                val chId = "ec0_capture_req"
+                                nm.createNotificationChannel(
+                                    NotificationChannel(
+                                        chId,
+                                        "ec0 Continuity Capture",
+                                        NotificationManager.IMPORTANCE_HIGH,
+                                    ).apply {
+                                        description = "Prompts to take a photo, scan a document, or draw a sketch requested by your PC."
+                                    },
+                                )
+                                val label = when (cmd.mode) {
+                                    "document_scan" -> "Scan Document"
+                                    "sketch" -> "Insert Sketch"
+                                    else -> "Take Photo"
+                                }
+                                val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                                    )
+                                }
+                                val pi = PendingIntent.getActivity(
+                                    appContext,
+                                    49895,
+                                    openIntent,
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                                )
+                                val notif = Notification.Builder(appContext, chId)
+                                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                                    .setContentTitle("PC requested: $label")
+                                    .setContentText("Tap to open ec0 and capture right into your PC")
+                                    .setContentIntent(pi)
+                                    .setAutoCancel(true)
+                                    .build()
+                                nm.notify(49895, notif)
+                            }
+                        }
+                    }
+                }
 
                 // A4: QS tile seams — the tiles read/write the live setting and
                 // send the lock command through the active host. The clipboard
@@ -1390,6 +1804,15 @@ class Ec0CompanionService : Service() {
                         }.getOrDefault(false)
                     }
                 }
+                Ec0TileState.focusMode = {
+                    host.runtime.node.focusSyncService.focusState.value.mode
+                }
+                Ec0TileState.toggleFocusMode = {
+                    toggleFocusModeFromSystem()
+                }
+                Ec0TileState.connectedPeerAlias = {
+                    connectedDesktopAlias()
+                }
                 return host
             }
         }
@@ -1416,11 +1839,154 @@ class Ec0CompanionService : Service() {
          * policy/echo/dedupe tail as the listener path.
          */
         fun pushClipboardFromActivity(text: String, isSensitive: Boolean = false) {
-            activeClipboardWatcher?.pushText(text, isSensitive)
+            activeClipboardWatcher?.pushText(text, isSensitive, forceFocused = true)
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) {
+                activeHost?.runtime?.node?.clipboardShelfManager?.recordItem(
+                    item = ec0.core.engine.protocol.ClipboardItem.text(
+                        text = trimmed,
+                        isSensitive = isSensitive,
+                    ),
+                    sourceAlias = "This Phone",
+                    isRemote = false,
+                )
+            }
         }
 
         fun pushClipboardImageFromActivity(uri: Uri, mimeHint: String? = null, isSensitive: Boolean = false) {
             activeClipboardWatcher?.pushImageUri(uri, mimeHint, isSensitive)
+        }
+
+        fun hasAnyPairedPeer(context: Context): Boolean {
+            val hostCount = activeHost?.pinnedPeers?.value?.size ?: 0
+            if (hostCount > 0) return true
+            return Ec0BootPolicy.shouldAutoStartOnBoot(File(context.applicationContext.filesDir, "ec0"))
+        }
+
+        fun connectedDesktopAlias(): String? {
+            val host = activeHost ?: return null
+            val node = host.runtime.node
+            val peer = host.pinnedPeers.value.firstOrNull { node.activeSessionFor(it.deviceId) != null }
+            return peer?.alias ?: node.activeSessions().firstOrNull()?.peerAlias
+        }
+
+        fun toggleFocusModeFromSystem(): String {
+            val host = activeHost ?: return "off"
+            val node = host.runtime.node
+            val current = node.focusSyncService.focusState.value.mode
+            val next = if (current == "off") "dnd" else "off"
+            val session = node.activeSessions().firstOrNull()
+            val updated = node.focusSyncService.setLocalFocusMode(
+                mode = next,
+                source = "quick_action",
+                session = session,
+            )
+            return updated.mode
+        }
+
+        fun sendHandoffUrlToConnectedPc(url: String): Boolean {
+            val host = activeHost ?: return false
+            val session = host.runtime.node.activeSessions().firstOrNull() ?: return false
+            val scope = activeServiceScope ?: return false
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    host.runtime.node.handoffAndProximityService.sendHandoffOpen(
+                        url = url.trim(),
+                        title = "Phone Share",
+                        session = session,
+                    )
+                }
+            }
+            return true
+        }
+
+        fun sendSharedUrisToConnectedPc(context: Context, uris: List<Uri>): Boolean {
+            val host = activeHost ?: return false
+            val node = host.runtime.node
+            val desktopId = host.pinnedPeers.value
+                .firstOrNull { node.activeSessionFor(it.deviceId) != null }
+                ?.deviceId
+                ?: node.activeSessions().firstOrNull()?.peerDeviceId
+                ?: return false
+            val scope = activeServiceScope ?: return false
+            val appCtx = context.applicationContext
+            val safeUris = uris
+                .filter { ShareIntentSanitizer.isAllowedShareUri(it.toString(), appCtx.packageName) }
+                .take(ShareIntentSanitizer.MAX_SHARE_BATCH_FILES)
+            if (safeUris.isEmpty()) return false
+
+            scope.launch(Dispatchers.IO) {
+                val resolver = appCtx.contentResolver
+                val terminalStates = setOf(
+                    ec0.core.engine.protocol.FileTransferState.COMPLETED,
+                    ec0.core.engine.protocol.FileTransferState.CANCELLED,
+                    ec0.core.engine.protocol.FileTransferState.FAILED,
+                )
+                for (uri in safeUris) {
+                    val rawName = runCatching {
+                        resolver.query(uri, null, null, null, null)?.use { c ->
+                            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+                        }
+                    }.getOrNull()
+                    val displayName = ShareIntentSanitizer.sanitizeShareFileName(
+                        rawName,
+                        fallback = "shared-${System.currentTimeMillis()}",
+                    )
+                    val stageDir = File(appCtx.cacheDir, "ec0-quickshare-${System.nanoTime()}").apply { mkdirs() }
+                    val staged = File(stageDir, displayName)
+                    var transferId: String? = null
+                    try {
+                        val input = resolver.openInputStream(uri) ?: continue
+                        input.use { src -> staged.outputStream().use { dst -> src.copyTo(dst) } }
+                        if (staged.length() <= 0L) continue
+                        val offer = node.sendFileOrDirectory(desktopId, staged)
+                        transferId = offer.transferId
+                    } catch (_: Throwable) {
+                        // Best-effort per file in share batch
+                    } finally {
+                        val activeId = transferId
+                        if (activeId == null) {
+                            runCatching { stageDir.deleteRecursively() }
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(30 * 60_000L) {
+                                    node.transfers.collect { map ->
+                                        val snap = map[activeId]
+                                        if (snap == null || snap.state in terminalStates) {
+                                            throw kotlinx.coroutines.CancellationException("terminal")
+                                        }
+                                    }
+                                }
+                                runCatching { stageDir.deleteRecursively() }
+                            }
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
+        @Volatile
+        private var activeScreenshotObserver: Ec0ScreenshotObserver? = null
+
+        private val _incomingCaptureRequest =
+            MutableStateFlow<ec0.core.engine.protocol.CaptureRequestCommand?>(null)
+        val incomingCaptureRequest: StateFlow<ec0.core.engine.protocol.CaptureRequestCommand?> =
+            _incomingCaptureRequest.asStateFlow()
+
+        fun dismissCaptureRequest() {
+            _incomingCaptureRequest.value = null
+        }
+
+        fun deliverCaptureResult(result: ec0.core.engine.protocol.CaptureResultInfo): Boolean {
+            val host = activeHost ?: return false
+            val session = host.runtime.node.activeSessions().firstOrNull() ?: return false
+            _incomingCaptureRequest.value = null
+            return runCatching {
+                host.runtime.node.continuityCaptureService.sendCaptureResult(result, session)
+                true
+            }.getOrDefault(false)
         }
 
         private const val DESKTOP_RELAY_CHANNEL_ID = "ec0_desktop_relays"
@@ -1520,27 +2086,31 @@ class Ec0CompanionService : Service() {
 
         private fun buildAndroidVfsRoots(context: Context): Map<String, File> {
             val roots = LinkedHashMap<String, File>()
-            val publicCandidates = listOf(
-                "Downloads" to Environment.DIRECTORY_DOWNLOADS,
-                "DCIM" to Environment.DIRECTORY_DCIM,
-                "Pictures" to Environment.DIRECTORY_PICTURES,
-                "Documents" to Environment.DIRECTORY_DOCUMENTS,
-            )
-            for ((name, dirType) in publicCandidates) {
-                runCatching {
-                    val dir = Environment.getExternalStoragePublicDirectory(dirType)
-                    if (dir != null && dir.isDirectory) {
-                        roots[name] = dir
+            if (hasExternalStorageAccess(context)) {
+                val publicCandidates = listOf(
+                    "Downloads" to Environment.DIRECTORY_DOWNLOADS,
+                    "DCIM" to Environment.DIRECTORY_DCIM,
+                    "Pictures" to Environment.DIRECTORY_PICTURES,
+                    "Documents" to Environment.DIRECTORY_DOCUMENTS,
+                )
+                for ((name, dirType) in publicCandidates) {
+                    runCatching {
+                        val dir = Environment.getExternalStoragePublicDirectory(dirType)
+                        if (dir != null && dir.isDirectory && dir.canRead()) {
+                            roots[name] = dir
+                        }
                     }
                 }
             }
-            if (roots.isEmpty()) {
+            // Always expose the app-owned transfers directory so Phone Storage & WebDAV
+            // work immediately even before MANAGE_EXTERNAL_STORAGE is granted (and on Play builds).
+            runCatching {
                 val appDownloads = File(
                     context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
                     "ec0",
-                )
+                ).apply { mkdirs() }
                 if (appDownloads.isDirectory) {
-                    roots["Downloads"] = appDownloads
+                    roots["ec0-Transfers"] = appDownloads
                 }
             }
             return roots

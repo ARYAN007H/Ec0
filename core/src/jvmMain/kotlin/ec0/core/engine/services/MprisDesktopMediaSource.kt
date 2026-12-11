@@ -50,56 +50,122 @@ object MprisParser {
             .toList()
 
     /**
-     * `{"type":"s","data":["Playing"]}` → `"Playing"`; returns null for
-     * anything but a single string payload.
+     * Parses BOTH real Linux `busctl --json=short` scalar payloads
+     * (`{"type":"s","data":"Playing"}`) and array-wrapped fixture payloads
+     * (`{"type":"s","data":["Playing"]}`).
      */
     fun parseStringProperty(raw: String): String? = runCatching {
         val root = Json.parseToJsonElement(raw).jsonObject
         if (root["type"]?.jsonPrimitive?.contentOrNull != "s") return null
-        val data = root["data"]?.jsonArray ?: return null
-        (data.firstOrNull() as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val dataEl = root["data"] ?: return null
+        val prim = when (dataEl) {
+            is JsonPrimitive -> dataEl
+            is kotlinx.serialization.json.JsonArray -> dataEl.firstOrNull() as? JsonPrimitive
+            else -> null
+        }
+        prim?.takeIf { it.isString }?.contentOrNull
     }.getOrNull()
 
     /**
-     * `{"type":"x","data":[231000000]}` → 231000000L (Position/Length are
-     * signed 64-bit microseconds).
+     * Parses BOTH scalar (`{"type":"x","data":231000000}`) and array-wrapped
+     * (`{"type":"x","data":[231000000]}`) int64 microsecond properties.
      */
     fun parseInt64Property(raw: String): Long? = runCatching {
         val root = Json.parseToJsonElement(raw).jsonObject
         if (root["type"]?.jsonPrimitive?.contentOrNull != "x") return null
-        val data = root["data"]?.jsonArray ?: return null
-        (data.firstOrNull() as? JsonPrimitive)?.longOrNull
+        val dataEl = root["data"] ?: return null
+        val prim = when (dataEl) {
+            is JsonPrimitive -> dataEl
+            is kotlinx.serialization.json.JsonArray -> dataEl.firstOrNull() as? JsonPrimitive
+            else -> null
+        }
+        prim?.longOrNull
     }.getOrNull()
 
     /**
      * Parses an `a{sv}` Metadata payload into a flat map of the keys ec0
      * cares about: xesam:title, xesam:artist, xesam:album, mpris:length.
-     * Handles s (string), as (string array joined), x (int64) value shapes.
+     * Handles BOTH real `busctl --json=short` scalar variant values (`"data":"Title"`)
+     * AND array-wrapped variant values (`"data":["Title"]`) for `s`, `as`, `x`, `t`.
      */
     fun parseMetadata(raw: String): Map<String, String> = runCatching {
         val root = Json.parseToJsonElement(raw).jsonObject
         if (root["type"]?.jsonPrimitive?.contentOrNull != "a{sv}") return emptyMap()
-        val entries = (root["data"]?.jsonArray?.firstOrNull() as? JsonObject)
-            ?: return emptyMap()
+        val dataRoot = root["data"] ?: return emptyMap()
+        val entries: JsonObject = when (dataRoot) {
+            is JsonObject -> dataRoot
+            is kotlinx.serialization.json.JsonArray -> dataRoot.firstOrNull() as? JsonObject ?: return emptyMap()
+            else -> return emptyMap()
+        }
         val out = mutableMapOf<String, String>()
-        for (entry in entries) {
-            val key = entry.key
-            val value = entry.value
+        for ((key, value) in entries) {
             val valueObj = value as? JsonObject ?: continue
             val type = valueObj["type"]?.jsonPrimitive?.contentOrNull ?: continue
-            val first = (valueObj["data"]?.jsonArray?.firstOrNull()) ?: continue
+            val rawData = valueObj["data"] ?: continue
             when (type) {
-                "s" -> out[key] = first.jsonPrimitive.content
-                "as" -> out[key] = when (first) {
-                    is kotlinx.serialization.json.JsonArray ->
-                        first.joinToString(", ") { it.jsonPrimitive.content }
-                    else -> first.jsonPrimitive.content
+                "s", "o" -> {
+                    val str = when (rawData) {
+                        is JsonPrimitive -> rawData.contentOrNull
+                        is kotlinx.serialization.json.JsonArray ->
+                            (rawData.firstOrNull() as? JsonPrimitive)?.contentOrNull
+                        else -> null
+                    }
+                    if (!str.isNullOrBlank()) out[key] = str
                 }
-                "x" -> out[key] = (first.jsonPrimitive.longOrNull ?: 0L).toString()
+                "as" -> {
+                    val joined = when (rawData) {
+                        is kotlinx.serialization.json.JsonArray -> {
+                            val first = rawData.firstOrNull()
+                            if (first is kotlinx.serialization.json.JsonArray) {
+                                first.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(", ")
+                            } else {
+                                rawData.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(", ")
+                            }
+                        }
+                        is JsonPrimitive -> rawData.contentOrNull.orEmpty()
+                        else -> ""
+                    }
+                    if (joined.isNotBlank()) out[key] = joined
+                }
+                "x", "t", "i", "u" -> {
+                    val num = when (rawData) {
+                        is JsonPrimitive -> rawData.longOrNull
+                        is kotlinx.serialization.json.JsonArray ->
+                            (rawData.firstOrNull() as? JsonPrimitive)?.longOrNull
+                        else -> null
+                    }
+                    if (num != null) out[key] = num.toString()
+                }
             }
         }
         out
     }.getOrDefault(emptyMap())
+
+    /**
+     * Formats noisy D-Bus MPRIS instance suffixes (e.g. `org.mpris.MediaPlayer2.brave.instance2627`)
+     * into clean human names (`Brave`, `Firefox`, `Chromium`) while preserving simple player IDs (`vlc`).
+     */
+    fun formatFriendlyPlayerName(playerId: String): String {
+        val raw = playerId.removePrefix(MPRIS_PREFIX)
+        val instanceIdx = raw.indexOf(".instance")
+        if (instanceIdx > 0) {
+            val base = raw.substring(0, instanceIdx).substringAfterLast('.')
+            return base.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+            }
+        }
+        return raw
+    }
+
+    /** Scores candidate MPRIS sessions so active playback always beats idle browser tabs. */
+    fun scoreCandidate(info: MediaSessionInfo): Int {
+        val hasTitle = info.title.isNotBlank() && info.title != "Unknown title"
+        return when (info.state) {
+            MediaPlaybackState.PLAYING -> if (hasTitle) 100 else 75
+            MediaPlaybackState.PAUSED -> if (hasTitle) 60 else 30
+            MediaPlaybackState.STOPPED -> if (hasTitle) 20 else 0
+        }
+    }
 
     /** Builds the ec0 media-session model from parsed MPris properties. */
     fun toMediaSessionInfo(
@@ -108,8 +174,8 @@ object MprisParser {
         metadata: Map<String, String>,
         positionUs: Long?,
     ): MediaSessionInfo = MediaSessionInfo(
-        playerName = playerId.removePrefix(MPRIS_PREFIX),
-        title = metadata["xesam:title"] ?: "Unknown title",
+        playerName = formatFriendlyPlayerName(playerId),
+        title = metadata["xesam:title"]?.takeIf { it.isNotBlank() } ?: "Unknown title",
         artist = metadata["xesam:artist"] ?: "",
         album = metadata["xesam:album"] ?: "",
         state = when (playbackStatus) {
@@ -160,6 +226,7 @@ class MprisDesktopMediaSource(
     val mediaSession: StateFlow<MediaSessionInfo?> = _session.asStateFlow()
 
     private var activePlayerId: String? = null
+    private var explicitlyPinnedPlayerId: String? = null
 
     fun buildListNamesCommand(): List<String> =
         listOf("busctl", "--user", "list")
@@ -171,39 +238,88 @@ class MprisDesktopMediaSource(
             "--json=short",
         )
 
-    /** One poll tick: enumerate → read PlaybackStatus/Metadata/Position → publish. */
+    private fun readPlayerSession(playerId: String): MediaSessionInfo? {
+        val statusRes = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(playerId, "PlaybackStatus"), timeoutMs) }
+            .getOrNull()
+        val statusRaw = statusRes?.stdout?.trim().takeUnless { it.isNullOrBlank() }
+        val metadataRaw = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(playerId, "Metadata"), timeoutMs) }
+            .getOrNull()?.stdout?.trim().takeUnless { it.isNullOrBlank() }
+        if (statusRaw == null && metadataRaw == null) return null
+        val positionRaw = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(playerId, "Position"), timeoutMs) }
+            .getOrNull()?.stdout?.trim().takeUnless { it.isNullOrBlank() }
+
+        return MprisParser.toMediaSessionInfo(
+            playerId = playerId,
+            playbackStatus = statusRaw?.let(MprisParser::parseStringProperty),
+            metadata = metadataRaw?.let(MprisParser::parseMetadata) ?: emptyMap(),
+            positionUs = positionRaw?.let(MprisParser::parseInt64Property),
+        )
+    }
+
+    /**
+     * One poll tick: if a player was explicitly pinned via [setActivePlayer], reads it
+     * directly; otherwise scores ALL live MPRIS2 players each poll so active playback
+     * automatically wins over idle browser tabs and exited players clear cleanly.
+     */
     fun poll(nowMs: Long = System.currentTimeMillis()): MediaSessionInfo? {
-        val player = activePlayerId ?: firstPlayerOrNull()?.also { activePlayerId = it } ?: run {
+        val pinned = explicitlyPinnedPlayerId
+        if (pinned != null) {
+            val info = readPlayerSession(pinned)
+            if (info != null) {
+                activePlayerId = pinned
+                _session.value = info
+                return info
+            }
+            // Pinned player disappeared — fall through to live enumeration
+            explicitlyPinnedPlayerId = null
+            activePlayerId = null
+        }
+
+        val players = listPlayers()
+        if (players.isEmpty()) {
+            activePlayerId = null
             _session.value = null
             return null
         }
-        val status = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(player, "PlaybackStatus"), timeoutMs) }
-            .getOrNull()?.stdout?.trim().takeUnless { it.isNullOrBlank() }
-        val metadata = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(player, "Metadata"), timeoutMs) }
-            .getOrNull()?.stdout?.trim().takeUnless { it.isNullOrBlank() }
-        val position = runCatching { launcher.runBlockingCommand(buildGetPropertyCommand(player, "Position"), timeoutMs) }
-            .getOrNull()?.stdout?.trim().takeUnless { it.isNullOrBlank() }
 
-        val info = MprisParser.toMediaSessionInfo(
-            playerId = player,
-            playbackStatus = status?.let(MprisParser::parseStringProperty),
-            metadata = metadata?.let(MprisParser::parseMetadata) ?: emptyMap(),
-            positionUs = position?.let(MprisParser::parseInt64Property),
-        )
-        _session.value = info
-        return info
+        var bestPlayer: String? = null
+        var bestInfo: MediaSessionInfo? = null
+        var bestScore = -1
+        for (candidateId in players.take(8)) {
+            val info = readPlayerSession(candidateId) ?: continue
+            val score = MprisParser.scoreCandidate(info)
+            if (score > bestScore) {
+                bestScore = score
+                bestPlayer = candidateId
+                bestInfo = info
+            }
+        }
+
+        // Do not publish an empty Stopped player with "Unknown title"
+        if (bestInfo == null || bestScore <= 0) {
+            activePlayerId = bestPlayer
+            _session.value = null
+            return null
+        }
+
+        activePlayerId = bestPlayer
+        _session.value = bestInfo
+        return bestInfo
     }
 
     /** Sets the player subsequent polls + commands target (from enumeration). */
     fun setActivePlayer(playerId: String?) {
+        explicitlyPinnedPlayerId = playerId
         activePlayerId = playerId
     }
 
-    fun firstPlayerOrNull(raw: String? = null): String? {
+    fun listPlayers(raw: String? = null): List<String> {
         val dump = raw ?: runCatching { launcher.runBlockingCommand(buildListNamesCommand(), timeoutMs) }
-            .getOrNull()?.stdout ?: return null
-        return MprisParser.parseListNames(dump).firstOrNull()
+            .getOrNull()?.stdout ?: return emptyList()
+        return MprisParser.parseListNames(dump)
     }
+
+    fun firstPlayerOrNull(raw: String? = null): String? = listPlayers(raw).firstOrNull()
 
     /** Targeted control command for the active player (argv — see [MprisParser]). */
     fun buildTargetedCommand(command: MediaControlCommand): List<String>? {

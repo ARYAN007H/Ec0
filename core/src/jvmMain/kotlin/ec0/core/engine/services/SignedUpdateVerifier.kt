@@ -202,3 +202,88 @@ class SignedUpdateVerifier(
         }
     }
 }
+
+data class GitHubReleaseInfo(
+    val tagName: String,
+    val normalizedVersion: String,
+    val htmlUrl: String,
+    val summary: String = "",
+)
+
+sealed class ReleaseCheckResult {
+    data class UpdateAvailable(val release: GitHubReleaseInfo) : ReleaseCheckResult()
+    data class UpToDate(val currentVersion: String, val latestVersion: String) : ReleaseCheckResult()
+    data class Error(val reason: String) : ReleaseCheckResult()
+}
+
+/**
+ * Opt-in GitHub Releases update checker: strictly validates HTTPS release URLs,
+ * parses `tag_name`/`html_url`/`name`, and compares semantic versions against
+ * [currentVersion] without making any unsolicited background network requests.
+ */
+object GitHubReleaseChecker {
+    const val DEFAULT_RELEASES_API_URL: String = "https://api.github.com/repos/ARYAN007H/Ec0/releases/latest"
+    const val CURRENT_APP_VERSION: String = "1.0.0"
+
+    fun parseReleaseJson(rawJson: String): GitHubReleaseInfo? = runCatching {
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(rawJson) as? JsonObject ?: return null
+        val tag = (obj["tag_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        val htmlUrl = (obj["html_url"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        val name = (obj["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        if (tag.isBlank() || htmlUrl.isBlank()) return null
+        SignedReleaseManifest.validateHttpsUrl(htmlUrl)
+        val normalized = normalizeTagToSemver(tag) ?: return null
+        GitHubReleaseInfo(
+            tagName = tag,
+            normalizedVersion = normalized,
+            htmlUrl = htmlUrl,
+            summary = name.ifBlank { tag }.take(140),
+        )
+    }.getOrNull()
+
+    fun normalizeTagToSemver(tag: String): String? {
+        val clean = tag.trim().removePrefix("v").removePrefix("V").substringBefore('-')
+        val parts = clean.split('.')
+        if (parts.size != 3 || parts.any { it.toIntOrNull() == null }) return null
+        return "${parts[0].toInt()}.${parts[1].toInt()}.${parts[2].toInt()}"
+    }
+
+    fun evaluateReleaseJson(rawJson: String, currentVersion: String = CURRENT_APP_VERSION): ReleaseCheckResult {
+        val info = parseReleaseJson(rawJson)
+            ?: return ReleaseCheckResult.Error("No published GitHub release found yet")
+        return if (SignedUpdateVerifier.isNewerVersion(info.normalizedVersion, currentVersion)) {
+            ReleaseCheckResult.UpdateAvailable(info)
+        } else {
+            ReleaseCheckResult.UpToDate(currentVersion, info.normalizedVersion)
+        }
+    }
+
+    fun checkLatestRelease(
+        currentVersion: String = CURRENT_APP_VERSION,
+        apiUrl: String = DEFAULT_RELEASES_API_URL,
+    ): ReleaseCheckResult = runCatching {
+        SignedReleaseManifest.validateHttpsUrl(apiUrl)
+        val conn = (URI(apiUrl).toURL().openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "ec0/$currentVersion")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 404) {
+                return ReleaseCheckResult.UpToDate(currentVersion, currentVersion)
+            }
+            if (code !in 200..299) {
+                return ReleaseCheckResult.Error("GitHub returned HTTP $code")
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            evaluateReleaseJson(body, currentVersion)
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrElse { e ->
+        ReleaseCheckResult.Error("Update check failed: ${e.message ?: e.javaClass.simpleName}")
+    }
+}

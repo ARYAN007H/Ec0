@@ -22,3 +22,7 @@ local.properties
 *.log
 node_modules/
 *.class
+/rust-core/target/
+/core/src/jvmMain/resources/native/
+/android-app/src/main/jniLibs/
+/desktop/resources/

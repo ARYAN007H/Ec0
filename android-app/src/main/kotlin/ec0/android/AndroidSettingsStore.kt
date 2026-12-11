@@ -77,6 +77,7 @@ class AndroidSettingsStore(
             prefs[KEY_DYNAMIC_COLOR] = state.dynamicColor
             prefs[KEY_ALLOW_VFS_UPLOADS] = state.allowVfsUploads
             prefs[KEY_AUTO_RELAY_SCREENSHOTS] = state.autoRelayScreenshots
+            prefs[KEY_REQUIRE_POST_QUANTUM] = state.requirePostQuantum
             if (state.ownFingerprint.isNotBlank()) {
                 prefs[KEY_OWN_FINGERPRINT] = state.ownFingerprint
             }
@@ -113,6 +114,7 @@ class AndroidSettingsStore(
             prefs[KEY_DYNAMIC_COLOR] = updated.dynamicColor
             prefs[KEY_ALLOW_VFS_UPLOADS] = updated.allowVfsUploads
             prefs[KEY_AUTO_RELAY_SCREENSHOTS] = updated.autoRelayScreenshots
+            prefs[KEY_REQUIRE_POST_QUANTUM] = updated.requirePostQuantum
             result = updated
         }
         return result
@@ -208,6 +210,7 @@ class AndroidSettingsStore(
         val dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: defaultState.dynamicColor
         val allowVfsUploads = prefs[KEY_ALLOW_VFS_UPLOADS] ?: defaultState.allowVfsUploads
         val autoRelayScreenshots = prefs[KEY_AUTO_RELAY_SCREENSHOTS] ?: defaultState.autoRelayScreenshots
+        val requirePostQuantum = prefs[KEY_REQUIRE_POST_QUANTUM] ?: defaultState.requirePostQuantum
 
         return defaultState.copy(
             alias = alias,
@@ -226,6 +229,7 @@ class AndroidSettingsStore(
             dynamicColor = dynamicColor,
             allowVfsUploads = allowVfsUploads,
             autoRelayScreenshots = autoRelayScreenshots,
+            requirePostQuantum = requirePostQuantum,
         )
     }
 
@@ -249,6 +253,7 @@ class AndroidSettingsStore(
         internal val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         internal val KEY_ALLOW_VFS_UPLOADS = booleanPreferencesKey("allow_vfs_uploads")
         internal val KEY_AUTO_RELAY_SCREENSHOTS = booleanPreferencesKey("auto_relay_screenshots")
+        internal val KEY_REQUIRE_POST_QUANTUM = booleanPreferencesKey("require_post_quantum")
 
         private const val THEME_SYSTEM = "system"
         private const val THEME_DARK = "dark"

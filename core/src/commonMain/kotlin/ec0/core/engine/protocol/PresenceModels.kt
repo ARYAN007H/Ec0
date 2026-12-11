@@ -34,16 +34,34 @@ data class PresenceBeaconInfo(
     val screenOn: Boolean,
     val capabilities: Set<EngineCapability> = EngineCapability.entries.toSet(),
     val wifiSsidHash: String? = null,
+    val storageFreeMb: Int = 0,
+    val storageTotalMb: Int = 0,
+    val batteryTempDeciC: Int = 0,
+    val wifiSignalPct: Int = -1,
 ) {
     init {
         require(batteryPct in 0..100) { "batteryPct must be in 0..100 (got $batteryPct)" }
+        require(storageFreeMb >= 0 && storageTotalMb >= 0) { "Storage MB values must be non-negative" }
+        require(wifiSignalPct in -1..100) { "wifiSignalPct must be in -1..100 (got $wifiSignalPct)" }
     }
 
     fun toJsonObject(): JsonObject = buildJsonObject {
         put("battery_pct", batteryPct)
+        if (batteryTempDeciC > 0) {
+            put("battery_temp_dc", batteryTempDeciC)
+        }
         put("caps", EngineCapability.encodeCsv(capabilities))
         put("charging", isCharging)
         put("screen_on", screenOn)
+        if (storageFreeMb > 0) {
+            put("storage_free_mb", storageFreeMb)
+        }
+        if (storageTotalMb > 0) {
+            put("storage_total_mb", storageTotalMb)
+        }
+        if (wifiSignalPct >= 0) {
+            put("wifi_signal_pct", wifiSignalPct)
+        }
         if (wifiSsidHash != null) {
             put("wifi_ssid_hash", wifiSsidHash)
         }
@@ -57,12 +75,20 @@ data class PresenceBeaconInfo(
             val screenOn = (obj["screen_on"] as? JsonPrimitive)?.booleanOrNull ?: true
             val capsCsv = (obj["caps"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
             val ssidHash = (obj["wifi_ssid_hash"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val storageFreeMb = ((obj["storage_free_mb"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val storageTotalMb = ((obj["storage_total_mb"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val batteryTempDeciC = ((obj["battery_temp_dc"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+            val wifiSignalPct = ((obj["wifi_signal_pct"] as? JsonPrimitive)?.intOrNull ?: -1).coerceIn(-1, 100)
             return PresenceBeaconInfo(
                 batteryPct = batteryPct,
                 isCharging = charging,
                 screenOn = screenOn,
                 capabilities = EngineCapability.parseCsv(capsCsv).ifEmpty { EngineCapability.entries.toSet() },
                 wifiSsidHash = ssidHash,
+                storageFreeMb = storageFreeMb,
+                storageTotalMb = storageTotalMb,
+                batteryTempDeciC = batteryTempDeciC,
+                wifiSignalPct = wifiSignalPct,
             )
         }
     }
@@ -154,6 +180,8 @@ data class ScrcpyMirrorStartCommand(
     val startApp: String? = null,
     /** Optional virtual display geometry (`WxH` or `WxH/DPI`, e.g. `1080x1920/420`). */
     val newDisplay: String? = null,
+    /** Optional hardware video codec (`h264`, `h265`, or `av1`); null uses scrcpy default. */
+    val videoCodec: String? = null,
 ) {
     init {
         require(host.isNotBlank()) { "Mirror host must not be blank" }
@@ -166,6 +194,9 @@ data class ScrcpyMirrorStartCommand(
         }
         if (newDisplay != null) {
             require(isValidNewDisplaySpec(newDisplay)) { "Invalid newDisplay geometry: '$newDisplay'" }
+        }
+        if (videoCodec != null) {
+            require(videoCodec in VALID_VIDEO_CODECS) { "Unsupported videoCodec: '$videoCodec'" }
         }
     }
 
@@ -183,10 +214,12 @@ data class ScrcpyMirrorStartCommand(
         if (startApp != null) put("start_app", startApp)
         if (stayAwake) put("stay_awake", true)
         if (turnScreenOff) put("turn_screen_off", true)
+        if (videoCodec != null) put("video_codec", videoCodec)
         put("window_title", windowTitle)
     }
 
     companion object {
+        val VALID_VIDEO_CODECS: Set<String> = setOf("h264", "h265", "av1")
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
         private val NEW_DISPLAY_REGEX = Regex("^[1-9]\\d{2,3}x[1-9]\\d{2,3}(/[1-9]\\d{1,2})?$")
 
@@ -209,6 +242,7 @@ data class ScrcpyMirrorStartCommand(
             val maxSize = (obj["max_size"] as? JsonPrimitive)?.intOrNull ?: 0
             val startApp = (obj["start_app"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             val newDisplay = (obj["new_display"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val videoCodec = (obj["video_codec"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in VALID_VIDEO_CODECS }
             return ScrcpyMirrorStartCommand(
                 host = host,
                 adbPort = adbPort,
@@ -221,6 +255,7 @@ data class ScrcpyMirrorStartCommand(
                 maxSize = maxSize,
                 startApp = startApp,
                 newDisplay = newDisplay,
+                videoCodec = videoCodec,
             )
         }
     }

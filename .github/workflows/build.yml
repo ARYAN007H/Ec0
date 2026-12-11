@@ -4,9 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  build:
+  verify-core:
+    name: Verify Rust Core, Security, JNI & Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,13 +19,173 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Rust (Linux musl + glibc + Android arm64-v8a / x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-linux-android,x86_64-linux-android
+
+      - name: Install musl-tools, Zig (for glibc 2.31), cargo-zigbuild & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,cargo-deny
+
+      - name: Install musl-tools & ziglang
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools binutils
+          python3 -m venv "$RUNNER_TEMP/zigvenv"
+          "$RUNNER_TEMP/zigvenv/bin/pip" install -q ziglang
+          cat <<'EOF' > "$RUNNER_TEMP/zigvenv/bin/zig"
+          #!/usr/bin/env bash
+          exec "$(dirname "$0")/python" -m ziglang "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigvenv/bin/zig"
+          echo "$RUNNER_TEMP/zigvenv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/zigvenv/bin/zig" version
+          cargo-zigbuild --version
+          cargo deny --version
+
+      - name: Cache Rust cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core -> target
+
+      - name: Enforce Cargo.lock flag if present
+        run: |
+          if [ -f rust-core/Cargo.lock ]; then
+            echo "CARGO_LOCKED=--locked" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_LOCKED=" >> "$GITHUB_ENV"
+            cargo generate-lockfile --manifest-path rust-core/Cargo.toml
+          fi
+
+      - name: Supply-Chain Audit (cargo-deny advisories, licenses, bans, sources)
+        run: cargo deny --manifest-path rust-core/Cargo.toml check
+
+      - name: Test Rust Core Workspace (libcrux ML-KEM-768, Relay, Daemon & 10k Fuzz Tests)
+        env:
+          EC0_FUZZ_ITERS: "10000"
+        run: cargo test ${{ env.CARGO_LOCKED }} --manifest-path rust-core/Cargo.toml --workspace
+
+      - name: Build Static musl Daemons (ec0d & ec0-relay) + Execution Smoke Test
+        run: |
+          set -euo pipefail
+          cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
+            --target x86_64-unknown-linux-musl -p ec0-daemon -p ec0-relay
+          EC0D_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0d"
+          RELAY_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0-relay"
+          file "$EC0D_BIN" | grep -qiE 'statically linked|static-pie linked'
+          file "$RELAY_BIN" | grep -qiE 'statically linked|static-pie linked'
+          "$EC0D_BIN" --version
+          "$RELAY_BIN" --version
+          mkdir -p desktop/resources/linux-x64 native-handoff
+          cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
+          chmod +x desktop/resources/linux-x64/ec0d
+          cp "$EC0D_BIN" native-handoff/ec0d
+          cp "$RELAY_BIN" native-handoff/ec0-relay
+
+      - name: Build Linux JNI (libec0_core.so) targeting glibc 2.31 via cargo-zigbuild
+        run: |
+          set -euo pipefail
+          cargo zigbuild ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
+            --target x86_64-unknown-linux-gnu.2.31 -p ec0-ffi
+          LIB_PATH="rust-core/target/x86_64-unknown-linux-gnu/release/libec0_core.so"
+          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 native-handoff
+          cp "$LIB_PATH" core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
+          cp "$LIB_PATH" native-handoff/libec0_core_linux.so
+          GLIBC_VERS=$(objdump -T "$LIB_PATH" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV || true)
+          echo "Detected GLIBC symbol versions in libec0_core.so:"
+          echo "$GLIBC_VERS"
+          python3 - "$GLIBC_VERS" <<'PY'
+          import sys
+          for line in sys.argv[1].splitlines():
+              ver = line.strip().replace("GLIBC_", "")
+              if not ver:
+                  continue
+              major, minor = map(int, ver.split(".")[:2])
+              if (major, minor) > (2, 31):
+                  raise SystemExit(f"ERROR: libec0_core.so requires {line}, exceeding glibc 2.31 floor!")
+          print("PASS: All GLIBC symbols <= 2.31 (Debian 11 / Ubuntu 20.04+ portable)")
+          PY
+
+      - name: Cross-Compile Android JNI (arm64-v8a + x86_64 emulator check)
+        run: |
+          set -euo pipefail
+          NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
+            --target aarch64-linux-android -p ec0-ffi
+          mkdir -p android-app/src/main/jniLibs/arm64-v8a native-handoff
+          cp rust-core/target/aarch64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
+          cp rust-core/target/aarch64-linux-android/release/libec0_core.so native-handoff/libec0_core_android_arm64.so
+
+          # Also verify x86_64 Android target compiles cleanly for emulator testing
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN/x86_64-linux-android28-clang"
+          export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang"
+          export CXX_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang++"
+          export AR_x86_64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
+            --target x86_64-linux-android -p ec0-ffi
+          ls -lh android-app/src/main/jniLibs/arm64-v8a/libec0_core.so rust-core/target/x86_64-linux-android/release/libec0_core.so
+
+      - name: Benchmark Static musl ec0d & ec0-relay
+        run: |
+          set -euo pipefail
+          EC0D_BIN="native-handoff/ec0d"
+          RELAY_BIN="native-handoff/ec0-relay"
+          EC0D_BYTES=$(stat -c%s "$EC0D_BIN")
+          RELAY_BYTES=$(stat -c%s "$RELAY_BIN")
+          LIB_LINUX_BYTES=$(stat -c%s native-handoff/libec0_core_linux.so)
+          LIB_ANDROID_BYTES=$(stat -c%s native-handoff/libec0_core_android_arm64.so)
+          CLI_HELP_MS=$(python3 - <<'PY'
+          import subprocess, time, statistics
+          times = []
+          for _ in range(15):
+              t0 = time.perf_counter()
+              subprocess.run(["native-handoff/ec0d", "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+              times.append((time.perf_counter() - t0) * 1000.0)
+          print(f"{statistics.median(times):.2f}")
+          PY
+          )
+          "$EC0D_BIN" --daemon --webdav-port 0 >/tmp/ec0d.log 2>&1 &
+          DPID=$!
+          sleep 1
+          RSS_KB=$(awk '/VmRSS:/ {print $2}' /proc/$DPID/status || echo 0)
+          kill -INT $DPID || true
+          wait $DPID || true
+          echo "EC0D_BENCH_JSON={\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES},\"lib_linux_bytes\":${LIB_LINUX_BYTES},\"lib_android_bytes\":${LIB_ANDROID_BYTES},\"ec0d_cli_help_ms\":${CLI_HELP_MS},\"ec0d_idle_rss_kb\":${RSS_KB}}"
+
       - name: Setup Gradle (cached)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
 
-      - name: Build
-        run: gradle build --stacktrace
+      - name: Run Hybrid Engine, Android & Desktop Unit Tests (EC0_REQUIRE_NATIVE_RUST=1)
+        env:
+          EC0_REQUIRE_NATIVE_RUST: "1"
+        run: gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
+
+      - name: Test Web Showcase Pure Logic
+        run: node --test web/core-logic.test.mjs
+
+      - name: Upload native binaries for packaging job
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-native-handoff
+          path: native-handoff/*
+          retention-days: 1
+
+      - name: Upload resolved Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-cargo-lock
+          path: rust-core/Cargo.lock
+          retention-days: 1
 
       - name: Upload test reports (on any outcome)
         if: always()
@@ -35,24 +197,124 @@ jobs:
             **/build/test-results/**
           if-no-files-found: ignore
 
-      - name: Package desktop (Linux)
+  package-artifacts:
+    name: Package Linux (.deb/.rpm/AppImage) + Android (Direct APK & Play AAB)
+    needs: verify-core
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.head_ref == 'rework/ecosystem-parity-v1' ||
+      contains(github.event.pull_request.labels.*.name, 'build-packages')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download native binaries from verify-core
+        uses: actions/download-artifact@v4
+        with:
+          name: ec0-native-handoff
+          path: native-handoff
+
+      - name: Place native binaries into Gradle resource trees
         run: |
-          gradle :desktop:packageDistributionForCurrentOS --rerun
-          find desktop/build/compose/binaries -type f 2>/dev/null | head -20 || true
+          set -euo pipefail
+          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64 android-app/src/main/jniLibs/arm64-v8a
+          cp native-handoff/libec0_core_linux.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
+          cp native-handoff/ec0d desktop/resources/linux-x64/ec0d
+          chmod +x desktop/resources/linux-x64/ec0d native-handoff/ec0d native-handoff/ec0-relay
+          cp native-handoff/libec0_core_android_arm64.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
 
-      - name: Build Android APK
-        run: gradle :android-app:assembleDebug
+      - name: Setup Gradle (cached)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
 
-      - name: Upload desktop binaries
+      - name: Package Desktop (.deb / .rpm / distributable) + Runtime Execution Smoke Test
+        run: |
+          set -euo pipefail
+          gradle :desktop:packageReleaseDistributionForCurrentOS :desktop:createReleaseDistributable
+          ls -lh desktop/build/compose/binaries/main-release/deb/ desktop/build/compose/binaries/main-release/rpm/ 2>/dev/null || true
+          DEB_FILE=$(ls desktop/build/compose/binaries/main-release/deb/*.deb | head -n 1)
+          dpkg -c "$DEB_FILE" | grep -E 'resources/ec0d$'
+          # Real execution smoke test inside extracted .deb (proves binary boots, not just +x bits)
+          rm -rf "$RUNNER_TEMP/deb-smoke"
+          dpkg-deb -x "$DEB_FILE" "$RUNNER_TEMP/deb-smoke"
+          PACKAGED_EC0D=$(find "$RUNNER_TEMP/deb-smoke" -name ec0d -type f | head -n 1)
+          test -x "$PACKAGED_EC0D"
+          file "$PACKAGED_EC0D" | grep -qiE 'statically linked|static-pie linked'
+          "$PACKAGED_EC0D" --version
+
+      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d)
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPDIR="$RUNNER_TEMP/ec0.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr"
+          cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
+          cp native-handoff/ec0d "$APPDIR/usr/bin/ec0d"
+          chmod +x "$APPDIR/usr/bin/ec0d"
+          "$APPDIR/usr/bin/ec0d" --version
+          cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+          cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          cp packaging/appimage/AppRun "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
+          cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
+          mkdir -p desktop/build/compose/binaries/main-release/appimage
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
+            "$APPDIR" desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage
+          ls -lh desktop/build/compose/binaries/main-release/appimage/
+
+      - name: Build Android Direct APK + Play AAB & Verify Play Manifest Stripping
+        run: |
+          set -euo pipefail
+          gradle :android-app:assembleDirectRelease :android-app:bundlePlayRelease
+          DIRECT_APK="android-app/build/outputs/apk/direct/release/android-app-direct-release.apk"
+          PLAY_AAB="android-app/build/outputs/bundle/playRelease/android-app-play-release.aab"
+          ls -lh "$DIRECT_APK" "$PLAY_AAB"
+          unzip -l "$DIRECT_APK" | grep 'lib/arm64-v8a/libec0_core.so'
+          unzip -l "$PLAY_AAB" | grep 'base/lib/arm64-v8a/libec0_core.so'
+          PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
+          test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
+          echo "Verifying Play merged manifest ($PLAY_MANIFEST) has zero restricted SMS/All-Files permissions..."
+          if grep -E 'READ_SMS|SEND_SMS|MANAGE_EXTERNAL_STORAGE' "$PLAY_MANIFEST"; then
+            echo "ERROR: Restricted permission leaked into Play AAB merged manifest!"
+            exit 1
+          fi
+          echo "PASS: Play AAB manifest cleanly strips READ_SMS, SEND_SMS, and MANAGE_EXTERNAL_STORAGE"
+
+      - name: Emit Raw Artifact Sizes JSON
+        run: |
+          set -euo pipefail
+          DIRECT_APK_BYTES=$(stat -c%s android-app/build/outputs/apk/direct/release/android-app-direct-release.apk)
+          PLAY_AAB_BYTES=$(stat -c%s android-app/build/outputs/bundle/playRelease/android-app-play-release.aab)
+          APPIMAGE_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage)
+          DEB_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/deb/*.deb)
+          RPM_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/rpm/*.rpm)
+          EC0D_BYTES=$(stat -c%s native-handoff/ec0d)
+          RELAY_BYTES=$(stat -c%s native-handoff/ec0-relay)
+          echo "ARTIFACT_SIZES_JSON={\"direct_apk_bytes\":${DIRECT_APK_BYTES},\"play_aab_bytes\":${PLAY_AAB_BYTES},\"appimage_bytes\":${APPIMAGE_BYTES},\"deb_bytes\":${DEB_BYTES},\"rpm_bytes\":${RPM_BYTES},\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES}}"
+
+      - name: Upload Packaged Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ec0-desktop-linux
-          path: desktop/build/compose/binaries/**
-          if-no-files-found: warn
-
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: ec0-android-debug
-          path: android-app/build/outputs/apk/debug/*.apk
+          name: ec0-packaged-artifacts
+          path: |
+            desktop/build/compose/binaries/main-release/deb/*.deb
+            desktop/build/compose/binaries/main-release/rpm/*.rpm
+            desktop/build/compose/binaries/main-release/appimage/*.AppImage
+            native-handoff/ec0d
+            native-handoff/ec0-relay
+            android-app/build/outputs/apk/direct/release/android-app-direct-release.apk
+            android-app/build/outputs/bundle/playRelease/android-app-play-release.aab
           if-no-files-found: error

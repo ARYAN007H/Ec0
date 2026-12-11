@@ -110,8 +110,9 @@ class Ec0UnifiedDeviceSource(
 
 class ContinuityTrayController(
     private val hubController: ContinuityHubController,
+    initialWindowVisible: Boolean = true,
 ) {
-    private val _windowVisible = MutableStateFlow(true)
+    private val _windowVisible = MutableStateFlow(initialWindowVisible)
     val windowVisible: StateFlow<Boolean> = _windowVisible.asStateFlow()
 
     private val _minimizeToTrayOnClose = MutableStateFlow(true)

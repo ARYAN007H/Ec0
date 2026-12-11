@@ -22,11 +22,75 @@ fun main(args: Array<String>) {
     }
 
     when (cmd) {
-        Ec0CliCommand.LaunchGui -> runApp()
+        Ec0CliCommand.LaunchGui -> {
+            // Single-instance guard: if ec0 is already living silently in the system tray,
+            // wake its window cleanly via authenticated loopback IPC instead of spawning a duplicate.
+            val existing = LocalDaemonIpcClient.sendCommandToRunningDaemon("show_window")
+            if (existing != null) {
+                exitProcess(0)
+            }
+            runApp(startHiddenInTray = false)
+        }
+        Ec0CliCommand.LaunchTray -> {
+            // If already running in background, stay silent and exit 0 cleanly.
+            val existing = LocalDaemonIpcClient.sendCommandToRunningDaemon("status")
+            if (existing != null) {
+                exitProcess(0)
+            }
+            runApp(startHiddenInTray = true)
+        }
+        Ec0CliCommand.ShowWindow -> {
+            val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("show_window")
+            if (code == 0) exitProcess(0) else runApp(startHiddenInTray = false)
+        }
+        Ec0CliCommand.HideWindow -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("hide_window"))
+        Ec0CliCommand.SyncClipboard -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("sync_clipboard"))
+        Ec0CliCommand.RingPhone -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("ring_phone"))
+        is Ec0CliCommand.OpenUri -> {
+            val reply = LocalDaemonIpcClient.sendCommandToRunningDaemon(
+                cmd = "open_uri",
+                extraFields = mapOf("uri" to kotlinx.serialization.json.JsonPrimitive(cmd.uri)),
+            )
+            if (reply != null) exitProcess(0) else runApp(startHiddenInTray = false)
+        }
         Ec0CliCommand.RunDaemon -> Ec0HeadlessDaemon.runHeadless()
-        Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli()
+        Ec0CliCommand.Version -> {
+            println("ec0 1.0.0 (protocol v2, ML-KEM-768+X25519+Ed25519, ChaCha20-Poly1305)")
+            exitProcess(0)
+        }
+        Ec0CliCommand.Help -> {
+            println(
+                """
+                ec0 — Apple-grade Continuity Ecosystem for Android + Linux
+                Usage: ec0 [command]
+                  (no args)                     Launch desktop UI (or wake existing tray instance)
+                  --tray, --background          Start silently in system tray (ideal for login autostart)
+                  --daemon                      Run headless continuity daemon (ec0d)
+                  --show / --hide               Show or hide the running ec0 window
+                  --status                      Print JSON status from running daemon
+                  --doctor [--json]             Run system health diagnostics
+                  --send <file...>              Send files via running ec0 daemon
+                  --sync-clipboard              Push current Linux clipboard to paired phone immediately
+                  --ring-phone                  Ring paired phone via Find My
+                  --focus <off|dnd|work|sleep>  Sync bidirectional Focus / Do Not Disturb mode
+                  --handoff-tab <url> [--title T] [--pos S]  Hand off browser tab to phone
+                  --auto-type-otp               Auto-type the latest extracted 2FA OTP code
+                  --mount-vfs [--unmount]       Mount/unmount phone storage via WebDAV
+                  --command-palette             Open the Quick Command Palette
+                  --install-desktop-integration Install Dolphin/Nautilus/Nemo menus & launcher actions
+                  --version, -v                 Show version and protocol details
+                  --help, -h                    Show this help message
+                """.trimIndent(),
+            )
+            exitProcess(0)
+        }
+        is Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli(json = cmd.json)
         Ec0CliCommand.DaemonStatus -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("status"))
         Ec0CliCommand.AutoTypeOtp -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("auto_type_otp"))
+        Ec0CliCommand.OpenCommandPalette -> {
+            val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("open_command_palette")
+            if (code == 0) exitProcess(0) else runApp(startHiddenInTray = false)
+        }
         is Ec0CliCommand.MountVfs -> exitProcess(
             Ec0HeadlessDaemon.sendIpcCommandAndPrint(
                 command = if (cmd.unmount) "unmount_vfs" else "mount_vfs",
@@ -57,7 +121,7 @@ fun main(args: Array<String>) {
                 exitProcess(0)
             } else {
                 // Launch GUI if daemon isn't running yet
-                runApp()
+                runApp(startHiddenInTray = false)
             }
         }
         is Ec0CliCommand.InstallDesktopIntegration -> {
@@ -66,12 +130,15 @@ fun main(args: Array<String>) {
                 xdgDataHome = target,
                 binaryExecPath = cmd.binaryExecPath,
             )
-            println("Installed: ${installed.freedesktopEntry.path}, ${installed.dolphinServiceMenu.path}, ${installed.nautilusScript.path}")
+            println(
+                "Installed: ${installed.freedesktopEntry.path}, ${installed.dolphinServiceMenu.path}, " +
+                    "${installed.nautilusScript.path}, ${installed.nemoAction?.path ?: ""}",
+            )
         }
         is Ec0CliCommand.StartMirror,
         is Ec0CliCommand.StartCamera -> {
             // Route into interactive GUI session
-            runApp()
+            runApp(startHiddenInTray = false)
         }
     }
 }

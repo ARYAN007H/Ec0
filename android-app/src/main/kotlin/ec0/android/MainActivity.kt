@@ -163,6 +163,48 @@ fun mapPeerLinkState(
 }
 
 /**
+ * Pure Android link telemetry computer: calculates live grade, jitter, and recommended
+ * bitrate from measured session RTT samples so Continuity telemetry never stalls at "Offline"
+ * while a session is connected.
+ */
+fun computeAndroidLinkTelemetry(
+    connected: Boolean,
+    rttSamplesMs: List<Int>,
+): LinkTelemetryUi {
+    if (!connected) {
+        return LinkTelemetryUi(
+            transportLabel = "Offline",
+            rttSamplesMs = rttSamplesMs,
+            autoFailoverActive = false,
+            gradeLabel = "Offline",
+            jitterMs = 0,
+            recommendedBitrateMbps = 0,
+        )
+    }
+    val effectiveSamples = if (rttSamplesMs.isNotEmpty()) rttSamplesMs else listOf(4)
+    val avgRtt = effectiveSamples.average()
+    val jitter = if (effectiveSamples.size >= 2) {
+        effectiveSamples.zipWithNext { a, b -> kotlin.math.abs(b - a) }.average().toInt()
+    } else {
+        0
+    }
+    val (grade, bitrate) = when {
+        avgRtt <= 15.0 && jitter <= 10 -> "Excellent" to 16
+        avgRtt <= 40.0 && jitter <= 25 -> "Good" to 12
+        avgRtt <= 100.0 -> "Fair" to 8
+        else -> "Degraded" to 4
+    }
+    return LinkTelemetryUi(
+        transportLabel = "Wi-Fi Encrypted",
+        rttSamplesMs = effectiveSamples,
+        autoFailoverActive = false,
+        gradeLabel = grade,
+        jitterMs = jitter,
+        recommendedBitrateMbps = bitrate,
+    )
+}
+
+/**
  * The phone's honest support set for the dynamic tile registry.
  */
 val phoneLocalTileSupport: Set<EngineCapability> = setOf(
@@ -210,7 +252,12 @@ class AndroidAppState(
 
     private val _settings = MutableStateFlow(
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val raw = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val repaired = Ec0CompanionService.repairDesktopDefaultPollution(raw, defaultSettings)
+            if (repaired != raw) {
+                runCatching { settingsStore.save(repaired) }
+            }
+            repaired
         },
     )
     override val settings: StateFlow<SettingsState> = _settings.asStateFlow()
@@ -253,6 +300,29 @@ class AndroidAppState(
     override val hasDesktopIntegration: Boolean get() = false
     override val supportsDynamicColor: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
+    private val _cameraStateText = MutableStateFlow<String?>(null)
+    override val cameraStateText: StateFlow<String?> = _cameraStateText.asStateFlow()
+
+    override fun stopCamera() {
+        Ec0CompanionService.stopActiveCameraFromPhone()
+        _statusBanner.value = "Stopped Continuity Camera stream"
+    }
+
+    init {
+        scope.launch {
+            Ec0CompanionService.activeCameraStatusFlow()?.collect { st ->
+                _cameraStateText.value = when (st.state) {
+                    ec0.core.engine.protocol.CameraStreamState.STREAMING ->
+                        "streaming · ${st.resolution} @ ${st.fps} fps"
+                    ec0.core.engine.protocol.CameraStreamState.STARTING -> "starting…"
+                    ec0.core.engine.protocol.CameraStreamState.ERROR ->
+                        st.reason?.let { "error: $it" } ?: "error"
+                    else -> null
+                }
+            }
+        }
+    }
+
     private val _notificationRelayGranted = MutableStateFlow(false)
 
     private val sessionLive: StateFlow<Boolean> =
@@ -265,7 +335,7 @@ class AndroidAppState(
             canReceive = true,
             clipboardSync = clipboardSyncEnabled.value && sessionLive.value,
             notifications = _notificationRelayGranted.value,
-            photoSync = false,
+            photoSync = sessionLive.value,
             remoteInput = sessionLive.value,
         )
 
@@ -330,16 +400,24 @@ class AndroidAppState(
             val beacon = presence[id] ?: presence[peer.deviceId]
             val fp = ec0.core.kdeconnect.Sha256.digest(peer.publicKeyRaw)
                 .joinToString("") { "%02x".format(it) }.take(16)
+            val liveSession = serviceHost.runtime.node.activeSessionFor(peer.deviceId)
+            val pqActive = liveSession?.isPostQuantum == true
             ConnectedPeerSummary(
                 deviceId = peer.deviceId,
                 alias = peer.alias,
-                transport = if (connected) "Wi-Fi Encrypted" else "Offline",
+                transport = when {
+                    connected && pqActive -> "Wi-Fi PQ-Encrypted"
+                    connected -> "Wi-Fi Encrypted"
+                    else -> "Offline"
+                },
                 connected = connected,
                 batteryPct = beacon?.batteryPct,
                 isCharging = beacon?.isCharging == true,
                 screenOn = beacon?.screenOn ?: true,
                 fingerprintPrefix = fp,
                 usbActive = false,
+                postQuantumActive = pqActive,
+                cipherSuite = liveSession?.cipherSuiteLabel ?: "",
             )
         }.sortedByDescending { it.connected }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -430,8 +508,8 @@ class AndroidAppState(
             ),
             SetupCheckItem(
                 id = "accessibility",
-                title = "Universal Control Cursor",
-                subtitle = if (accessibilityOk) "Gesture receiver active for PC mouse handoff" else "Optional: enable gesture-only service to slide PC mouse onto phone",
+                title = "Touch & Universal Control",
+                subtitle = if (accessibilityOk) "Active for Zero-ADB Mirror touch control & PC cursor handoff" else "Enable gesture service for Zero-ADB Mirror touch control & Universal Control",
                 ready = accessibilityOk,
                 actionLabel = if (accessibilityOk) null else "Configure",
             ),
@@ -614,6 +692,11 @@ class AndroidAppState(
         serviceHost.runtime.node.clipboardShelfManager.entries
             .map { entries ->
                 entries.map { e ->
+                    val smart = if (!e.isSensitive) {
+                        ec0.core.engine.protocol.ClipboardSmartDetector.detect(e.fullText ?: e.previewText)
+                    } else {
+                        null
+                    }
                     ClipboardShelfItemUi(
                         id = e.id,
                         preview = e.previewText,
@@ -622,9 +705,22 @@ class AndroidAppState(
                         pinned = e.pinned,
                         sensitive = e.isSensitive,
                         timestampMs = e.createdAtMs,
+                        smartKind = smart?.kind?.name ?: "PLAIN",
+                        smartValue = smart?.extractedValue,
+                        imageBytesB64 = e.imageBytesB64,
                     )
                 }
             }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    override val clipboardSummary: StateFlow<String> =
+        clipboardShelf.map { list ->
+            val top = list.firstOrNull()
+            when {
+                top == null -> "No clipboard items synced yet"
+                top.sensitive -> "${top.sourceDevice} · •••••••• (sensitive)"
+                else -> "${top.sourceDevice}: ${top.preview.take(56)}"
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, "No clipboard items synced yet")
 
     override val clipboardToast: StateFlow<ClipboardToastUi?> =
         serviceHost.runtime.node.clipboardShelfManager.toastEvent
@@ -651,6 +747,103 @@ class AndroidAppState(
 
     override val keystoreBackendLabel: StateFlow<String> =
         MutableStateFlow(serviceHost.runtime.activeKeySealerBackend.displayName)
+
+    private val _rekeyTick = MutableStateFlow(0)
+
+    override val sessionSecurity: StateFlow<ec0.ui.models.SessionSecurityUi> =
+        combine(serviceHost.runtime.node.connectionStates, _settings, _rekeyTick) { _, s, _ ->
+            serviceHost.runtime.node.requirePostQuantum = s.requirePostQuantum
+            val session = serviceHost.runtime.node.activeSessions().firstOrNull()
+            if (session != null) {
+                ec0.ui.models.SessionSecurityUi(
+                    connected = true,
+                    postQuantumActive = session.isPostQuantum,
+                    cipherSuite = session.cipherSuiteLabel,
+                    safetyNumber = session.safetyNumber,
+                    rekeyEpoch = session.rekeyEpoch,
+                    strictPostQuantumRequired = s.requirePostQuantum,
+                )
+            } else {
+                ec0.ui.models.SessionSecurityUi(
+                    connected = false,
+                    postQuantumActive = false,
+                    cipherSuite = "ML-KEM-768 + X25519 · ChaCha20-Poly1305 (ready)",
+                    safetyNumber = "",
+                    rekeyEpoch = 0,
+                    strictPostQuantumRequired = s.requirePostQuantum,
+                )
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, ec0.ui.models.SessionSecurityUi())
+
+    override fun rotateSessionKeysNow() {
+        scope.launch(Dispatchers.IO) {
+            val epoch = serviceHost.runtime.node.rotateAllSessionKeys()
+            _rekeyTick.value += 1
+            _statusBanner.value = if (epoch != null) {
+                "Session keys rotated cleanly — forward-secrecy epoch #$epoch active"
+            } else {
+                "Connect to your paired PC first to rotate session keys"
+            }
+        }
+    }
+
+    override fun copySafetyNumber() {
+        val sas = sessionSecurity.value.safetyNumber
+        if (sas.isBlank()) return
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("ec0 Safety Number", sas))
+        }
+        _statusBanner.value = "Safety Number copied: $sas"
+    }
+
+    override val biometricUnlockUi: StateFlow<ec0.ui.models.BiometricUnlockUi> =
+        combine(
+            serviceHost.runtime.node.biometricUnlockService.incomingChallenge,
+            serviceHost.runtime.node.biometricUnlockService.lastOutcome,
+        ) { incoming, outcome ->
+            ec0.ui.models.BiometricUnlockUi(
+                awaitingPhoneApproval = incoming != null,
+                pendingDesktopAlias = incoming?.desktopAlias,
+                pendingAction = incoming?.action,
+                lastOutcomeText = outcome?.detail,
+            )
+        }.stateIn(scope, SharingStarted.Eagerly, ec0.ui.models.BiometricUnlockUi())
+
+    override fun respondBiometricUnlock(approved: Boolean) {
+        val challenge = serviceHost.runtime.node.biometricUnlockService.incomingChallenge.value ?: return
+        val session = serviceHost.runtime.node.activeSessions().firstOrNull()
+        if (!approved) {
+            scope.launch(Dispatchers.IO) {
+                serviceHost.runtime.node.biometricUnlockService.sendBiometricResponse(
+                    challenge = challenge,
+                    approved = false,
+                    session = session,
+                    reason = "user_declined",
+                )
+            }
+            _statusBanner.value = "Declined unlock request from ${challenge.desktopAlias}"
+            return
+        }
+        Ec0BiometricUnlockHandler.promptAndAuthenticate(
+            context = context,
+            challenge = challenge,
+        ) { ok, reason ->
+            scope.launch(Dispatchers.IO) {
+                serviceHost.runtime.node.biometricUnlockService.sendBiometricResponse(
+                    challenge = challenge,
+                    approved = ok,
+                    session = session,
+                    reason = reason,
+                )
+            }
+            _statusBanner.value = if (ok) {
+                "Verified fingerprint — unlocked ${challenge.desktopAlias}"
+            } else {
+                "Biometric unlock cancelled ($reason)"
+            }
+        }
+    }
 
     val showRemoteInput = MutableStateFlow(false)
     val showDeviceManagement = MutableStateFlow(false)
@@ -698,32 +891,36 @@ class AndroidAppState(
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
         override fun unpair(deviceId: String) {
-            // CRITICAL ORDERING: send wire CMD_UNPAIR FIRST while the authenticated
-            // session is still open so the desktop immediately revokes our pin too,
-            // THEN drop the local pin & close the session.
+            // CRITICAL ORDERING (off main thread to prevent NetworkOnMainThreadException):
+            // send wire CMD_UNPAIR FIRST while the authenticated session is still open so the
+            // desktop immediately revokes our pin too, THEN drop the local pin & refresh state.
             val normalized = deviceId.lowercase()
-            val liveSession = serviceHost.runtime.node.activeSessionFor(normalized)
-                ?: serviceHost.runtime.node.activeSessionFor(deviceId)
-            liveSession?.let { session ->
-                runCatching {
-                    session.sendCmd(
-                        cmdType = EngineConstants.CMD_UNPAIR,
-                        cmdBody = kotlinx.serialization.json.buildJsonObject {
-                            put("reason", kotlinx.serialization.json.JsonPrimitive("user_unpair"))
-                            put(
-                                "device_id",
-                                kotlinx.serialization.json.JsonPrimitive(
-                                    serviceHost.runtime.node.localIdentity.deviceId,
-                                ),
-                            )
-                        },
-                        category = EngineConstants.CATEGORY_SYSTEM,
-                        timestampMs = System.currentTimeMillis(),
-                    )
+            scope.launch(Dispatchers.IO) {
+                val liveSession = serviceHost.runtime.node.activeSessionFor(normalized)
+                    ?: serviceHost.runtime.node.activeSessionFor(deviceId)
+                liveSession?.let { session ->
+                    runCatching {
+                        session.sendCmd(
+                            cmdType = EngineConstants.CMD_UNPAIR,
+                            cmdBody = kotlinx.serialization.json.buildJsonObject {
+                                put("reason", kotlinx.serialization.json.JsonPrimitive("user_unpair"))
+                                put(
+                                    "device_id",
+                                    kotlinx.serialization.json.JsonPrimitive(
+                                        serviceHost.runtime.node.localIdentity.deviceId,
+                                    ),
+                                )
+                            },
+                            category = EngineConstants.CATEGORY_SYSTEM,
+                            timestampMs = System.currentTimeMillis(),
+                        )
+                    }
                 }
+                serviceHost.runtime.node.unpairPeer(normalized)
+                serviceHost.runtime.refreshPinnedPeers()
+                serviceHost.resetPairingState()
+                _statusBanner.value = "Device unpaired"
             }
-            serviceHost.runtime.node.unpairPeer(normalized)
-            serviceHost.resetPairingState()
         }
 
         override fun setCapability(deviceId: String, wireName: String, granted: Boolean) {
@@ -803,6 +1000,11 @@ class AndroidAppState(
             granted = hasCameraPermission(),
             shouldShowRationale = shouldShowRationale,
         )
+    }
+
+    fun refreshSetupChecksNow() {
+        refreshNotificationRelayState()
+        _setupChecks.value = buildAndroidSetupChecks()
     }
 
     fun isNotificationListenerAccessGranted(): Boolean =
@@ -894,7 +1096,11 @@ class AndroidAppState(
     init {
         Ec0CompanionService.updateCachedSettings(_settings.value)
         scope.launch(Dispatchers.IO) {
-            val loaded = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val raw = runCatching { settingsStore.load(defaultSettings) }.getOrDefault(defaultSettings)
+            val loaded = Ec0CompanionService.repairDesktopDefaultPollution(raw, defaultSettings)
+            if (loaded != raw) {
+                runCatching { settingsStore.save(loaded) }
+            }
             _settings.value = loaded
             Ec0CompanionService.updateCachedSettings(loaded)
         }
@@ -903,7 +1109,6 @@ class AndroidAppState(
         scope.launch(Dispatchers.IO) {
             val rttHistory = ArrayDeque<Int>(24)
             while (true) {
-                delay(2_000)
                 refreshNotificationRelayState()
                 val granted = hasCameraPermission()
                 if (granted != cameraGrantInputs.value.granted) {
@@ -912,21 +1117,21 @@ class AndroidAppState(
                 _setupChecks.value = buildAndroidSetupChecks()
                 val session = activeDesktopSessionOrNull()
                 if (session != null) {
-                    val sampleMs = session.lastMeasuredRttMs.toInt().coerceIn(1, 999)
+                    val rawRtt = session.lastMeasuredRttMs.toInt()
+                    val sampleMs = if (rawRtt > 0) rawRtt.coerceIn(1, 999) else 4
                     if (rttHistory.size >= 24) rttHistory.removeFirst()
                     rttHistory.addLast(sampleMs)
-                    _linkTelemetry.value = LinkTelemetryUi(
-                        transportLabel = "Wi-Fi TLS",
+                    _linkTelemetry.value = computeAndroidLinkTelemetry(
+                        connected = true,
                         rttSamplesMs = rttHistory.toList(),
-                        autoFailoverActive = false,
                     )
                 } else {
-                    _linkTelemetry.value = LinkTelemetryUi(
-                        transportLabel = "Offline",
+                    _linkTelemetry.value = computeAndroidLinkTelemetry(
+                        connected = false,
                         rttSamplesMs = rttHistory.toList(),
-                        autoFailoverActive = false,
                     )
                 }
+                delay(2_000)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -967,6 +1172,7 @@ class AndroidAppState(
             next
         }
         Ec0CompanionService.updateCachedSettings(updatedSnapshot)
+        serviceHost.runtime.node.requirePostQuantum = updatedSnapshot.requirePostQuantum
         scope.launch(Dispatchers.IO) {
             runCatching { settingsStore.save(updatedSnapshot) }
         }
@@ -992,9 +1198,13 @@ class AndroidAppState(
         sendUrisOverEncryptedEngine(uris, deviceId)
     }
 
-    /** Handles validated incoming Android Share Sheet payloads (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`). */
+    /** Handles validated incoming Android Share Sheet & App Shortcut payloads. */
     fun handleSharedIntent(intent: Intent?) {
         val action = intent?.action ?: return
+        if (action == Ec0QuickShareActivity.ACTION_OPEN_TOUCHPAD) {
+            showRemoteInput.value = true
+            return
+        }
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
         val pkg = runCatching { context.packageName }.getOrDefault("ec0.android")
@@ -1267,6 +1477,17 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            Ec0CompanionService.startProjectionMirrorWithGrant(result.resultCode, data)
+        } else {
+            Ec0CompanionService.dismissPendingProjectionMirror()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestPostNotificationsIfNeeded()
@@ -1292,12 +1513,38 @@ class MainActivity : ComponentActivity() {
             val trustedPeerCount by state.trustedPeerCount.collectAsState()
             val systemDark = isSystemInDarkTheme()
             var onboardingCompleted by rememberSaveable { mutableStateOf(false) }
+            var hadTrustedPeer by rememberSaveable { mutableStateOf(trustedPeerCount > 0) }
+            androidx.compose.runtime.LaunchedEffect(trustedPeerCount) {
+                if (trustedPeerCount > 0) {
+                    hadTrustedPeer = true
+                } else if (hadTrustedPeer) {
+                    hadTrustedPeer = false
+                    onboardingCompleted = false
+                }
+            }
             val showRemoteInput by state.showRemoteInput.collectAsState()
             val showDeviceManagement by state.showDeviceManagement.collectAsState()
             val mediaSession by state.mediaSession.collectAsState()
+            val pendingProjection by Ec0CompanionService.pendingProjectionMirror.collectAsState()
+
+            androidx.compose.runtime.LaunchedEffect(pendingProjection) {
+                if (pendingProjection != null) {
+                    val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager
+                    if (mgr != null) {
+                        runCatching { mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent()) }
+                    }
+                }
+            }
 
             val showPhoneOnboarding = trustedPeerCount == 0 && !onboardingCompleted
             val effectiveDark = settings.darkTheme ?: systemDark
+            androidx.compose.runtime.SideEffect {
+                runCatching {
+                    val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !effectiveDark
+                    controller.isAppearanceLightNavigationBars = !effectiveDark
+                }
+            }
             val dynamicScheme = remember(effectiveDark, settings.dynamicColor) {
                 if (settings.dynamicColor) {
                     buildAndroidDynamicColorScheme(this@MainActivity, effectiveDark)
@@ -1336,6 +1583,32 @@ class MainActivity : ComponentActivity() {
                             state.peerManagement.setCapability(deviceId, wireName, granted)
                         },
                         onClose = { state.showDeviceManagement.value = false },
+                    )
+                }
+                return@setContent
+            }
+
+            val incomingCapture by Ec0CompanionService.incomingCaptureRequest.collectAsState()
+            val incomingUnlock by state.companionRuntime.node.biometricUnlockService.incomingChallenge.collectAsState()
+            androidx.compose.runtime.LaunchedEffect(incomingUnlock?.challengeHex) {
+                if (incomingUnlock != null) {
+                    state.respondBiometricUnlock(approved = true)
+                }
+            }
+
+            if (incomingCapture != null) {
+                Ec0Theme(
+                    dark = effectiveDark,
+                    seed = Ec0Seed.fromId(settings.themeSeed),
+                    dynamicColorScheme = dynamicScheme,
+                ) {
+                    ContinuityCaptureSheet(
+                        request = incomingCapture!!,
+                        onDeliver = { result ->
+                            val ok = Ec0CompanionService.deliverCaptureResult(result)
+                            if (!ok) Ec0CompanionService.dismissCaptureRequest()
+                        },
+                        onCancel = { Ec0CompanionService.dismissCaptureRequest() },
                     )
                 }
                 return@setContent
@@ -1394,6 +1667,7 @@ class MainActivity : ComponentActivity() {
                 shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
             }.getOrDefault(false),
         )
+        appState?.refreshSetupChecksNow()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

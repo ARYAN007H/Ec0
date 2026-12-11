@@ -4,6 +4,7 @@ runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.openjdk17
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: ec0
 finish-args:
   - --share=network
@@ -11,15 +12,29 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --socket=pulseaudio
+  - --talk-name=org.freedesktop.portal.Desktop
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.mpris.MediaPlayer2.*
   - --filesystem=xdg-download
+  - --filesystem=~/Ec0-Phone-Root:create
 modules:
-  - name: ec0-desktop
+  - name: ec0-hybrid-desktop
     buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/openjdk17/bin:/usr/lib/sdk/rust-stable/bin
     build-commands:
-      - install -Dm755 AppRun /app/bin/ec0
+      - cargo build --locked --release --manifest-path rust-core/Cargo.toml -p ec0-ffi -p ec0-daemon -p ec0-relay
+      - mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64
+      - cp rust-core/target/release/libec0_core.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
+      - cp rust-core/target/release/ec0d desktop/resources/linux-x64/ec0d
+      - chmod +x desktop/resources/linux-x64/ec0d
+      - gradle :desktop:createReleaseDistributable --no-daemon
+      - mkdir -p /app/lib/ec0 /app/bin
+      - cp -a desktop/build/compose/binaries/main-release/app/ec0/. /app/lib/ec0/
+      - ln -s /app/lib/ec0/bin/ec0 /app/bin/ec0
+      - install -Dm755 rust-core/target/release/ec0d /app/bin/ec0d
+      - install -Dm755 rust-core/target/release/ec0-relay /app/bin/ec0-relay
       - install -Dm644 packaging/systemd/ec0d.service /app/share/systemd/user/ec0d.service
     sources:
       - type: dir

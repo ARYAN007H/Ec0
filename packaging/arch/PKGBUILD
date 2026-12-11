@@ -1,10 +1,10 @@
-# Maintainer: ec0 contributors
+# Maintainer: ARYAN007H <ARYAN007H@users.noreply.github.com>
 pkgname=ec0-desktop
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Unified cross-device Linux + Android Continuity ecosystem (encrypted ChaCha20-Poly1305)"
+pkgdesc="Post-quantum encrypted Android + Linux Continuity ecosystem (Hybrid Rust core + Compose UI)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/ec0-app/ec0"
+url="https://github.com/ARYAN007H/Ec0"
 license=('GPL-3.0-only')
 depends=('java-runtime>=17' 'libsecret' 'pipewire-pulse')
 optdepends=(
@@ -14,16 +14,29 @@ optdepends=(
   'ffmpeg: Continuity Camera studio effects & Sidecar display'
   'playerctl: MPRIS media handoff & call auto-ducking'
 )
-makedepends=('jdk17-openjdk' 'gradle')
+makedepends=('jdk17-openjdk' 'gradle' 'rust' 'cargo')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
 
 build() {
-  gradle :desktop:createDistributable --no-daemon
+  cd "Ec0-${pkgver}"
+  cargo build --locked --release --manifest-path rust-core/Cargo.toml -p ec0-ffi -p ec0-daemon -p ec0-relay
+  mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64
+  cp rust-core/target/release/libec0_core.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
+  cp rust-core/target/release/ec0d desktop/resources/linux-x64/ec0d
+  chmod +x desktop/resources/linux-x64/ec0d
+  EC0_REQUIRE_NATIVE_RUST=1 gradle :desktop:createReleaseDistributable --no-daemon
 }
 
 package() {
-  install -dm755 "$pkgdir/usr/lib/ec0"
-  install -dm755 "$pkgdir/usr/bin"
+  cd "Ec0-${pkgver}"
+  install -dm755 "$pkgdir/usr/lib/ec0" "$pkgdir/usr/bin"
+  cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$pkgdir/usr/lib/ec0/"
+  ln -s /usr/lib/ec0/bin/ec0 "$pkgdir/usr/bin/ec0"
+  install -Dm755 rust-core/target/release/ec0d "$pkgdir/usr/bin/ec0d"
+  install -Dm755 rust-core/target/release/ec0-relay "$pkgdir/usr/bin/ec0-relay"
   install -Dm644 packaging/udev/99-ec0-uinput.rules "$pkgdir/usr/lib/udev/rules.d/99-ec0-uinput.rules"
   install -Dm644 packaging/systemd/ec0d.service "$pkgdir/usr/lib/systemd/user/ec0d.service"
+  install -Dm644 packaging/systemd/ec0-relay.service "$pkgdir/usr/lib/systemd/system/ec0-relay.service"
   install -Dm755 browser-extension/ec0-native-messaging-host.py "$pkgdir/usr/lib/ec0/ec0-native-messaging-host.py"
 }

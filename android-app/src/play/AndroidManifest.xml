@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Google Play distribution flavor strips restricted SMS and All-Files permissions
+         so the signed .aab complies with Google Play Sensitive Permissions policy while
+         preserving Post-Quantum LAN/Relay sync, clipboard, notifications, media, camera,
+         and scoped storage file transfers. Full SMS + VFS remain in the direct/F-Droid APK. -->
+    <uses-permission
+        android:name="android.permission.READ_SMS"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.SEND_SMS"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:node="remove" />
+
+</manifest>

@@ -232,6 +232,11 @@ class ClipboardShelfManager(
             textContent != null -> textContent.replace('\n', ' ').trim().take(120)
             else -> "${item.mime} (${item.bytes.size} bytes)"
         }
+        val imageB64 = if (item.mime.startsWith("image/", ignoreCase = true) && !item.isSensitive && item.bytes.size <= MAX_INLINE_IMAGE_PREVIEW_BYTES) {
+            runCatching { java.util.Base64.getEncoder().encodeToString(item.bytes) }.getOrNull()
+        } else {
+            null
+        }
         val existing = items.firstOrNull { it.sha256Hex == item.sha256Hex }
         val entry = ClipboardShelfEntry(
             id = existing?.id ?: "clip_${item.sha256Hex.take(12)}_$now",
@@ -245,6 +250,7 @@ class ClipboardShelfManager(
             pinned = existing?.pinned == true && !item.isSensitive,
             createdAtMs = now,
             expiresAtMs = if (item.isSensitive) now + sensitiveTtlMs else null,
+            imageBytesB64 = imageB64,
         )
         items.removeAll { it.sha256Hex == item.sha256Hex }
         items.add(0, entry)
@@ -331,5 +337,6 @@ class ClipboardShelfManager(
 
     companion object {
         const val MAX_STORED_TEXT_CHARS: Int = 32_768
+        const val MAX_INLINE_IMAGE_PREVIEW_BYTES: Int = 512 * 1024
     }
 }

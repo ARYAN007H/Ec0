@@ -330,6 +330,13 @@ class CamDroidStreamReceiver(
         }
         try {
             val handle = sinkLauncher.launch(buildFfmpegArgv(config))
+            if (!handle.isAlive) {
+                val diag = handle.lastDiagnosticOutput()?.let { " ($it)" }.orEmpty()
+                runCatching { handle.close() }
+                return failLocked(
+                    "ffmpeg v4l2 sink exited immediately (code ${handle.exitCode()})$diag — verify $v4l2DevicePath is writable",
+                )
+            }
             synchronized(lock) {
                 synchronized(sinkWriteLock) {
                     if (config.codec.equals("h264", ignoreCase = true)) {
@@ -361,26 +368,52 @@ class CamDroidStreamReceiver(
     /**
      * Hot-restarts ONLY the local ffmpeg v4l2 sink (keeping the phone TCP media socket open)
      * so Studio Effects (Center Stage / Portrait Blur / Desk View) apply live in OBS.
+     *
+     * CRITICAL: `v4l2loopback` allows only ONE active producer fd on `/dev/video10` at a time.
+     * The previous `ffmpeg` process MUST be closed BEFORE launching the replacement, otherwise
+     * the replacement fails immediately with `EBUSY` and freezes the webcam feed.
      */
+    @Volatile
+    private var awaitingFreshKeyframe: Boolean = false
+
+    @Volatile
+    private var skippedWhileAwaitingKeyframe: Int = 0
+
     fun reconfigureSinkForEffects(): Boolean = synchronized(lock) {
         if (sessionEnded.get()) return false
         val config = receivedConfig.get() ?: return false
+        val isH264 = config.codec.equals("h264", ignoreCase = true)
+        val previous = synchronized(sinkWriteLock) {
+            val prev = sink
+            sink = null
+            if (isH264) {
+                // Never replay a stale pre-toggle keyframe into a brand-new ffmpeg decoder
+                // while inbound P-frames reference later intermediate frames — that causes
+                // smeared green macroblock stripes! Demand a fresh IDR from the phone instead.
+                lastH264Keyframe = null
+                awaitingFreshKeyframe = true
+                skippedWhileAwaitingKeyframe = 0
+            }
+            prev
+        }
+        runCatching { previous?.close() }
+        // Give the kernel v4l2loopback driver a brief window to release the writer fd.
+        if (previous != null) {
+            runCatching { Thread.sleep(120L) }
+        }
+        if (sessionEnded.get()) return false
         return try {
             val replacement = sinkLauncher.launch(buildFfmpegArgv(config, effectsProvider()))
-            val previous = synchronized(sinkWriteLock) {
-                if (config.codec.equals("h264", ignoreCase = true)) {
-                    lastH264Keyframe?.let { cachedKey ->
-                        runCatching {
-                            replacement.stdin.write(cachedKey)
-                            replacement.stdin.flush()
-                        }
-                    }
-                }
-                val prev = sink
-                sink = replacement
-                prev
+            if (!replacement.isAlive) {
+                runCatching { replacement.close() }
+                return false
             }
-            runCatching { previous?.close() }
+            synchronized(sinkWriteLock) {
+                sink = replacement
+            }
+            if (isH264) {
+                sendControl(CamDroidControlCommand.RequestKeyframe)
+            }
             true
         } catch (_: Exception) {
             false
@@ -391,8 +424,10 @@ class CamDroidStreamReceiver(
      * Builds the strict allowlisted ffmpeg pipeline for either hardware H.264
      * Annex-B (`-f h264`) or MJPEG (`-f mjpeg`) piped into `v4l2loopback`.
      *
-     * Always enforces even output dimensions and explicit `format=yuyv422` so
-     * OBS / Chrome / Zoom never receive dark/misaligned frames on v4l2loopback.
+     * Locks constant even output dimensions (`targetW x targetH`, aspect-preserved
+     * with black pillarbox/letterbox padding) and explicit `format=yuyv422` so OBS /
+     * Chrome / Zoom NEVER encounter a YUYV stride mismatch (horizontal green stripes)
+     * when toggling Center Stage, Desk View, Portrait Blur, or flipping front/rear lenses.
      */
     fun buildFfmpegArgv(
         config: CamDroidStreamConfig,
@@ -403,11 +438,23 @@ class CamDroidStreamReceiver(
             else -> "mjpeg"
         }
         val safeFps = config.fps.coerceIn(1, 60)
-        val studioFilters = CameraStudioEffectsController().buildStudioVideoFilterChain(effects)
+        // Lock constant landscape/stream dimensions so v4l2loopback stride never changes mid-session.
+        val lockedW = (config.width.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
+        val lockedH = (config.height.coerceIn(240, 2160) and 1.inv()).coerceAtLeast(240)
+        val studioFilters = CameraStudioEffectsController().buildStudioVideoFilterChain(
+            effects = effects,
+            targetWidth = lockedW,
+            targetHeight = lockedH,
+        )
         val filterChain = buildList {
             addAll(studioFilters)
-            // Guarantee even width/height & clean YUYV 4:2:2 conversion for v4l2loopback
-            add("scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=fast_bilinear")
+            // Always normalize to constant lockedW x lockedH (even dimensions) + clean YUYV 4:2:2
+            // without duplicating scale/pad when studioFilters already locked target dimensions.
+            val alreadyScaled = studioFilters.any { it.startsWith("scale=$lockedW:$lockedH") }
+            if (!alreadyScaled) {
+                add("scale=$lockedW:$lockedH:force_original_aspect_ratio=decrease:flags=fast_bilinear")
+                add("pad=$lockedW:$lockedH:(ow-iw)/2:(oh-ih)/2")
+            }
             add("format=yuyv422")
         }.joinToString(",")
 
@@ -419,6 +466,8 @@ class CamDroidStreamReceiver(
             add("-flags"); add("low_delay")
             add("-use_wallclock_as_timestamps"); add("1")
             if (safeInputFormat == "h264") {
+                add("-probesize"); add("32")
+                add("-analyzeduration"); add("0")
                 when (effects.hwDecodePreference) {
                     "vaapi" -> {
                         add("-hwaccel"); add("vaapi")
@@ -495,8 +544,13 @@ class CamDroidStreamReceiver(
         val isH264 = cfg?.codec?.equals("h264", ignoreCase = true) == true
         var failureReason: String? = null
         synchronized(sinkWriteLock) {
-            if (isH264 && CamDroidStreamServer.isAnnexBKeyOrConfig(packet.payload)) {
+            val isKeyOrConfig = isH264 && CamDroidStreamServer.isAnnexBKeyOrConfig(packet.payload)
+            if (isKeyOrConfig) {
                 lastH264Keyframe = packet.payload
+                if (awaitingFreshKeyframe) {
+                    awaitingFreshKeyframe = false
+                    skippedWhileAwaitingKeyframe = 0
+                }
             }
             val activeSink = sink // volatile read — MUST NOT take [lock] (see field doc)
             if (activeSink == null || cfg == null) {
@@ -504,6 +558,18 @@ class CamDroidStreamReceiver(
                 framesDropped.incrementAndGet()
                 update { it.copy(framesDropped = it.framesDropped + 1) }
                 return
+            }
+            if (isH264 && awaitingFreshKeyframe) {
+                // Drop stale inter-frames after an effects hot-reload until the fresh IDR arrives
+                // (bounded at 45 frames ≈ 1.5s fallback if a third-party peer ignores RequestKeyframe).
+                if (skippedWhileAwaitingKeyframe < 45) {
+                    skippedWhileAwaitingKeyframe++
+                    framesDropped.incrementAndGet()
+                    update { it.copy(framesDropped = it.framesDropped + 1) }
+                    return
+                }
+                awaitingFreshKeyframe = false
+                skippedWhileAwaitingKeyframe = 0
             }
             if (!activeSink.isAlive) {
                 val diag = activeSink.lastDiagnosticOutput()?.let { " ($it)" }.orEmpty()

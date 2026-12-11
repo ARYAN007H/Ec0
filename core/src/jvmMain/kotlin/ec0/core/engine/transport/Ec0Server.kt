@@ -32,6 +32,9 @@ class Ec0Server(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onSessionAuthenticated: (Ec0Session) -> Unit = {},
     private val onHandshakeError: ( Throwable) -> Unit = {},
+    private val postQuantumModeProvider: () -> ec0.core.engine.crypto.PostQuantumMode = {
+        ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED
+    },
 ) : Closeable {
 
     private var serverSocket: ServerSocket? = null
@@ -48,6 +51,8 @@ class Ec0Server(
      * session tracking already scopes everything.
      */
     private val handshakePermits = java.util.concurrent.Semaphore(32)
+    private val perIpPreAuthCounts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    private val maxPreAuthPerIp: Int = 4
 
     val boundPort: Int
         get() = serverSocket?.localPort ?: bindPort
@@ -105,8 +110,18 @@ class Ec0Server(
     }
 
     private fun handleConnection(socket: Socket) {
+        val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
+        val ipCounter = perIpPreAuthCounts.computeIfAbsent(remoteIp) { java.util.concurrent.atomic.AtomicInteger(0) }
+        if (ipCounter.incrementAndGet() > maxPreAuthPerIp) {
+            ipCounter.decrementAndGet()
+            runCatching { socket.close() }
+            activeSockets.remove(socket)
+            onHandshakeError(java.io.IOException("per-IP handshake concurrency bound reached for $remoteIp"))
+            return
+        }
         val acquired = handshakePermits.tryAcquire()
         if (!acquired) {
+            if (ipCounter.decrementAndGet() <= 0) perIpPreAuthCounts.remove(remoteIp, ipCounter)
             runCatching { socket.close() }
             activeSockets.remove(socket)
             onHandshakeError(java.io.IOException("handshake concurrency bound reached; closing connection"))
@@ -133,6 +148,7 @@ class Ec0Server(
                 pairingCoordinator = pairingCoordinator,
                 offlineDeduplicator = offlineDeduplicator,
                 nowMs = nowMs,
+                postQuantumMode = postQuantumModeProvider(),
             )
             session.startPingLoop(pingIntervalMs)
             onSessionAuthenticated(session)
@@ -144,6 +160,9 @@ class Ec0Server(
             // Handshake ended: on success the authenticated session owns the
             // socket from here; on failure it was closed above.
             handshakePermits.release()
+            if (ipCounter.decrementAndGet() <= 0) {
+                perIpPreAuthCounts.remove(remoteIp, ipCounter)
+            }
         }
     }
 

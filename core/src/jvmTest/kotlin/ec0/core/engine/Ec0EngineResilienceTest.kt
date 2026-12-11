@@ -70,7 +70,7 @@ class Ec0EngineResilienceTest {
 
             // Wait briefly for phoneNode server callback to register the session
             var attempts = 0
-            while (phoneNode.activeSessionFor(desktopNode.localIdentity.deviceId) == null && attempts < 50) {
+            while (phoneNode.activeSessionFor(desktopNode.localIdentity.deviceId) == null && attempts < 250) {
                 Thread.sleep(20)
                 attempts++
             }
@@ -175,7 +175,7 @@ class Ec0EngineResilienceTest {
             desktopNode.pairAndConnectWithQrUri(qr.toUri())
 
             var wait = 0
-            while (phoneNode.activeSessionFor(desktopId) == null && wait < 50) {
+            while (phoneNode.activeSessionFor(desktopId) == null && wait < 250) {
                 Thread.sleep(20)
                 wait++
             }

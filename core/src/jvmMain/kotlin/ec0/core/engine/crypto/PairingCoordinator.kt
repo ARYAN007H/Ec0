@@ -63,6 +63,7 @@ data class PinnedPeer(
 interface PinStore {
     fun get(deviceId: String): PinnedPeer?
     fun all(): List<PinnedPeer>
+    fun allowsAutoTofu(): Boolean = true
     fun verifyOrPin(
         deviceId: String,
         publicKeyRaw: ByteArray,
@@ -80,6 +81,8 @@ class InMemoryPinStore(
     private val peers = ConcurrentHashMap<String, PinnedPeer>()
 
     override fun get(deviceId: String): PinnedPeer? = peers[deviceId]
+
+    override fun allowsAutoTofu(): Boolean = allowAutoTofuOnUnknownPeer
 
     override fun all(): List<PinnedPeer> = peers.values.sortedBy { it.alias }
 
@@ -210,20 +213,38 @@ class PairingCoordinator(
     }
 
     /**
-     * Responder side: authorizes an incoming `CLIENT_HELLO` by checking either:
-     *  1. A valid, un-expired, single-use ephemeral-bound `pairing_proof` (which consumes
-     *     the QR nonce and pins the Initiator as [TrustLevel.TRUSTED_QR]), OR
-     *  2. The existing [pinStore] policy ([TrustLevel.TOFU_PINNED]).
+     * Two-phase Responder authorization (prevents pin-poisoning / QR token burn before proof
+     * of Ed25519 private-key possession):
+     *  - Phase 1 (called on `CLIENT_HELLO`): validates the QR `pairing_proof` OR verifies the
+     *    peer is permitted by [pinStore] without mutating [pinStore] or consuming the QR token.
+     *  - Phase 2 (returned lambda, called ONLY after `CLIENT_AUTH` Ed25519 signature verifies):
+     *    atomically consumes the single-use QR token and commits the peer pin.
      */
-    fun authorizeIncomingClientHello(
+    fun prepareIncomingClientHello(
         clientDeviceId: String,
         ikPubRaw32: ByteArray,
         epkIRaw32: ByteArray,
         clientAlias: String,
         pairingProofHex: String?,
         nowMs: Long = System.currentTimeMillis(),
-    ): PinnedPeer {
+    ): () -> PinnedPeer {
         purgeExpiredTokens(nowMs)
+        if (ikPubRaw32.size != EngineConstants.ED25519_KEY_BYTES ||
+            !EngineIdentity.verifyDeviceId(clientDeviceId, ikPubRaw32)
+        ) {
+            throw KeyMismatchException(
+                deviceId = clientDeviceId,
+                message = "Presented Ed25519 public key does not match claimed deviceId '$clientDeviceId'",
+            )
+        }
+        val existing = pinStore.get(clientDeviceId)
+        if (existing != null && !EngineEncoding.constantTimeEquals(existing.publicKeyRaw, ikPubRaw32)) {
+            throw KeyMismatchException(
+                deviceId = clientDeviceId,
+                message = "Pinned Ed25519 key mismatch for deviceId '$clientDeviceId'",
+            )
+        }
+
         if (pairingProofHex != null) {
             val matchedHex = activeTokens.entries.firstOrNull { (_, token) ->
                 EngineIdentity.verifyPairingProof(
@@ -237,29 +258,65 @@ class PairingCoordinator(
                 ?: throw HandshakeSecurityException(
                     "Invalid or expired ephemeral-bound QR pairing_proof from '$clientDeviceId'",
                 )
-            // Single-use: consume the QR token immediately
-            activeTokens.remove(matchedHex)
-            val pinned = pinStore.verifyOrPin(
+            return {
+                val removed = activeTokens.remove(matchedHex)
+                    ?: throw HandshakeSecurityException(
+                        "QR pairing token already consumed or expired before CLIENT_AUTH for '$clientDeviceId'",
+                    )
+                if (nowMs - removed.createdAtMs > qrNonceTtlMs) {
+                    throw HandshakeSecurityException("QR pairing token expired before CLIENT_AUTH")
+                }
+                val pinned = pinStore.verifyOrPin(
+                    deviceId = clientDeviceId,
+                    publicKeyRaw = ikPubRaw32,
+                    alias = clientAlias,
+                    trustLevel = TrustLevel.TRUSTED_QR,
+                    nowMs = nowMs,
+                )
+                pairingLog.info(
+                    "Paired incoming peer after CLIENT_AUTH verification: alias=$clientAlias deviceId=$clientDeviceId trust=TRUSTED_QR",
+                )
+                pinned
+            }
+        }
+
+        // No QR proof: reject immediately if peer is not already pinned and TOFU is disabled
+        if (existing == null && !pinStore.allowsAutoTofu()) {
+            throw HandshakeSecurityException(
+                "Unknown peer '$clientDeviceId' rejected (QR pairing required)",
+            )
+        }
+        return {
+            pinStore.verifyOrPin(
                 deviceId = clientDeviceId,
                 publicKeyRaw = ikPubRaw32,
                 alias = clientAlias,
-                trustLevel = TrustLevel.TRUSTED_QR,
+                trustLevel = TrustLevel.TOFU_PINNED,
                 nowMs = nowMs,
             )
-            pairingLog.info(
-                "Paired incoming peer: alias=$clientAlias deviceId=$clientDeviceId trust=TRUSTED_QR",
-            )
-            return pinned
         }
-
-        return pinStore.verifyOrPin(
-            deviceId = clientDeviceId,
-            publicKeyRaw = ikPubRaw32,
-            alias = clientAlias,
-            trustLevel = TrustLevel.TOFU_PINNED,
-            nowMs = nowMs,
-        )
     }
+
+    /**
+     * Responder side: authorizes an incoming `CLIENT_HELLO` immediately (legacy single-step
+     * entrypoint preserved for existing unit tests). New session paths should prefer
+     * [prepareIncomingClientHello] so pins commit only after `CLIENT_AUTH` Ed25519 verification.
+     */
+    fun authorizeIncomingClientHello(
+        clientDeviceId: String,
+        ikPubRaw32: ByteArray,
+        epkIRaw32: ByteArray,
+        clientAlias: String,
+        pairingProofHex: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): PinnedPeer = prepareIncomingClientHello(
+        clientDeviceId = clientDeviceId,
+        ikPubRaw32 = ikPubRaw32,
+        epkIRaw32 = epkIRaw32,
+        clientAlias = clientAlias,
+        pairingProofHex = pairingProofHex,
+        nowMs = nowMs,
+    ).invoke()
 
     private fun purgeExpiredTokens(nowMs: Long) {
         val iter = activeTokens.entries.iterator()

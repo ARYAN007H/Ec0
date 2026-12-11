@@ -60,6 +60,11 @@ object PiiRedactor {
     )
     private val emailRegex = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
     private val ipv4Regex = Regex("""\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b""")
+    private val ipv6Regex = Regex(
+        """\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}\b""",
+    )
+    private val wifiFieldRegex = Regex("""(?i)((?:ssid|passphrase|psk)[=:\s"']+)[^\s"',;}{]+""")
+    private val homePathRegex = Regex("""(/home/|/Users/)([A-Za-z0-9._\-]+)""")
     private val phoneRegex = Regex("""(?<!\w)\+?\d[\d\s\-()]{8,16}\d(?!\w)""")
     private val otpRegex = Regex("""(?i)\b(otp|code|verification|passcode|pin)(\s*(?:is|:|#)?\s*)(\d{4,8})\b""")
 
@@ -71,12 +76,15 @@ object PiiRedactor {
         out = tokenPatterns[2].replace(out) { "${it.groupValues[1]}[REDACTED_TOKEN]" }
         out = tokenPatterns[3].replace(out) { "${it.groupValues[1]}[REDACTED_SECRET]" }
         out = tokenPatterns[4].replace(out, "[REDACTED_HEX]")
+        out = wifiFieldRegex.replace(out) { "${it.groupValues[1]}[REDACTED_WIFI]" }
         out = emailRegex.replace(out, "[REDACTED_EMAIL]")
         out = otpRegex.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}[REDACTED_OTP]" }
         out = ipv4Regex.replace(out) { match ->
             val ip = match.value
             if (ip == "127.0.0.1" || ip == "224.0.0.251" || ip == "0.0.0.0") ip else "[REDACTED_IP]"
         }
+        out = ipv6Regex.replace(out, "[REDACTED_IPV6]")
+        out = homePathRegex.replace(out) { "${it.groupValues[1]}[USER]" }
         out = phoneRegex.replace(out, "[REDACTED_PHONE]")
         return out
     }

@@ -16,14 +16,36 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import ec0.core.engine.protocol.CursorHandoffCommand
 import ec0.core.engine.protocol.InputPointerEvent
 import ec0.core.engine.protocol.InputProtocol
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.ScreenEdge
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
+
+/**
+ * Pure-Kotlin coordinate converter for Zero-ADB touch injection (100% JVM unit-testable).
+ */
+object PhoneTouchMapper {
+    fun permilleToPixel(permille: Int, dimensionPx: Int): Float {
+        val safeDim = dimensionPx.coerceIn(1, 8192)
+        val clamped = permille.coerceIn(0, 1000)
+        return ((clamped / 1000f) * (safeDim - 1)).coerceIn(0f, (safeDim - 1).toFloat())
+    }
+}
 
 /**
  * Pure-Kotlin virtual cursor coordinate state machine (100% JVM unit-testable).
@@ -114,6 +136,9 @@ class VirtualCursorState(
 class Ec0UniversalControlAccessibilityService : AccessibilityService() {
 
     private val log = Logger.getLogger("ec0.android.uc")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var cursorView: View? = null
+    private var cursorLayoutParams: WindowManager.LayoutParams? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -130,6 +155,7 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        hideCursorOverlay()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -147,6 +173,58 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             val dm = resources.displayMetrics
             cursorState.updateDisplaySize(dm.widthPixels, dm.heightPixels)
         }
+    }
+
+    private fun updateCursorOverlay(x: Float, y: Float, visible: Boolean) {
+        mainHandler.post {
+            runCatching {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+                if (!visible) {
+                    cursorView?.let { v -> runCatching { wm.removeView(v) } }
+                    cursorView = null
+                    cursorLayoutParams = null
+                    return@post
+                }
+                val density = resources.displayMetrics.density
+                val sizePx = (22f * density).toInt().coerceAtLeast(18)
+                val half = sizePx / 2
+                if (cursorView == null) {
+                    val dot = View(this).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(0xE6FFFFFF.toInt())
+                            setStroke((2f * density).toInt().coerceAtLeast(2), 0xFF09090B.toInt())
+                        }
+                    }
+                    val params = WindowManager.LayoutParams(
+                        sizePx,
+                        sizePx,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        this.x = (x - half).toInt()
+                        this.y = (y - half).toInt()
+                    }
+                    wm.addView(dot, params)
+                    cursorView = dot
+                    cursorLayoutParams = params
+                } else {
+                    val params = cursorLayoutParams ?: return@post
+                    params.x = (x - half).toInt()
+                    params.y = (y - half).toInt()
+                    wm.updateViewLayout(cursorView, params)
+                }
+            }
+        }
+    }
+
+    private fun hideCursorOverlay() {
+        updateCursorOverlay(0f, 0f, visible = false)
     }
 
     private fun dispatchTap(tapX: Float, tapY: Float): Boolean {
@@ -208,6 +286,7 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             val service = activeInstance ?: return false
             service.refreshDisplayMetrics()
             cursorState.onHandoff(command)
+            service.updateCursorOverlay(cursorState.x, cursorState.y, visible = cursorState.active)
             return true
         }
 
@@ -217,7 +296,8 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             service.refreshDisplayMetrics()
             return when (event.action) {
                 InputProtocol.POINTER_ACTION_MOVE -> {
-                    cursorState.applyMove(event.dx, event.dy)
+                    val (nx, ny) = cursorState.applyMove(event.dx, event.dy)
+                    service.updateCursorOverlay(nx, ny, visible = true)
                     true
                 }
                 InputProtocol.POINTER_ACTION_DOWN,
@@ -243,6 +323,63 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
                 }
                 else -> true
             }
+        }
+
+        /**
+         * Dispatches a Zero-ADB [PhoneTouchCommand] (normalized permille tap/swipe/scroll,
+         * global Back/Home/Recents/Notifications/Lock, or focused text commit) via
+         * Android's `AccessibilityService` without requiring USB or Wireless ADB.
+         */
+        fun onPhoneTouchCommand(command: PhoneTouchCommand): Boolean {
+            val service = activeInstance ?: return false
+            service.refreshDisplayMetrics()
+            val w = cursorState.screenWidth
+            val h = cursorState.screenHeight
+            return when (command.action) {
+                InputProtocol.TOUCH_ACTION_TAP -> {
+                    val x = PhoneTouchMapper.permilleToPixel(command.xPermille, w)
+                    val y = PhoneTouchMapper.permilleToPixel(command.yPermille, h)
+                    service.dispatchTap(x, y)
+                }
+                InputProtocol.TOUCH_ACTION_SWIPE,
+                InputProtocol.TOUCH_ACTION_SCROLL,
+                -> {
+                    val sx = PhoneTouchMapper.permilleToPixel(command.xPermille, w)
+                    val sy = PhoneTouchMapper.permilleToPixel(command.yPermille, h)
+                    val ex = PhoneTouchMapper.permilleToPixel(command.endXPermille, w)
+                    val ey = PhoneTouchMapper.permilleToPixel(command.endYPermille, h)
+                    service.dispatchSwipe(sx, sy, ex, ey, command.durationMs.toLong())
+                }
+                InputProtocol.TOUCH_ACTION_BACK -> service.performGlobalAction(GLOBAL_ACTION_BACK)
+                InputProtocol.TOUCH_ACTION_HOME -> service.performGlobalAction(GLOBAL_ACTION_HOME)
+                InputProtocol.TOUCH_ACTION_RECENTS -> service.performGlobalAction(GLOBAL_ACTION_RECENTS)
+                InputProtocol.TOUCH_ACTION_NOTIFICATIONS -> service.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                InputProtocol.TOUCH_ACTION_LOCK -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                    } else {
+                        false
+                    }
+                }
+                InputProtocol.TOUCH_ACTION_TEXT -> {
+                    val text = command.text ?: return false
+                    commitText(text)
+                }
+                else -> false
+            }
+        }
+
+        fun commitText(text: String): Boolean {
+            val service = activeInstance ?: return false
+            return runCatching {
+                val root = service.rootInActiveWindow ?: return false
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+                val existing = focused.text?.toString().orEmpty()
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }.getOrDefault(false)
         }
     }
 }

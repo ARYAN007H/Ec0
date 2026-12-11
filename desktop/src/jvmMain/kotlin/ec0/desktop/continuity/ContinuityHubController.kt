@@ -39,13 +39,18 @@ import ec0.core.engine.linux.LinuxClipboardBridge
 import ec0.core.engine.linux.LinuxDesktopIntegrationGenerator
 import ec0.core.engine.linux.LinuxEnvironmentProbe
 import ec0.core.engine.linux.LinuxInputInjectionBridge
+import ec0.core.engine.linux.LinuxNetworkManagerBridge
 import ec0.core.engine.linux.LinuxNotificationBridge
 import ec0.core.engine.linux.LinuxScreenEdgeWatcher
 import ec0.core.engine.linux.LinuxSystemCapabilities
 import ec0.core.engine.linux.ProximityStatusSnapshot
 import ec0.core.engine.protocol.AndroidAppInfo
+import ec0.core.engine.protocol.BatteryAlertKind
+import ec0.core.engine.protocol.BatteryAlertTracker
 import ec0.core.engine.protocol.CallActionCommand
 import ec0.core.engine.protocol.CallStateInfo
+import ec0.core.engine.protocol.LinkQualityEngine
+import ec0.core.engine.protocol.LinkQualitySnapshot
 import ec0.core.engine.protocol.CamDroidConstants
 import ec0.core.engine.protocol.CamDroidControlCommand
 import ec0.core.engine.protocol.CameraBackend
@@ -78,18 +83,22 @@ import ec0.core.engine.protocol.ContinuityCaptureProtocol
 import ec0.core.engine.protocol.FocusStateInfo
 import ec0.core.engine.protocol.FocusSyncProtocol
 import ec0.core.engine.protocol.OtpCodeExtractor
+import ec0.core.engine.protocol.PhoneTouchCommand
 import ec0.core.engine.protocol.SidecarStartCommand
 import ec0.core.engine.protocol.VfsPathGuard
 import ec0.core.engine.services.BrowserTabHandoffService
 import ec0.core.engine.services.CallMediaDuckingCoordinator
 import ec0.core.engine.services.ClipboardToastEvent
 import ec0.core.engine.services.ContinuityCameraCoordinator
+import ec0.core.engine.services.ContinuityOutboxService
 import ec0.core.engine.services.DesktopNotificationMonitor
 import ec0.core.engine.services.DiagnosticCheckResult
+import ec0.core.engine.services.GitHubReleaseChecker
 import ec0.core.engine.services.LocalDaemonIpcServer
 import ec0.core.engine.services.MprisDesktopMediaSource
 import ec0.core.engine.services.NotificationRelayPolicy
 import ec0.core.engine.services.OtpAutoTypeController
+import ec0.core.engine.services.ReleaseCheckResult
 import ec0.core.engine.services.SmsThreadUiModel
 import ec0.core.engine.services.SupportBundleExporter
 import ec0.core.engine.services.SystemHealthDiagnosticsRunner
@@ -350,6 +359,17 @@ class ContinuityHubController(
     private val _statusBanner = MutableStateFlow("Ready — ec0 Continuity active")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
+    private val _windowVisibilityRequest = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    val windowVisibilityRequest: StateFlow<Pair<Long, Boolean>?> = _windowVisibilityRequest.asStateFlow()
+
+    fun requestWindowVisibility(visible: Boolean) {
+        _windowVisibilityRequest.value = System.nanoTime() to visible
+    }
+
+    fun postStatusNotice(message: String) {
+        _statusBanner.value = message
+    }
+
     private val _autoSyncClipboard = MutableStateFlow(true)
     val autoSyncClipboard: StateFlow<Boolean> = _autoSyncClipboard.asStateFlow()
 
@@ -361,6 +381,45 @@ class ContinuityHubController(
 
     private val _linkRttSamplesMs = MutableStateFlow(listOf(4L, 3L, 4L, 3L, 2L, 3L))
     val linkRttSamplesMs: StateFlow<List<Long>> = _linkRttSamplesMs.asStateFlow()
+
+    private val linkQualityEngine = LinkQualityEngine()
+    private val _linkQuality = MutableStateFlow(LinkQualitySnapshot())
+    val linkQuality: StateFlow<LinkQualitySnapshot> = _linkQuality.asStateFlow()
+
+    private val batteryAlertTracker = BatteryAlertTracker()
+    private var batteryAlertJob: Job? = null
+
+    val mutedNotificationPackages: StateFlow<Set<String>> get() = node.notificationRelayService.mutedPackages
+
+    val continuityOutbox: ContinuityOutboxService = ContinuityOutboxService()
+    val outboxPendingCount: StateFlow<Int> get() = continuityOutbox.pendingCount
+
+    private val _embeddedMirrorFrame = MutableStateFlow<ByteArray?>(null)
+    val embeddedMirrorFrame: StateFlow<ByteArray?> = _embeddedMirrorFrame.asStateFlow()
+
+    private val _embeddedMirrorActive = MutableStateFlow(false)
+    val embeddedMirrorActive: StateFlow<Boolean> = _embeddedMirrorActive.asStateFlow()
+
+    private val embeddedMirrorGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private val _selectedPeerDeviceId = MutableStateFlow<String?>(null)
+    val selectedPeerDeviceId: StateFlow<String?> = _selectedPeerDeviceId.asStateFlow()
+
+    fun selectActivePeer(deviceId: String) {
+        val clean = deviceId.trim().lowercase().takeIf { it.isNotEmpty() }
+        _selectedPeerDeviceId.value = clean
+    }
+
+    private val _commandPaletteTrigger = MutableStateFlow(0L)
+    val commandPaletteTrigger: StateFlow<Long> = _commandPaletteTrigger.asStateFlow()
+
+    private val _updateStatusText = MutableStateFlow<String?>(null)
+    val updateStatusText: StateFlow<String?> = _updateStatusText.asStateFlow()
+
+    @Volatile
+    private var lastMirrorFps: Int = 60
+    @Volatile
+    private var lastMirrorBitrateKbps: Int = 8_000
 
     val discoveredPeers: StateFlow<List<PeerInfo>> get() = node.discoveredPeers
     val discoveredCamDroidServices: StateFlow<List<DiscoveredCamDroidService>> get() = node.discoveredCamDroidServices
@@ -396,6 +455,31 @@ class ContinuityHubController(
     val cameraStudioEffects: StateFlow<CameraEffectsCommand> get() = node.cameraStudioEffectsController.effects
     val pendingOtpCode: StateFlow<String?> =
         otpAutoTypeController.pendingOtp.map { it?.first }.stateIn(scope, SharingStarted.Eagerly, null)
+    val pendingOtpMeta: StateFlow<Pair<String, String>?> get() = otpAutoTypeController.pendingOtp
+    val pendingOtpExpiresAtMs: StateFlow<Long> get() = otpAutoTypeController.pendingOtpExpiresAtMs
+    val universalControlActivePeer: StateFlow<String?> get() = node.universalControlService.activeRemotePeerId
+    val pendingCaptureRequest: StateFlow<ec0.core.engine.services.PendingCaptureRequest?>
+        get() = node.continuityCaptureService.activePendingRequest
+
+    private val _duckedPlayerName = MutableStateFlow<String?>(null)
+    val duckedPlayerName: StateFlow<String?> = _duckedPlayerName.asStateFlow()
+
+    private val _phoneDriveSymlinkPath = MutableStateFlow<String?>(null)
+    val phoneDriveSymlinkPath: StateFlow<String?> = _phoneDriveSymlinkPath.asStateFlow()
+
+    data class DesktopScreenshotPreview(
+        val fileName: String,
+        val mime: String,
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long,
+        val sourceKind: String,
+        val previewBytes: ByteArray,
+        val savedLocalPath: String? = null,
+    )
+
+    private val _screenshotPreview = MutableStateFlow<DesktopScreenshotPreview?>(null)
+    val screenshotPreview: StateFlow<DesktopScreenshotPreview?> = _screenshotPreview.asStateFlow()
 
     fun start(startMdns: Boolean = true) {
         node.startServer(startMdns = startMdns)
@@ -434,12 +518,31 @@ class ContinuityHubController(
         _pairingQrMatrix.value = runCatching { QrCodeMatrix.encodeText(uri) }.getOrNull()
     }
 
+    private var pairingQrPeerObserverJob: Job? = null
+
     private fun startPairingQrRefreshLoop() {
         pairingQrRefreshJob?.cancel()
+        pairingQrPeerObserverJob?.cancel()
         pairingQrRefreshJob = scope.launch {
             while (isActive) {
                 delay(90_000L)
                 runCatching { refreshPairingQr() }
+            }
+        }
+        // Immediately rotate a fresh single-use pairing QR nonce whenever a phone pairs
+        // or unpairs so a second phone can scan right away without waiting 90s (L3).
+        pairingQrPeerObserverJob = scope.launch {
+            var lastPeerIds = node.pinnedPeers.value.map { it.deviceId.lowercase() }.toSet()
+            node.pinnedPeers.collect { peers ->
+                val nextIds = peers.map { it.deviceId.lowercase() }.toSet()
+                if (nextIds != lastPeerIds) {
+                    lastPeerIds = nextIds
+                    runCatching { refreshPairingQr() }
+                }
+                val currentSel = _selectedPeerDeviceId.value
+                if (currentSel != null && currentSel !in nextIds) {
+                    _selectedPeerDeviceId.value = peers.firstOrNull()?.deviceId?.lowercase()
+                }
             }
         }
     }
@@ -481,21 +584,104 @@ class ContinuityHubController(
             while (isActive) {
                 broadcastPresenceBeacons()
                 val activePeerId = targetPeerDeviceIds().firstOrNull()
-                val measuredRtt = activePeerId?.let { node.activeSessionFor(it)?.lastMeasuredRttMs }
+                val activeSession = activePeerId?.let { node.activeSessionFor(it) }
+                val measuredRtt = activeSession?.lastMeasuredRttMs
                 if (measuredRtt != null) {
-                    _linkRttSamplesMs.value = (_linkRttSamplesMs.value + measuredRtt.coerceIn(1L, 999L)).takeLast(16)
+                    val clamped = measuredRtt.coerceIn(1L, 999L)
+                    _linkRttSamplesMs.value = (_linkRttSamplesMs.value + clamped).takeLast(16)
+                    linkQualityEngine.recordRtt(clamped.toInt())
                 }
+                _linkQuality.value = linkQualityEngine.evaluate(
+                    connected = activeSession != null || usbTunnelStatus.value != null,
+                    usbTunnelActive = usbTunnelStatus.value != null,
+                )
                 delay(15_000L)
             }
         }
         presenceAuthJob = scope.launch(Dispatchers.IO) {
             node.connectionStates.collect { states ->
+                var anyConnected = false
                 for ((deviceId, state) in states) {
                     if (state == EngineConnectionState.CONNECTED) {
+                        anyConnected = true
                         broadcastPresenceBeaconTo(deviceId)
+                        drainContinuityOutbox(deviceId)
+                    }
+                }
+                _linkQuality.value = linkQualityEngine.evaluate(
+                    connected = anyConnected || usbTunnelStatus.value != null,
+                    usbTunnelActive = usbTunnelStatus.value != null,
+                )
+            }
+        }
+        batteryAlertJob?.cancel()
+        batteryAlertJob = scope.launch(Dispatchers.IO) {
+            node.peerPresence.collect { presenceMap ->
+                val pinnedAliases = node.pinnedPeers.value.associate { it.deviceId.lowercase() to it.alias }
+                for ((peerId, beacon) in presenceMap) {
+                    val alias = pinnedAliases[peerId.lowercase()] ?: "Paired Phone"
+                    val alert = batteryAlertTracker.onBeacon(
+                        peerId = peerId,
+                        peerAlias = alias,
+                        batteryPct = beacon.batteryPct,
+                        isCharging = beacon.isCharging,
+                    ) ?: continue
+                    val title = when (alert.kind) {
+                        BatteryAlertKind.LOW_BATTERY -> "${alert.peerAlias} battery low (${alert.batteryPct}%)"
+                        BatteryAlertKind.FULLY_CHARGED -> "${alert.peerAlias} fully charged (100%)"
+                    }
+                    val body = when (alert.kind) {
+                        BatteryAlertKind.LOW_BATTERY -> "Plug in your phone soon to keep Continuity active."
+                        BatteryAlertKind.FULLY_CHARGED -> "Safe to unplug your phone."
+                    }
+                    _statusBanner.value = title
+                    runCatching {
+                        notificationBridge.showDesktopNotification(
+                            NotificationPostInfo(
+                                notifId = "ec0-battery-${alert.kind.name.lowercase()}-${alert.peerId}",
+                                packageName = "ec0.system.battery",
+                                appName = "ec0 Continuity",
+                                title = title,
+                                body = body,
+                                timestampMs = System.currentTimeMillis(),
+                            ),
+                        )
                     }
                 }
             }
+        }
+    }
+
+    private fun drainContinuityOutbox(deviceId: String) {
+        val session = node.activeSessionFor(deviceId) ?: return
+        val rttMs = _linkRttSamplesMs.value.lastOrNull() ?: 10L
+        val softAp = hotspotStatus.value.enabled
+        val delivered = continuityOutbox.drain(
+            onFile = { file, targetId ->
+                if (targetId != null && targetId != deviceId.lowercase()) {
+                    false
+                } else {
+                    runCatching {
+                        node.sendFileOrDirectory(deviceId, file, rttMs = rttMs, isSoftApLink = softAp)
+                        true
+                    }.getOrDefault(false)
+                }
+            },
+            onUrl = { url, title ->
+                runCatching {
+                    node.handoffAndProximityService.sendHandoffOpen(url = url, title = title, session = session)
+                    true
+                }.getOrDefault(false)
+            },
+            onClipboard = { item ->
+                runCatching {
+                    node.sendOrQueueClipboard(deviceId, item)
+                    true
+                }.getOrDefault(false)
+            },
+        )
+        if (delivered > 0) {
+            _statusBanner.value = "Delivered $delivered offline-queued item(s) on reconnect"
         }
     }
 
@@ -732,6 +918,13 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             try {
                 val session = activeSessionOrNull()
+                if (session == null) {
+                    // Validate URL safety before queueing offline
+                    node.handoffAndProximityService.buildXdgOpenCommand(trimmed)
+                    continuityOutbox.enqueueUrl(trimmed, title)
+                    _statusBanner.value = "Offline — queued link in outbox for auto-delivery on reconnect"
+                    return@launch
+                }
                 node.handoffAndProximityService.sendHandoffOpen(
                     url = trimmed,
                     title = title,
@@ -891,18 +1084,25 @@ class ContinuityHubController(
             val softAp = hotspotStatus.value.enabled
             for (peerId in targets) {
                 if (node.activeSessionFor(peerId) != null) {
-                    for (f in validFiles) {
-                        runCatching {
-                            node.sendFileOrDirectory(peerId, f, rttMs = rttMs, isSoftApLink = softAp)
-                            sentCount++
+                    runCatching {
+                        if (validFiles.size == 1) {
+                            node.sendFileOrDirectory(peerId, validFiles.first(), rttMs = rttMs, isSoftApLink = softAp)
+                        } else {
+                            node.sendFiles(peerId, validFiles, rttMs = rttMs, isSoftApLink = softAp)
                         }
+                        sentCount += validFiles.size
                     }
                 }
             }
-            _statusBanner.value = if (sentCount > 0) {
-                "Sending ${validFiles.size} file(s) over encrypted ec0 link"
+            if (sentCount > 0) {
+                _statusBanner.value = "Sending ${validFiles.size} file(s) over encrypted ec0 link"
+            } else if (node.pinnedPeers.value.isNotEmpty()) {
+                validFiles.forEach { file ->
+                    continuityOutbox.enqueueFile(file = file, targetDeviceId = targetDeviceId)
+                }
+                _statusBanner.value = "Offline — queued ${validFiles.size} file(s) in outbox for auto-delivery on reconnect"
             } else {
-                "Connect a paired device first to send ${validFiles.size} file(s)"
+                _statusBanner.value = "Connect a paired device first to send ${validFiles.size} file(s)"
             }
         }
     }
@@ -1117,12 +1317,8 @@ class ContinuityHubController(
 
     fun joinPhoneHotspotViaNmcli() {
         scope.launch(Dispatchers.IO) {
-            val joined = node.hotspotAndTelephonyService.joinHotspotOnLinux()
-            _statusBanner.value = if (joined) {
-                "Connected to phone hotspot '${hotspotStatus.value.ssid}'"
-            } else {
-                "Failed to connect to phone hotspot via NetworkManager"
-            }
+            val res = LinuxNetworkManagerBridge.joinHotspot(hotspotStatus.value)
+            _statusBanner.value = res.detail
         }
     }
 
@@ -1193,15 +1389,50 @@ class ContinuityHubController(
         }
     }
 
+    fun muteNotificationPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        node.notificationRelayService.mutePackage(packageName)
+        _statusBanner.value = "Muted relayed notifications from $packageName"
+    }
+
+    fun snoozeNotificationPackage(packageName: String, minutes: Int = 60) {
+        if (packageName.isBlank()) return
+        val clamped = minutes.coerceIn(5, 1440)
+        node.notificationRelayService.snoozePackage(packageName, durationMs = clamped * 60_000L)
+        _statusBanner.value = "Snoozed $packageName notifications for ${clamped}m"
+    }
+
+    fun unmuteNotificationPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        node.notificationRelayService.unmutePackage(packageName)
+        _statusBanner.value = "Unmuted relayed notifications from $packageName"
+    }
+
     fun launchPhoneApp(packageName: String) {
+        launchPhoneAppWithPreset(packageName = packageName, preset = "phone", turnScreenOff = false)
+    }
+
+    fun launchPhoneAppWithPreset(
+        packageName: String,
+        preset: String = "phone",
+        turnScreenOff: Boolean = true,
+        videoCodec: String? = null,
+    ) {
         val cleanPkg = packageName.trim()
         if (!ScrcpyMirrorStartCommand.isValidPackageName(cleanPkg)) {
             _statusBanner.value = "Invalid Android package name"
             return
         }
+        val geometry = when (preset.lowercase()) {
+            "tablet" -> "1920x1200/240"
+            "compact" -> "720x1560/320"
+            else -> "1080x2340/420"
+        }
         startScreenMirror(
             startApp = cleanPkg,
-            newDisplay = "1080x1920/420",
+            newDisplay = geometry,
+            turnScreenOff = turnScreenOff,
+            videoCodec = videoCodec,
         )
     }
 
@@ -1214,54 +1445,223 @@ class ContinuityHubController(
         turnScreenOff: Boolean = false,
         startApp: String? = null,
         newDisplay: String? = null,
+        popOutExternal: Boolean = false,
+        videoCodec: String? = null,
     ) {
         val mirrorLog = java.util.logging.Logger.getLogger("ec0.hub.mirror")
+        lastMirrorFps = maxFps
+        lastMirrorBitrateKbps = bitrateKbps
+        val cleanCodec = videoCodec?.lowercase()?.takeIf { it in ScrcpyMirrorStartCommand.VALID_VIDEO_CODECS }
         scope.launch(Dispatchers.IO) {
             try {
-                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp)")
-                val adbDevices = node.scrcpyCoordinator.adbDevicesList()
-                val peer = node.pinnedPeers.value
+                mirrorLog.info("Mirror: requested (host hint='$host', fps=$maxFps, audio=$audioEnabled, screenOff=$turnScreenOff, app=$startApp, codec=$cleanCodec, popOut=$popOutExternal)")
+                val preferredId = _selectedPeerDeviceId.value
+                val peer = preferredId?.let { sel ->
+                    node.pinnedPeers.value.firstOrNull { it.deviceId.equals(sel, ignoreCase = true) }
+                } ?: node.pinnedPeers.value
                     .firstOrNull { node.activeSessionFor(it.deviceId) != null }
                     ?: node.pinnedPeers.value.firstOrNull()
                     ?: throw IOException("No paired phone — pair first, then mirror")
-                val peerIp = node.activeSessionFor(peer.deviceId)?.peerRemoteIp
-                val serial = resolveMirrorSerial(adbDevices, peer.alias, peerIp)
-                    ?: run {
-                        if (host.isNotBlank() && adbDevices.isNotBlank()) {
-                            null
-                        } else {
-                            throw IOException(
-                                "No adb device matching '${peer.alias}' — enable Wireless debugging on the phone or connect USB-C",
-                            )
-                        }
+                val activeSession = node.activeSessionFor(peer.deviceId)
+                val peerIp = activeSession?.peerRemoteIp
+
+                // Tier 1: Active USB-C or already-connected Wireless ADB device
+                val adbDevices = runCatching { node.scrcpyCoordinator.adbDevicesList() }.getOrDefault("")
+                var serial = resolveMirrorSerial(adbDevices, peer.alias, peerIp)
+
+                // Tier 2: Automatic Android 11+ Wireless ADB mDNS discovery (_adb-tls-connect._tcp)
+                if (serial == null && _linuxCapabilities.value.hasAdb) {
+                    val discovered = node.scrcpyCoordinator.autoDiscoverAndConnectWirelessAdb(peerIp)
+                    if (discovered != null) {
+                        serial = discovered
+                        mirrorLog.info("Mirror: auto-upgraded via Wireless ADB mDNS ($discovered)")
                     }
-                val title = if (startApp != null) "ec0 App · $startApp" else "ec0 Mirror (${peer.alias})"
-                val cmd = ScrcpyMirrorStartCommand(
-                    host = host.ifBlank { peerIp ?: "127.0.0.1" },
-                    adbPort = adbPort,
-                    maxFps = maxFps,
-                    bitrateKbps = bitrateKbps,
-                    windowTitle = title,
-                    audioEnabled = audioEnabled,
-                    turnScreenOff = turnScreenOff,
-                    startApp = startApp,
-                    newDisplay = newDisplay,
-                )
-                node.scrcpyCoordinator.launchMirrorSession(cmd, directSerial = serial)
-                _statusBanner.value = when {
-                    startApp != null -> "Streaming Android app $startApp in virtual display"
-                    serial != null -> "Mirroring ${peer.alias} (${maxFps} fps${if (audioEnabled) ", audio" else ", muted"})"
-                    else -> "Mirroring phone screen (${cmd.serial})"
                 }
+
+                val title = if (startApp != null) "ec0 App · $startApp" else "ec0 Mirror (${peer.alias})"
+
+                // Tier 1 & 2 path: Full interactive scrcpy (supports per-app virtual displays + audio + touch/keyboard)
+                if (serial != null) {
+                    embeddedMirrorGeneration.incrementAndGet()
+                    _embeddedMirrorActive.value = false
+                    _embeddedMirrorFrame.value = null
+                    val cmd = ScrcpyMirrorStartCommand(
+                        host = host.ifBlank { peerIp ?: "127.0.0.1" },
+                        adbPort = adbPort,
+                        maxFps = maxFps,
+                        bitrateKbps = bitrateKbps,
+                        windowTitle = title,
+                        audioEnabled = audioEnabled,
+                        turnScreenOff = turnScreenOff,
+                        startApp = startApp,
+                        newDisplay = newDisplay,
+                        videoCodec = cleanCodec,
+                    )
+                    node.scrcpyCoordinator.launchMirrorSession(cmd, directSerial = serial)
+                    _statusBanner.value = when {
+                        startApp != null -> "Streaming $startApp in isolated virtual display (${newDisplay ?: "1080p"})"
+                        else -> "Mirroring ${peer.alias} via scrcpy (${maxFps} fps${if (cleanCodec != null) " · ${cleanCodec.uppercase()}" else ""}${if (audioEnabled) ", audio" else ", muted"})"
+                    }
+                    return@launch
+                }
+
+                // Tier 3: Zero-ADB MediaProjection + hardware H.264 instant stream (no USB or ADB required!)
+                val caps = _linuxCapabilities.value
+                val useEmbedded = !popOutExternal && caps.hasFfmpeg
+                if (startApp == null && activeSession != null && (useEmbedded || caps.hasFfplay)) {
+                    val mirrorGen = embeddedMirrorGeneration.incrementAndGet()
+                    val (listenPort, tokenHex) = if (useEmbedded) {
+                        _embeddedMirrorFrame.value = null
+                        val started = node.scrcpyCoordinator.startEmbeddedZeroAdbMirrorReceiver(
+                            onFrame = { jpeg ->
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    _embeddedMirrorFrame.value = jpeg
+                                }
+                            },
+                            onEnded = {
+                                // Only clear UI overlay if this exact session is still the active generation!
+                                // Prevents a replaced receiver's async teardown from hiding the new MirrorViewportOverlay (V1).
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    _embeddedMirrorActive.value = false
+                                    _embeddedMirrorFrame.value = null
+                                }
+                            },
+                            onError = { detail ->
+                                if (embeddedMirrorGeneration.get() == mirrorGen) {
+                                    mirrorLog.warning("Embedded mirror decoder: $detail")
+                                    _statusBanner.value = "Mirror decoder: $detail"
+                                }
+                            },
+                        )
+                        _embeddedMirrorActive.value = true
+                        started
+                    } else {
+                        _embeddedMirrorActive.value = false
+                        _embeddedMirrorFrame.value = null
+                        node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
+                    }
+                    val localHost = ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses()
+                        .firstOrNull { ip ->
+                            peerIp != null && ip.substringBeforeLast('.') == peerIp.substringBeforeLast('.')
+                        }
+                        ?: ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses().firstOrNull()
+                        ?: "127.0.0.1"
+                    activeSession.sendCmd(
+                        cmdType = "mirror_projection_start",
+                        cmdBody = kotlinx.serialization.json.buildJsonObject {
+                            put("host", kotlinx.serialization.json.JsonPrimitive(localHost))
+                            put("port", kotlinx.serialization.json.JsonPrimitive(listenPort))
+                            put("token", kotlinx.serialization.json.JsonPrimitive(tokenHex))
+                            put("max_fps", kotlinx.serialization.json.JsonPrimitive(maxFps))
+                            put("bitrate_kbps", kotlinx.serialization.json.JsonPrimitive(bitrateKbps))
+                        },
+                        category = ec0.core.engine.protocol.PresenceProtocol.CATEGORY_MIRROR,
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                    _statusBanner.value = if (useEmbedded) {
+                        "Interactive Zero-ADB Mirror requested — approve screen cast on ${peer.alias}"
+                    } else {
+                        "Zero-ADB Mirror (external window) requested — approve screen cast on ${peer.alias}"
+                    }
+                    return@launch
+                }
+
+                throw IOException(
+                    if (startApp != null) {
+                        "Per-app Virtual Display requires USB-C or Wireless ADB — pair Wireless ADB in Mirror settings"
+                    } else {
+                        "Connect USB-C, enable Wireless Debugging, or install ffmpeg for Zero-ADB mirroring"
+                    },
+                )
             } catch (e: Exception) {
+                _embeddedMirrorActive.value = false
+                _embeddedMirrorFrame.value = null
                 mirrorLog.warning("Mirror failed: ${e.javaClass.simpleName}: ${e.message}")
                 _statusBanner.value = "Screen mirror failed: ${e.message}"
             }
         }
     }
 
+    fun sendPhoneTouch(command: PhoneTouchCommand) {
+        scope.launch(Dispatchers.IO) {
+            val session = activeSessionOrNull() ?: return@launch
+            runCatching { node.inputShareService.sendPhoneTouch(command, session) }
+        }
+    }
+
+    fun saveMirrorScreenshot() {
+        val frame = _embeddedMirrorFrame.value ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                downloadDir.mkdirs()
+                val out = File(downloadDir, "ec0-mirror-${System.currentTimeMillis()}.jpg")
+                out.writeBytes(frame)
+                _statusBanner.value = "Saved mirror screenshot: ${out.name}"
+            }.onFailure { err ->
+                _statusBanner.value = "Screenshot failed: ${err.message}"
+            }
+        }
+    }
+
+    fun popOutMirrorWindow() {
+        startScreenMirror(
+            maxFps = lastMirrorFps,
+            bitrateKbps = lastMirrorBitrateKbps,
+            popOutExternal = true,
+        )
+    }
+
+    fun triggerCommandPalette() {
+        _commandPaletteTrigger.value = _commandPaletteTrigger.value + 1L
+    }
+
+    fun checkForUpdates() {
+        scope.launch(Dispatchers.IO) {
+            _updateStatusText.value = "Checking GitHub Releases…"
+            val result = GitHubReleaseChecker.checkLatestRelease()
+            _updateStatusText.value = when (result) {
+                is ReleaseCheckResult.UpdateAvailable ->
+                    "Update available: ${result.release.tagName} (${result.release.htmlUrl})"
+                is ReleaseCheckResult.UpToDate ->
+                    "Up to date (v${result.currentVersion})"
+                is ReleaseCheckResult.Error ->
+                    "Update check unavailable: ${result.reason}"
+            }
+        }
+    }
+
+    fun pairWirelessAdb(hostPort: String, pairingCode: String) {
+        scope.launch(Dispatchers.IO) {
+            val (ok, msg) = node.scrcpyCoordinator.pairWirelessAdb(hostPort, pairingCode)
+            if (ok) {
+                val peerIp = activeSessionOrNull()?.peerRemoteIp ?: hostPort.substringBefore(':')
+                val connected = node.scrcpyCoordinator.autoDiscoverAndConnectWirelessAdb(peerIp)
+                _statusBanner.value = if (connected != null) {
+                    "Wireless ADB paired & connected ($connected) — interactive Mirror ready"
+                } else {
+                    "Wireless ADB paired ($msg) — ready for Mirror"
+                }
+            } else {
+                _statusBanner.value = msg
+            }
+        }
+    }
+
     fun stopScreenMirror() {
+        embeddedMirrorGeneration.incrementAndGet()
+        _embeddedMirrorActive.value = false
+        _embeddedMirrorFrame.value = null
         node.scrcpyCoordinator.stopLocalMirror()
+        activeSessionOrNull()?.let { session ->
+            runCatching {
+                session.sendCmd(
+                    cmdType = "mirror_projection_stop",
+                    cmdBody = kotlinx.serialization.json.buildJsonObject {},
+                    category = ec0.core.engine.protocol.PresenceProtocol.CATEGORY_MIRROR,
+                    timestampMs = System.currentTimeMillis(),
+                )
+            }
+        }
         _statusBanner.value = "Screen mirror stopped"
     }
 
@@ -1271,7 +1671,7 @@ class ContinuityHubController(
         backend: CameraBackend = CameraBackend.CAMDROID_NATIVE,
         resolution: String = "1080p",
         fps: Int = 30,
-        codec: String = "mjpeg",
+        codec: String = "h264",
         frontCamera: Boolean = false,
         audio: Boolean = false,
     ) {
@@ -1302,9 +1702,13 @@ class ContinuityHubController(
 
                 // Idempotency guard: if already streaming with the exact same configuration,
                 // keep the active OBS v4l2loopback feed undisturbed instead of resetting it.
+                // Normalize both "1920x1080" (phone status) and "1080p" (wire label) so we never
+                // falsely tear down & re-arm CameraX on repeated Start clicks (fixes L5 churn).
                 val currentStatus = node.cameraStatus.value
+                val normalizedCurrentRes = normalizeCameraResolutionLabel(currentStatus.resolution)
+                val normalizedRequestedRes = normalizeCameraResolutionLabel(wireResolution)
                 if (currentStatus.state == CameraStreamState.STREAMING &&
-                    currentStatus.resolution.equals(wireResolution, ignoreCase = true) &&
+                    normalizedCurrentRes == normalizedRequestedRes &&
                     currentStatus.fps == wireFps &&
                     currentStatus.codec.equals(safeCodec, ignoreCase = true)
                 ) {
@@ -1373,6 +1777,32 @@ class ContinuityHubController(
                 "Loaded v4l2loopback kernel module (/dev/video10 ready)"
             } else {
                 "v4l2loopback setup cancelled or failed. Run: ${node.cameraCoordinator.v4l2SetupCommand()}"
+            }
+        }
+    }
+
+    fun setupUinputWithPkexec() {
+        scope.launch(Dispatchers.IO) {
+            val cmd = ec0.core.engine.linux.UinputSetupHelper.buildPkexecSetupCommand()
+            if (cmd == null) {
+                _statusBanner.value = "Unable to determine local Linux username for uinput setup"
+                return@launch
+            }
+            val result = runCatching {
+                ec0.core.engine.services.SystemProcessLauncher.runBlockingCommand(cmd, timeoutMs = 30_000L)
+            }.getOrNull()
+            val upgraded = if (result != null && result.exitCode == 0) {
+                adaptiveInputSink.tryUpgradeToUinput()
+            } else {
+                false
+            }
+            refreshLinuxCapabilities()
+            _statusBanner.value = if (result != null && result.exitCode == 0 && (upgraded || _linuxCapabilities.value.uinputWritable)) {
+                "Remote Trackpad enabled via direct /dev/uinput (zero-latency kernel input)"
+            } else if (result != null && result.exitCode == 0) {
+                "Installed /dev/uinput udev rule — log out and back in to activate input group"
+            } else {
+                "uinput setup cancelled or failed (exit=${result?.exitCode ?: -1})"
             }
         }
     }
@@ -1459,6 +1889,7 @@ class ContinuityHubController(
             node.activeCalls.collect { calls ->
                 for (call in calls) {
                     val nowDucked = callMediaDuckingCoordinator.onCallStateUpdate(call)
+                    _duckedPlayerName.value = nowDucked
                     if (previouslyDucked == null && nowDucked != null) {
                         _statusBanner.value = "Auto-paused desktop media ($nowDucked) for incoming call (${call.callerName})"
                     } else if (previouslyDucked != null && nowDucked == null) {
@@ -1466,22 +1897,70 @@ class ContinuityHubController(
                     }
                     previouslyDucked = nowDucked
                 }
+                if (calls.isEmpty()) {
+                    _duckedPlayerName.value = null
+                }
             }
         }
         captureWatcherJob?.cancel()
         captureWatcherJob = scope.launch(Dispatchers.IO) {
-            node.continuityCaptureService.lastDeliveredCapture.collect { capture ->
-                val rawBytes = capture?.inlineBase64Url?.let { runCatching { it.decodeBase64Url() }.getOrNull() }
-                if (capture != null && rawBytes != null) {
-                    val ext = when (capture.mime) {
-                        "application/pdf" -> "pdf"
-                        "image/png" -> "png"
-                        else -> "jpg"
+            launch {
+                node.continuityCaptureService.lastDeliveredCapture.collect { capture ->
+                    val rawBytes = capture?.inlineBase64Url?.let { runCatching { it.decodeBase64Url() }.getOrNull() }
+                    if (capture != null && rawBytes != null) {
+                        val ext = when (capture.mime) {
+                            "application/pdf" -> "pdf"
+                            "image/png" -> "png"
+                            else -> "jpg"
+                        }
+                        val outDir = File(downloadDir, "ec0-captures").apply { mkdirs() }
+                        val outFile = File(outDir, "capture-${capture.requestId.take(8)}.$ext")
+                        runCatching { outFile.writeBytes(rawBytes) }
+                        if (capture.mime.startsWith("image/")) {
+                            runCatching {
+                                clipboardBridge.applyRemoteClipboardToSystem(
+                                    ClipboardItem(mime = capture.mime, bytes = rawBytes),
+                                    allowSensitive = false,
+                                )
+                            }
+                            _screenshotPreview.value = DesktopScreenshotPreview(
+                                fileName = outFile.name,
+                                mime = capture.mime,
+                                width = capture.width,
+                                height = capture.height,
+                                sizeBytes = rawBytes.size.toLong(),
+                                sourceKind = capture.mode,
+                                previewBytes = rawBytes,
+                                savedLocalPath = outFile.absolutePath,
+                            )
+                        }
+                        _statusBanner.value = "Captured ${capture.mode} from phone — copied & saved (${outFile.name})"
                     }
-                    val outDir = File(downloadDir, "ec0-captures").apply { mkdirs() }
-                    val outFile = File(outDir, "capture-${capture.requestId.take(8)}.$ext")
-                    runCatching { outFile.writeBytes(rawBytes) }
-                    _statusBanner.value = "Saved phone ${capture.mode} to ${outFile.name}"
+                }
+            }
+            launch {
+                node.latestScreenshotArrival.collect { arrival ->
+                    if (arrival != null) {
+                        val decoded = runCatching { arrival.previewBase64Url.decodeBase64Url() }.getOrNull()
+                        if (decoded != null) {
+                            _screenshotPreview.value = DesktopScreenshotPreview(
+                                fileName = arrival.fileName,
+                                mime = arrival.mime,
+                                width = arrival.width,
+                                height = arrival.height,
+                                sizeBytes = arrival.sizeBytes,
+                                sourceKind = arrival.sourceKind,
+                                previewBytes = decoded,
+                            )
+                        }
+                    }
+                }
+            }
+            launch {
+                node.biometricUnlockService.lastOutcome.collect { outcome ->
+                    if (outcome != null) {
+                        _statusBanner.value = outcome.detail
+                    }
                 }
             }
         }
@@ -1743,6 +2222,11 @@ class ContinuityHubController(
         node.clipboardShelfManager.dismissToast()
     }
 
+    fun clearUnpinnedClipboard() {
+        node.clipboardShelfManager.clearUnpinned()
+        _statusBanner.value = "Cleared unpinned items from clipboard shelf"
+    }
+
     fun startWebDavPhoneMount(dataSource: VfsMountDataSource) {
         scope.launch(Dispatchers.IO) {
             startWebDavPhoneMountBlocking(dataSource)
@@ -1762,7 +2246,15 @@ class ContinuityHubController(
             srv.start()
             webDavMountServer = srv
             _webDavMountUrl.value = srv.mountUrl
-            _statusBanner.value = "Mounted Phone VFS WebDAV on loopback ${srv.mountUrl}"
+            // Attempt GVFS mount in a bounded window so ~/Ec0-Phone opens directly in Files/Dolphin (V2).
+            val gvfsDir = runCatching { srv.mountViaGio(timeoutMs = 2_500L) }.getOrNull()
+            val symlink = srv.syncPhoneDriveSymlink(targetDir = gvfsDir ?: srv.resolveGvfsMountDirectory())
+            _phoneDriveSymlinkPath.value = symlink?.toString()
+            _statusBanner.value = if (symlink != null) {
+                "Phone Drive mounted at $symlink (${srv.mountUrl})"
+            } else {
+                "Phone Drive WebDAV live at ${srv.mountUrl} (browse below or open in Files)"
+            }
             return srv.mountUrl
         } catch (e: Exception) {
             _statusBanner.value = "WebDAV mount failed: ${e.message}"
@@ -1772,15 +2264,130 @@ class ContinuityHubController(
         }
     }
 
+    fun openPhoneDriveInFileManager() {
+        scope.launch(Dispatchers.IO) {
+            val srv = webDavLock.let { lock ->
+                lock.lock()
+                try { webDavMountServer } finally { lock.unlock() }
+            }
+            if (srv == null) {
+                _statusBanner.value = "Mount Phone Drive first to open it in Files / Dolphin"
+                return@launch
+            }
+            val commands = srv.buildOpenInFileManagerCommands()
+            var launchedCmd: String? = null
+            for (argv in commands) {
+                val ok = runCatching {
+                    val proc = ProcessBuilder(argv)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                    // Wait briefly so failing launchers (e.g. `gio open dav://` without gvfs-dav)
+                    // report non-zero exit instead of falsely succeeding.
+                    val exited = proc.waitFor(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (exited) proc.exitValue() == 0 else proc.isAlive
+                }.getOrDefault(false)
+                if (ok) {
+                    launchedCmd = argv.firstOrNull()
+                    break
+                }
+            }
+            srv.syncPhoneDriveSymlink()?.let { _phoneDriveSymlinkPath.value = it.toString() }
+            _statusBanner.value = if (launchedCmd != null) {
+                "Opened Phone Drive in $launchedCmd (${srv.mountUrl})"
+            } else {
+                "Connect file manager to webdav://ec0@127.0.0.1:${srv.boundPort}/ (install dolphin or gvfs-dav)"
+            }
+        }
+    }
+
     fun stopWebDavPhoneMount() {
         webDavLock.lock()
         try {
             runCatching { webDavMountServer?.close() }
             webDavMountServer = null
             _webDavMountUrl.value = null
-            _statusBanner.value = "Unmounted Phone VFS loopback WebDAV"
+            _phoneDriveSymlinkPath.value = null
+            _statusBanner.value = "Unmounted Phone Drive loopback WebDAV"
         } finally {
             webDavLock.unlock()
+        }
+    }
+
+    fun dismissPendingOtp() {
+        otpAutoTypeController.clear()
+    }
+
+    fun dismissBrowserTabHandoff() {
+        node.browserTabHandoffService.dismissActiveRemoteTab()
+    }
+
+    fun sendCurrentClipboardUrlToPhone() {
+        scope.launch(Dispatchers.IO) {
+            // Wayland/X11 native clipboard bridge first (AWT Toolkit.systemClipboard often returns
+            // empty or stale text under Wayland compositors like Hyprland/Sway).
+            val raw = clipboardBridge.readCurrentText()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching {
+                    val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                    cb.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
+                }.getOrNull()?.trim().orEmpty()
+            val safeUrl = runCatching {
+                ec0.core.engine.protocol.HandoffProtocol.validateSafeHandoffUrl(raw)
+            }.getOrNull()
+            if (safeUrl == null) {
+                _statusBanner.value = "Copy an http:// or https:// link first to hand it off to your phone"
+                return@launch
+            }
+            sendUrlHandoffToPhone(safeUrl)
+        }
+    }
+
+    fun copyScreenshotPreview() {
+        val preview = _screenshotPreview.value ?: return
+        scope.launch(Dispatchers.IO) {
+            val ok = clipboardBridge.applyRemoteClipboardToSystem(
+                ClipboardItem(mime = preview.mime, bytes = preview.previewBytes),
+                allowSensitive = false,
+            )
+            _statusBanner.value = if (ok) {
+                "Copied ${preview.fileName} to Linux clipboard"
+            } else {
+                "Install wl-clipboard or xclip to copy images automatically"
+            }
+        }
+    }
+
+    fun saveScreenshotPreview() {
+        val preview = _screenshotPreview.value ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val outDir = File(downloadDir, "ec0-screenshots").apply { mkdirs() }
+                val safeName = ec0.core.engine.protocol.ScreenshotContinuityProtocol.sanitizeFileName(preview.fileName)
+                val outFile = File(outDir, safeName)
+                outFile.writeBytes(preview.previewBytes)
+                _screenshotPreview.value = preview.copy(savedLocalPath = outFile.absolutePath)
+                _statusBanner.value = "Saved ${outFile.name} to ${outDir.absolutePath}"
+            }.onFailure { err ->
+                _statusBanner.value = "Could not save screenshot: ${err.message}"
+            }
+        }
+    }
+
+    fun dismissScreenshotPreview() {
+        _screenshotPreview.value = null
+        node.dismissLatestScreenshotArrival()
+    }
+
+    fun requestBiometricDesktopUnlock(action: String = ec0.core.engine.protocol.UnlockChallengeCommand.ACTION_UNLOCK_SESSION) {
+        scope.launch(Dispatchers.IO) {
+            val session = activeSessionOrNull()
+            if (session == null) {
+                _statusBanner.value = "Connect your paired phone first to request biometric unlock"
+                return@launch
+            }
+            node.biometricUnlockService.issueDesktopUnlockChallenge(session = session, action = action)
+            _statusBanner.value = "Sent biometric unlock challenge to ${session.peerAlias} — tap fingerprint on phone"
         }
     }
 
@@ -1833,6 +2440,33 @@ class ContinuityHubController(
                 val ok = autoTypeLatestOtp()
                 buildJsonObject { put("ok", ok); put("message", _statusBanner.value) }
             }
+            "open_command_palette" -> {
+                requestWindowVisibility(true)
+                triggerCommandPalette()
+                buildJsonObject { put("ok", true) }
+            }
+            "show_window" -> {
+                requestWindowVisibility(true)
+                buildJsonObject { put("ok", true) }
+            }
+            "hide_window" -> {
+                requestWindowVisibility(false)
+                buildJsonObject { put("ok", true) }
+            }
+            "sync_clipboard" -> {
+                syncLocalClipboardNow()
+                buildJsonObject { put("ok", true); put("message", _statusBanner.value) }
+            }
+            "open_uri" -> {
+                val uri = (payload["uri"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                requestWindowVisibility(true)
+                if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
+                    publishLocalBrowserTab(uri, title = "Handoff Link", mediaPositionSec = 0L)
+                } else if (uri.isNotBlank()) {
+                    _statusBanner.value = "Opened continuity link: ${uri.take(64)}"
+                }
+                buildJsonObject { put("ok", true); put("uri", uri) }
+            }
             "set_focus" -> {
                 val mode = (payload["mode"] as? JsonPrimitive)?.content ?: FocusSyncProtocol.MODE_DND
                 setFocusMode(mode)
@@ -1882,20 +2516,35 @@ class ContinuityHubController(
         }
     }
 
+    private fun normalizeCameraResolutionLabel(raw: String): String = when (raw.trim().lowercase()) {
+        "1920x1080", "1080p", "fhd" -> "1080p"
+        "1280x720", "720p", "hd" -> "720p"
+        "3840x2160", "2160p", "4k" -> "2160p"
+        else -> raw.trim().lowercase()
+    }
+
     private fun activeSessionOrNull() =
-        targetPeerDeviceIds().firstNotNullOfOrNull { node.activeSessionFor(it) }
+        _selectedPeerDeviceId.value?.let { node.activeSessionFor(it) }
+            ?: targetPeerDeviceIds().firstNotNullOfOrNull { node.activeSessionFor(it) }
 
     private fun targetPeerDeviceIds(): Set<String> {
+        val selected = _selectedPeerDeviceId.value
         val pinned = node.pinnedPeers.value.map { it.deviceId.lowercase() }
         val connected = node.connectionStates.value.keys
-        return (pinned + connected).toSet()
+        return linkedSetOf<String>().apply {
+            if (selected != null) add(selected)
+            addAll(pinned)
+            addAll(connected)
+        }
     }
 
     override fun close() {
         pairingQrRefreshJob?.cancel()
+        pairingQrPeerObserverJob?.cancel()
         reconnectJob?.cancel()
         presenceBeaconJob?.cancel()
         presenceAuthJob?.cancel()
+        batteryAlertJob?.cancel()
         mprisPollJob?.cancel()
         clipboardWatchJob?.cancel()
         notifForwardJob?.cancel()

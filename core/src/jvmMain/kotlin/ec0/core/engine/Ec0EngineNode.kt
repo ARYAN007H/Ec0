@@ -81,6 +81,8 @@ import ec0.core.engine.smartconnect.SmartConnectConstants
 import ec0.core.engine.smartconnect.SmartConnectNodeCoordinator
 import ec0.core.engine.smartconnect.SmartConnectPairedPeerRecord
 import ec0.core.engine.smartconnect.protocol.SmartConnectPeerStatusSnapshot
+import ec0.core.engine.transport.BulkDataPlaneClient
+import ec0.core.engine.transport.BulkDataPlaneServer
 import ec0.core.engine.transport.BulkStreamFrame
 import ec0.core.engine.transport.Ec0Client
 import ec0.core.engine.transport.Ec0Server
@@ -154,6 +156,12 @@ class OfflineOutboxQueue(
         val q = queuesByPeer[peerDeviceId.lowercase()] ?: return 0
         pruneExpiredLocked(q, nowMs)
         q.size
+    }
+
+    fun clearPeer(peerDeviceId: String) = lock.withLock {
+        val key = peerDeviceId.lowercase()
+        queuesByPeer.remove(key)
+        offlineSeqByPeer.remove(key)
     }
 
     private fun pruneExpiredLocked(q: ArrayDeque<Ec0Envelope>, nowMs: Long) {
@@ -346,6 +354,38 @@ class Ec0EngineNode(
         clockMs = clockMs,
     )
 
+    val biometricUnlockService = ec0.core.engine.services.BiometricUnlockService(
+        localIdentity = localIdentity,
+        localAlias = displayName,
+        launcher = processLauncher,
+        clockMs = clockMs,
+    )
+
+    private val _latestScreenshotArrival = MutableStateFlow<ec0.core.engine.protocol.ScreenshotArrivalInfo?>(null)
+    val latestScreenshotArrival: StateFlow<ec0.core.engine.protocol.ScreenshotArrivalInfo?> =
+        _latestScreenshotArrival.asStateFlow()
+
+    fun dismissLatestScreenshotArrival() {
+        _latestScreenshotArrival.value = null
+    }
+
+    fun sendScreenshotArrival(
+        peerDeviceId: String,
+        info: ec0.core.engine.protocol.ScreenshotArrivalInfo,
+    ): Boolean {
+        val session = sessionsByPeer[peerDeviceId.lowercase()] ?: return false
+        if (session.isClosed) return false
+        return runCatching {
+            session.sendInfo(
+                infoType = ec0.core.engine.protocol.ScreenshotContinuityProtocol.INFO_SCREENSHOT_ARRIVAL,
+                infoBody = info.toJsonObject(),
+                category = ec0.core.engine.protocol.ScreenshotContinuityProtocol.CATEGORY_MEDIA_CONTINUITY,
+                timestampMs = clockMs(),
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     // Lazy: constructing SmartConnectNodeCoordinator generates an RSA-2048 identity and
     // touches disk. Phone-side nodes (ec0↔ec0 only, Moto parity descoped) must not pay
     // that cost at startup — first touch of the coordinator is the desktop SC server start.
@@ -379,6 +419,17 @@ class Ec0EngineNode(
         }
     }
 
+    /** When true, rejects any peer attempting to downgrade from Hybrid ML-KEM-768 + X25519 to classical X25519. */
+    @Volatile
+    var requirePostQuantum: Boolean = false
+
+    private fun currentPostQuantumMode(): ec0.core.engine.crypto.PostQuantumMode =
+        if (requirePostQuantum) {
+            ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_REQUIRED
+        } else {
+            ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED
+        }
+
     private val client = Ec0Client(
         localIdentity = localIdentity,
         localAlias = displayName,
@@ -391,6 +442,7 @@ class Ec0EngineNode(
         onEndpointLearned = { deviceId, host, port ->
             (pinStore as? PersistentPinStore)?.recordKnownEndpoint(deviceId, host, port, clockMs())
         },
+        postQuantumModeProvider = ::currentPostQuantumMode,
     )
 
     private val server = Ec0Server(
@@ -404,9 +456,9 @@ class Ec0EngineNode(
         nowMs = clockMs,
         onSessionAuthenticated = { session ->
             engineLog.info(
-                "Session authenticated: peer=${session.peerAlias} id=${session.peerDeviceId}",
+                "Session authenticated: peer=${session.peerAlias} id=${session.peerDeviceId} suite=${session.cipherSuiteLabel}",
             )
-            attachAuthenticatedSession(session)
+            attachAuthenticatedSession(session, isOutbound = false)
         },
         // Handshake rejections were invisible before — every server-side failure
         // (bad pairing proof, timeout, protocol error) must say why.
@@ -415,6 +467,7 @@ class Ec0EngineNode(
                 "Server handshake failed: ${t.javaClass.simpleName}: ${t.message}",
             )
         },
+        postQuantumModeProvider = ::currentPostQuantumMode,
     )
 
     private val engineLog = java.util.logging.Logger.getLogger("ec0.engine.node")
@@ -446,9 +499,15 @@ class Ec0EngineNode(
      * mDNS multicast is filtered (hotspot client isolation drops it routinely).
      */
     private val lastKnownPeerIps = ConcurrentHashMap<String, String>()
+    private val sessionAttachedAtMs = ConcurrentHashMap<String, Long>()
+    private val sessionIsOutbound = ConcurrentHashMap<String, Boolean>()
     private val batchSeqByPeer = ConcurrentHashMap<String, AtomicLong>()
+    private val bulkDataPlaneServer = BulkDataPlaneServer(clockMs = clockMs)
     private val sessionExecutor = Executors.newCachedThreadPool { r ->
         Thread(r, "ec0-node-session-${localIdentity.deviceId.take(8)}").apply { isDaemon = true }
+    }
+    private val transferExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "ec0-bulk-transfer-${localIdentity.deviceId.take(8)}").apply { isDaemon = true }
     }
     private val stateLock = ReentrantLock()
     private val closed = AtomicBoolean(false)
@@ -536,7 +595,7 @@ class Ec0EngineNode(
                 explicitPort = explicitPort,
                 includeGatewayFallback = false,
             )
-            attachAuthenticatedSession(session)
+            attachAuthenticatedSession(session, isOutbound = true)
             session
         } catch (e: Exception) {
             setConnectionState(peerDeviceId, EngineConnectionState.BACKOFF)
@@ -581,20 +640,89 @@ class Ec0EngineNode(
         }
     }
 
-    fun activeSessionFor(peerDeviceId: String): Ec0Session? =
+    fun activeSessionFor(peerDeviceId: String): Ec0Session? = stateLock.withLock {
         sessionsByPeer[peerDeviceId.lowercase()]?.takeIf { !it.isClosed }
+    }
+
+    fun activeSessions(): List<Ec0Session> = stateLock.withLock {
+        sessionsByPeer.values.filter { !it.isClosed }
+    }
+
+    /**
+     * Rotates forward-secret AEAD session keys (`FRAME_KEY_UPDATE`) across all active
+     * sessions. Returns the highest new epoch reached, or `null` if no session is live.
+     */
+    fun rotateAllSessionKeys(): Int? {
+        val live = activeSessions()
+        if (live.isEmpty()) return null
+        var maxEpoch: Int? = null
+        for (session in live) {
+            val epoch = runCatching { session.rotateSessionKeys() }.getOrNull()
+            if (epoch != null && (maxEpoch == null || epoch > maxEpoch)) {
+                maxEpoch = epoch
+            }
+        }
+        return maxEpoch
+    }
 
     fun disconnectPeer(peerDeviceId: String) {
-        val removed = sessionsByPeer.remove(peerDeviceId.lowercase())
+        val removed = stateLock.withLock {
+            val s = sessionsByPeer.remove(peerDeviceId.lowercase())
+            setConnectionState(peerDeviceId, EngineConnectionState.DISCONNECTED)
+            s
+        }
         removed?.close()
-        setConnectionState(peerDeviceId, EngineConnectionState.DISCONNECTED)
     }
 
     fun unpairPeer(peerDeviceId: String): Boolean {
-        disconnectPeer(peerDeviceId)
-        val removed = pinStore.unpair(peerDeviceId.lowercase())
+        return revokePeerAndKillSession(peerDeviceId)
+    }
+
+    /**
+     * One-click "Lost Phone" revocation: immediately kills any active session with
+     * [peerDeviceId] (sending a best-effort signed `peer_revoked` notice before closing),
+     * deletes the peer pin from [pinStore], clears queued offline items for that peer,
+     * and refreshes state so the lost device cannot reconnect without fresh physical QR pairing.
+     */
+    fun revokePeerAndKillSession(peerDeviceId: String): Boolean {
+        val normalizedId = peerDeviceId.lowercase()
+        val liveSession = stateLock.withLock {
+            val s = sessionsByPeer.remove(normalizedId)
+            setConnectionState(normalizedId, EngineConnectionState.DISCONNECTED)
+            s
+        }
+        if (liveSession != null) {
+            runCatching {
+                liveSession.sendCmd(
+                    cmdType = "peer_revoked",
+                    reason = "Revoked by local owner",
+                    category = "security",
+                    timestampMs = clockMs(),
+                )
+            }
+            runCatching { liveSession.close() }
+        }
+        runCatching { outboxQueue.clearPeer(normalizedId) }
+        val removed = pinStore.unpair(normalizedId)
         refreshPinnedPeers()
-        return removed
+        return removed || liveSession != null
+    }
+
+    /**
+     * Emergency kill-all: terminates every live session and removes all pinned peers
+     * (used during local Ed25519 identity key rotation).
+     */
+    fun revokeAllPeersAndKillSessions(): Int {
+        val targets = (activeSessions().map { it.peerDeviceId } + pinStore.all().map { it.deviceId })
+            .map { it.lowercase() }
+            .distinct()
+        var revokedCount = 0
+        for (peerId in targets) {
+            if (revokePeerAndKillSession(peerId)) {
+                revokedCount++
+            }
+        }
+        return revokedCount
     }
 
     /**
@@ -683,6 +811,29 @@ class Ec0EngineNode(
     }
 
     /**
+     * Pipelines multiple files and/or directories in a single `FileOfferCommand` over
+     * one persistent Bulk Data Plane connection to [peerDeviceId].
+     */
+    fun sendFiles(
+        peerDeviceId: String,
+        files: List<File>,
+        transferId: String = java.util.UUID.randomUUID().toString(),
+        rttMs: Long = 10L,
+        isSoftApLink: Boolean = false,
+    ): FileOfferCommand {
+        val session = activeSessionFor(peerDeviceId)
+            ?: throw IllegalStateException("Peer $peerDeviceId is not connected")
+        val chunkSize = FileTransferService.recommendChunkSize(rttMs = rttMs, isSoftApLink = isSoftApLink)
+        val offer = fileTransferService.createOfferFromFiles(
+            roots = files,
+            transferId = transferId,
+            chunkSize = chunkSize,
+        )
+        fileTransferService.sendOffer(offer, sessionFileTransport(session))
+        return offer
+    }
+
+    /**
      * Broadcasts a signed battery/presence beacon to [peerDeviceId].
      */
     fun sendPresenceBeacon(peerDeviceId: String, beacon: PresenceBeaconInfo) {
@@ -749,8 +900,9 @@ class Ec0EngineNode(
         return items.size
     }
 
-    private fun attachAuthenticatedSession(session: Ec0Session) {
+    private fun attachAuthenticatedSession(session: Ec0Session, isOutbound: Boolean = false) {
         val peerId = session.peerDeviceId.lowercase()
+        val now = clockMs()
         session.peerRemoteIp?.let { remoteIp ->
             lastKnownPeerIps[peerId] = remoteIp
             // The peer dialed US, so our client-side resolver never learned its endpoint —
@@ -759,17 +911,56 @@ class Ec0EngineNode(
                 peerId,
                 remoteIp,
                 EngineConstants.PRIMARY_PORT,
-                clockMs(),
+                now,
             )
         }
         refreshPinnedPeers()
-        setConnectionState(peerId, EngineConnectionState.CONNECTED)
-        val previous = sessionsByPeer.put(peerId, session)
+        // Register session BEFORE publishing CONNECTED, both atomically under stateLock,
+        // and guard activeSessionFor with stateLock as well. Also deterministically
+        // deduplicate simultaneous inbound+outbound reconnect races (within 3s) using
+        // antisymmetric deviceId ordering so both peers keep the EXACT same socket.
+        var rejectedAsDuplicate = false
+        val previous = stateLock.withLock {
+            val existing = sessionsByPeer[peerId]
+            val existingAt = sessionAttachedAtMs[peerId] ?: 0L
+            val existingOutbound = sessionIsOutbound[peerId]
+            if (
+                existing != null &&
+                existing !== session &&
+                !existing.isClosed &&
+                existingOutbound != null &&
+                existingOutbound != isOutbound &&
+                (now - existingAt) in 0L..SIMULTANEOUS_SESSION_DEDUP_WINDOW_MS
+            ) {
+                val preferOutbound = localIdentity.deviceId.lowercase() < peerId
+                if (isOutbound != preferOutbound) {
+                    rejectedAsDuplicate = true
+                    null
+                } else {
+                    sessionsByPeer.put(peerId, session)
+                    sessionAttachedAtMs[peerId] = now
+                    sessionIsOutbound[peerId] = isOutbound
+                    setConnectionState(peerId, EngineConnectionState.CONNECTED)
+                    existing
+                }
+            } else {
+                val prev = sessionsByPeer.put(peerId, session)
+                sessionAttachedAtMs[peerId] = now
+                sessionIsOutbound[peerId] = isOutbound
+                setConnectionState(peerId, EngineConnectionState.CONNECTED)
+                prev
+            }
+        }
+        if (rejectedAsDuplicate) {
+            engineLog.info(
+                "Deduplicated simultaneous session for peer=$peerId (outbound=$isOutbound) — keeping canonical link",
+            )
+            runCatching { session.close() }
+            return
+        }
         if (previous != null && previous !== session) {
             runCatching { previous.close() }
         }
-
-        // Start background receive loop BEFORE flushing outbox
         sessionExecutor.execute {
             runSessionReceiveLoop(session)
         }
@@ -809,8 +1000,10 @@ class Ec0EngineNode(
             // CLOSE_WAIT socket on both ends per churn cycle (observed piling
             // up on the phone's /proc/net/tcp6).
             runCatching { session.close() }
-            if (sessionsByPeer.remove(peerId, session)) {
-                setConnectionState(peerId, EngineConnectionState.DISCONNECTED)
+            stateLock.withLock {
+                if (sessionsByPeer.remove(peerId, session)) {
+                    setConnectionState(peerId, EngineConnectionState.DISCONNECTED)
+                }
             }
         }
     }
@@ -874,6 +1067,19 @@ class Ec0EngineNode(
         if (browserTabHandoffService.handleControlEnvelope(envelope)) return
         if (transportFailoverCoordinator.handleControlEnvelope(envelope)) return
         if (cameraStudioEffectsController.handleControlEnvelope(envelope)) return
+        if (biometricUnlockService.handleControlEnvelope(peerDeviceId, envelope, session)) return
+        if (envelope.bodyType == ec0.core.engine.protocol.ScreenshotContinuityProtocol.INFO_SCREENSHOT_ARRIVAL) {
+            val body = envelope.innerBodyObject ?: (envelope.msgBody as? JsonObject) ?: return
+            runCatching {
+                val info = ec0.core.engine.protocol.ScreenshotArrivalInfo.fromJsonObject(body)
+                val decoded = ec0.core.engine.EngineEncoding.run { info.previewBase64Url.decodeBase64Url() }
+                val actualSha = ec0.core.engine.EngineEncoding.encodeHex(ec0.core.kdeconnect.Sha256.digest(decoded))
+                if (actualSha.equals(info.sha256Hex, ignoreCase = true)) {
+                    _latestScreenshotArrival.value = info
+                }
+            }
+            return
+        }
     }
 
     /**
@@ -924,9 +1130,51 @@ class Ec0EngineNode(
             override fun sendChunk(frame: BulkStreamFrame) {
                 session.sendBulkChunk(frame)
             }
+
+            override fun negotiateBulkReceiver(
+                transferId: String,
+                onFrame: (BulkStreamFrame) -> Unit,
+            ): Pair<Int, String>? {
+                if (closed.get() || session.isClosed) return null
+                val keys = session.handshakeSession.sessionKeys
+                return runCatching {
+                    bulkDataPlaneServer.issueTicket(
+                        transferId = transferId,
+                        sessionPrk = keys.prk,
+                        sessionId32 = keys.sessionId,
+                        onFrame = onFrame,
+                    )
+                }.getOrNull()
+            }
+
+            override fun openBulkSender(
+                transferId: String,
+                bulkPort: Int,
+                bulkToken: String,
+            ): BulkDataPlaneClient? {
+                val remoteHost = session.peerRemoteIp ?: return null
+                val keys = session.handshakeSession.sessionKeys
+                return runCatching {
+                    BulkDataPlaneClient.connect(
+                        host = remoteHost,
+                        port = bulkPort,
+                        transferId = transferId,
+                        tokenHex = bulkToken,
+                        sessionPrk = keys.prk,
+                        sessionId32 = keys.sessionId,
+                    )
+                }.getOrNull()
+            }
+
+            override fun runAsyncTransfer(task: () -> Unit) {
+                if (closed.get()) return
+                transferExecutor.execute {
+                    runCatching(task)
+                }
+            }
         }
 
-    private fun refreshPinnedPeers() {
+    fun refreshPinnedPeers() {
         _pinnedPeers.value = pinStore.all()
     }
 
@@ -944,6 +1192,7 @@ class Ec0EngineNode(
             runCatching { s.close() }
         }
         sessionsByPeer.clear()
+        runCatching { bulkDataPlaneServer.close() }
         runCatching { server.close() }
         runCatching { mdnsDiscovery.close() }
         runCatching { scrcpyCoordinator.close() }
@@ -951,11 +1200,13 @@ class Ec0EngineNode(
         runCatching { audioHandoffService.close() }
         runCatching { sidecarDisplayService.close() }
         runCatching { smartConnectCoordinator.close() }
+        transferExecutor.shutdownNow()
         sessionExecutor.shutdownNow()
     }
 
     companion object {
         const val CATEGORY_SYS: String = "sys"
         const val CMD_OFFLINE_FLUSH: String = "offline_flush"
+        const val SIMULTANEOUS_SESSION_DEDUP_WINDOW_MS: Long = 3_000L
     }
 }

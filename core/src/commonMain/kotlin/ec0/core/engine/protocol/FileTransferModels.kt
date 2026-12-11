@@ -138,6 +138,8 @@ data class FileAcceptCommand(
     val accepted: Boolean,
     val resumeFromChunk: Map<String, Int> = emptyMap(),
     val reason: String = "",
+    val bulkPort: Int? = null,
+    val bulkToken: String? = null,
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         put("transfer_id", transferId)
@@ -152,6 +154,10 @@ data class FileAcceptCommand(
         )
         if (reason.isNotEmpty()) {
             put("reason", reason)
+        }
+        if (bulkPort != null && bulkPort in 1..65535 && !bulkToken.isNullOrBlank()) {
+            put("bulk_port", bulkPort)
+            put("bulk_token", bulkToken)
         }
     }
 
@@ -170,11 +176,15 @@ data class FileAcceptCommand(
                 }
             }
             val reason = (obj["reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+            val bulkPort = (obj["bulk_port"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..65535 }
+            val bulkToken = (obj["bulk_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             return FileAcceptCommand(
                 transferId = transferId,
                 accepted = accepted,
                 resumeFromChunk = resumeMap,
                 reason = reason,
+                bulkPort = bulkPort,
+                bulkToken = bulkToken,
             )
         }
     }

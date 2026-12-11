@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ec0 — Hybrid Rust + Kotlin Continuity for Android &amp; Linux</title>
+    <meta
+      name="description"
+      content="Hybrid post-quantum continuity suite for Android and Linux: Rust FIPS 203 ML-KEM-768 + ChaCha20-Poly1305 engine inside native Jetpack Compose and Compose Desktop, backed by audited CI benchmarks."
+    />
+    <meta property="og:title" content="ec0 — Hybrid Rust + Kotlin Continuity for Android &amp; Linux" />
+    <meta
+      property="og:description"
+      content="Interactive Continuity sandbox and audited 3-way benchmarks (Pure Kotlin vs Pure Rust vs Production Hybrid) grounded in GitHub Actions Run #48646746242."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/web/styles.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <a class="brand" href="#top" aria-label="ec0 home">
+          <span class="brand-glyph" aria-hidden="true">0</span>
+          <span class="brand-name">ec0</span>
+          <span class="brand-edition">Hybrid v1.0 · PR #40</span>
+        </a>
+
+        <nav class="masthead-nav" aria-label="Primary">
+          <a href="#sandbox">01 Sandbox</a>
+          <a href="#benchmarks">02 Benchmarks</a>
+          <a href="#architecture">03 Architecture</a>
+          <a href="#audit">04 Audit Ledger</a>
+        </nav>
+
+        <div class="masthead-actions">
+          <button
+            class="btn-rule"
+            id="openPaletteBtn"
+            type="button"
+            title="Open Command Palette (Ctrl+K)"
+          >
+            <span>Palette</span>
+            <kbd>Ctrl+K</kbd>
+          </button>
+          <button
+            class="btn-rule"
+            id="themeToggleBtn"
+            type="button"
+            aria-label="Toggle color theme"
+          >
+            <span id="themeToggleLabel">Ink</span>
+          </button>
+          <a
+            class="btn-ink"
+            href="https://github.com/ARYAN007H/Ec0/pull/40"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            PR #40
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Editorial Hero -->
+      <section class="hero">
+        <div class="container hero-layout">
+          <div class="hero-copy">
+            <p class="folio-line">
+              <span class="mono">SPECIMEN NO. 40</span>
+              <span class="folio-rule" aria-hidden="true"></span>
+              <span class="mono">ANDROID &harr; LINUX · HYBRID ENGINE</span>
+            </p>
+            <h1>
+              Invisible continuity, engineered with a <em>Rust core</em> and
+              <em>native OS shells</em>.
+            </h1>
+            <p class="hero-lede">
+              ec0 bridges Android and Linux over local Wi-Fi with zero cloud relay.
+              Post-quantum ML-KEM-768 key exchange, ChaCha20-Poly1305 AEAD, SHA-256
+              integrity checks, and the resident <code class="inline-code">ec0d</code>
+              authenticated WebDAV daemon run in compiled Rust &mdash; while Jetpack Compose
+              and Compose Desktop preserve full OS-level APIs.
+            </p>
+            <div class="hero-cta-row">
+              <a class="btn-signal" href="#sandbox">Open Continuity Sandbox</a>
+              <a class="btn-rule" href="#benchmarks">Inspect Run #48646746242</a>
+            </div>
+          </div>
+
+          <aside class="hero-ledger" aria-label="Verified CI Run #48646746242 Measurements">
+            <div class="ledger-header">
+              <span class="mono">CI RUN #48646746242</span>
+              <span class="mono ledger-commit">commit 8d6bb6f</span>
+            </div>
+            <dl class="ledger-rows">
+              <div class="ledger-row">
+                <dt>ChaCha20-Poly1305 AEAD</dt>
+                <dd class="mono"><strong>528.8 MB/s</strong> <span class="delta-pos">4.66&times;</span></dd>
+                <dd class="ledger-note">Same-runner JNI vs 113.5 MB/s JDK JCA (64 MiB, 64 KiB chunks)</dd>
+              </div>
+              <div class="ledger-row">
+                <dt>FIPS 203 ML-KEM-768</dt>
+                <dd class="mono"><strong>196.1 &micro;s</strong> <span class="delta-pos">2.61&times;</span></dd>
+                <dd class="ledger-note">Same-runner JNI vs 511.4 &micro;s BouncyCastle (KEM round-trip)</dd>
+              </div>
+              <div class="ledger-row">
+                <dt>SHA-256 Stream Verify</dt>
+                <dd class="mono"><strong>1,617.7 MB/s</strong> <span class="delta-pos">8.17&times;</span></dd>
+                <dd class="ledger-note">Same-runner JNI vs 197.9 MB/s commonMain Kotlin</dd>
+              </div>
+              <div class="ledger-row">
+                <dt>ec0d Resident Footprint</dt>
+                <dd class="mono"><strong>2.91 MiB</strong> <span class="ledger-sub">/ 0.96 ms</span></dd>
+                <dd class="ledger-note">2,980 KB VmRSS idle daemon; 0.96 ms CLI <code>--help</code> median</dd>
+              </div>
+              <div class="ledger-row">
+                <dt>Android APK Overhead</dt>
+                <dd class="mono"><strong>9.04 MiB</strong> <span class="delta-neutral">+3.9%</span></dd>
+                <dd class="ledger-note">Raw APK (9,482,752 B) incl. 426.7 KiB arm64-v8a libec0_core.so</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Section 01: Interactive Continuity Sandbox -->
+      <section id="sandbox" class="band band-recessed">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-index mono">01 / INTERACTIVE SANDBOX</div>
+            <div class="section-title-block">
+              <h2>Experience the paired Android &harr; Linux workflow.</h2>
+              <p>
+                Trigger a 2FA SMS, push a clipboard item or API secret, flip Focus/DND,
+                or probe the VFS Path Guard with a traversal attack. This browser workbench
+                runs an exact JavaScript mirror of ec0&rsquo;s pure algorithms (it does not
+                open a live LAN socket).
+              </p>
+            </div>
+          </div>
+
+          <div class="workbench">
+            <!-- Android Device Pane -->
+            <div class="device-pane">
+              <div class="pane-bar">
+                <div>
+                  <div class="pane-title">Pixel 9 Pro &middot; Android 15</div>
+                  <div class="pane-meta mono">Jetpack Compose + libec0_core.so (arm64-v8a)</div>
+                </div>
+                <span class="mono pane-status" id="androidFocusBadge">FOCUS: OFF</span>
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label">Incoming SMS &rarr; Zero-Regex 2FA Sniffer</div>
+                <div class="btn-grid">
+                  <button class="btn-specimen" type="button" data-otp-preset="google">
+                    Google &middot; G-482910
+                  </button>
+                  <button class="btn-specimen" type="button" data-otp-preset="bank">
+                    Bank &middot; 739-204
+                  </button>
+                  <button class="btn-specimen" type="button" data-otp-preset="chat">
+                    Chat (non-OTP control)
+                  </button>
+                </div>
+                <div class="custom-row">
+                  <input
+                    id="customSmsInput"
+                    type="text"
+                    placeholder="Test custom SMS e.g. Your login code is 914-820"
+                    aria-label="Custom SMS text"
+                  />
+                  <button class="btn-ink" id="sendCustomSmsBtn" type="button">Send</button>
+                </div>
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label">Universal Clipboard &amp; Secret Scrubber</div>
+                <div class="custom-row">
+                  <input
+                    id="clipInput"
+                    type="text"
+                    placeholder="Type text or paste sk-proj... secret"
+                    aria-label="Clipboard text to sync"
+                  />
+                  <button class="btn-ink" id="sendClipBtn" type="button">Push</button>
+                </div>
+                <div class="btn-grid two-col">
+                  <button class="btn-specimen" type="button" id="pushLinkBtn">
+                    Push Repository URL
+                  </button>
+                  <button class="btn-specimen btn-warn" type="button" id="pushSecretBtn">
+                    Push API Key (45 s Scrub)
+                  </button>
+                </div>
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label">Bidirectional Controls &amp; Quick Share</div>
+                <div class="btn-grid three-col">
+                  <button class="btn-specimen" type="button" id="toggleDndBtn">
+                    Toggle DND
+                  </button>
+                  <button class="btn-specimen" type="button" id="sendFileBtn">
+                    Send 64 MiB RAW
+                  </button>
+                  <button class="btn-specimen" type="button" id="ringPhoneBtn">
+                    Ring Phone
+                  </button>
+                </div>
+              </div>
+
+              <div class="pane-foot mono" id="androidToast">
+                Ready. HardwareKeySealer active &middot; paired peers persist via device_id.
+              </div>
+            </div>
+
+            <!-- Encrypted Wire Inspector -->
+            <div class="wire-pane" aria-label="Encrypted Wire Channel">
+              <div class="wire-meta">
+                <span class="mono wire-suite">ML-KEM-768 + X25519</span>
+                <span class="mono wire-cipher">ChaCha20-Poly1305</span>
+              </div>
+              <div class="wire-sas">
+                <div class="wire-sas-label mono">16-DIGIT SAS</div>
+                <div class="wire-sas-value mono" id="sasCode">4829 1047 8392 6104</div>
+              </div>
+              <div class="wire-frames" id="wireLog" aria-live="polite">
+                <div class="wire-entry">
+                  <span class="mono">#0000</span>
+                  <span>SESSION ESTABLISHED &middot; ED25519 VERIFIED</span>
+                </div>
+              </div>
+              <div class="wire-foot mono">
+                <span>REKEY: 30 MIN</span>
+                <span id="frameCounter">FRAMES: 0</span>
+              </div>
+            </div>
+
+            <!-- Linux Desktop Pane -->
+            <div class="device-pane">
+              <div class="pane-bar">
+                <div>
+                  <div class="pane-title">Linux Workstation &middot; ec0d</div>
+                  <div class="pane-meta mono">2.91 MiB idle VmRSS &middot; 127.0.0.1 WebDAV</div>
+                </div>
+                <span class="mono pane-status" id="linuxFocusBadge">DND: OFF</span>
+              </div>
+
+              <!-- Dynamic 2FA Auto-Type HUD -->
+              <div class="otp-hud hidden" id="otpHud" role="status">
+                <div>
+                  <div class="otp-hud-eyebrow mono">2FA CODE EXTRACTED &middot; 1,056 ns JNI</div>
+                  <div class="otp-hud-code mono" id="otpHudCode">482910</div>
+                </div>
+                <button class="btn-signal" id="autoTypeOtpBtn" type="button">
+                  Auto-Type
+                </button>
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label">Linux Active Input Target (OTP Paste Destination)</div>
+                <input
+                  id="linuxOtpTarget"
+                  type="text"
+                  placeholder="Click Auto-Type on an incoming 2FA HUD to watch it type here"
+                  aria-label="Linux OTP auto-type target input"
+                />
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label-row">
+                  <span class="block-label">Clipboard Shelf (20-Item Ring)</span>
+                  <span class="mono muted-meta" id="shelfCount">0 / 20</span>
+                </div>
+                <div class="shelf-list" id="clipboardShelf">
+                  <div class="shelf-empty">No clipboard items synced yet.</div>
+                </div>
+              </div>
+
+              <div class="pane-block">
+                <div class="block-label">VFS Path Guard (WebDAV Loopback Containment)</div>
+                <div class="custom-row">
+                  <input
+                    id="vfsPathInput"
+                    type="text"
+                    value="/storage/emulated/0/DCIM/Camera/IMG_4821.dng"
+                    aria-label="VFS request path"
+                  />
+                  <button class="btn-ink" id="checkVfsBtn" type="button">Test</button>
+                </div>
+                <div class="btn-grid two-col">
+                  <button class="btn-specimen" type="button" id="vfsValidPreset">
+                    Valid Camera Path
+                  </button>
+                  <button class="btn-specimen btn-warn" type="button" id="vfsAttackPreset">
+                    Test ../../etc/passwd
+                  </button>
+                </div>
+                <div class="vfs-verdict mono" id="vfsResult">
+                  GRANTED: /storage/emulated/0/DCIM/Camera/IMG_4821.dng
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 02: Audited 3-Way Benchmarks -->
+      <section id="benchmarks" class="band">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-index mono">02 / VERIFIED BENCHMARKS</div>
+            <div class="section-title-block">
+              <h2>Pure Kotlin vs. Pure Rust vs. Production Hybrid.</h2>
+              <p>
+                Every value below comes directly from GitHub Actions CI logs and raw on-disk
+                artifact byte counts. All package sizes are normalized to binary MiB
+                (<code class="inline-code">1 MiB = 1,048,576 B</code>) with zero zip-vs-raw
+                mixing and zero unsourced baselines.
+              </p>
+            </div>
+          </div>
+
+          <!-- Prominent Methodology & Scope Disclosure (never hidden in tooltips) -->
+          <div class="disclosure-box" role="note" aria-label="Benchmark Methodology and Scope Disclosure">
+            <div class="disclosure-title mono">METHODOLOGY &amp; SCOPE DISCLOSURE</div>
+            <div class="disclosure-grid">
+              <p>
+                <strong>Same-Runner Controlled Control:</strong> Pure Kotlin and Production
+                Hybrid crypto/protocol metrics ran back-to-back in the identical
+                <code class="inline-code">ubuntu-latest</code> job (<a href="https://github.com/ARYAN007H/Ec0/actions/runs/48646746242" target="_blank" rel="noopener noreferrer">Run #48646746242</a>).
+                Shared CI runners exhibit 15&ndash;28% run-to-run variance across runs
+                (#48621929418, #48626453001, #48646746242), while JNI speedup ratios stay
+                consistent (AEAD 4.66&times;&ndash;4.98&times;, ML-KEM 2.61&times;&ndash;3.04&times;, SHA-256 7.65&times;&ndash;8.17&times;).
+              </p>
+              <p>
+                <strong>Cross-Runner Experiment Caveat:</strong> Pure Rust bars come from
+                archived experiment branch PR #41 (<a href="https://github.com/ARYAN007H/Ec0/actions/runs/48601484819" target="_blank" rel="noopener noreferrer">Run #48601484819</a>)
+                on a separate runner SKU. Its ML-KEM bar measures a full handshake (ML-KEM-768
+                + X25519 + Ed25519), whereas Kotlin/Hybrid measure ML-KEM-768 only. All
+                startup latencies measure CLI <code class="inline-code">--help</code>, not daemon init.
+              </p>
+            </div>
+          </div>
+
+          <div class="bench-controls">
+            <div class="tab-strip" role="tablist" aria-label="Benchmark categories">
+              <button
+                class="tab-btn active"
+                role="tab"
+                aria-selected="true"
+                data-bench-group="crypto"
+                type="button"
+              >
+                Crypto &amp; Protocol
+              </button>
+              <button
+                class="tab-btn"
+                role="tab"
+                aria-selected="false"
+                data-bench-group="footprint"
+                type="button"
+              >
+                Daemon RAM &amp; CLI Startup
+              </button>
+              <button
+                class="tab-btn"
+                role="tab"
+                aria-selected="false"
+                data-bench-group="packages"
+                type="button"
+              >
+                Raw Package &amp; APK Sizes
+              </button>
+            </div>
+
+            <div class="legend" aria-label="Architecture series legend">
+              <span class="legend-item">
+                <i class="swatch swatch-hybrid"></i>
+                Production Hybrid (PR #40)
+              </span>
+              <span class="legend-item">
+                <i class="swatch swatch-kotlin"></i>
+                Pure Kotlin Baseline
+              </span>
+              <span class="legend-item">
+                <i class="swatch swatch-rust"></i>
+                Pure Rust Experiment (PR #41)
+              </span>
+            </div>
+          </div>
+
+          <p class="bench-summary" id="benchSummary"></p>
+
+          <div class="bench-grid" id="benchGrid"></div>
+        </div>
+      </section>
+
+      <!-- Section 03: Hybrid Architecture -->
+      <section id="architecture" class="band band-recessed">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-index mono">03 / HYBRID ARCHITECTURE</div>
+            <div class="section-title-block">
+              <h2>Rust owns the hot path. Kotlin owns the platform.</h2>
+              <p>
+                Rewriting the entire UI in Rust (PR #41) shrank binaries but sacrificed
+                Jetpack Compose, CameraX QR scanning, MediaProjection, BiometricPrompt, and
+                native Wayland/X11 IME behavior. Moving only the shared cryptographic and
+                protocol engine into Rust keeps every native OS integration intact.
+              </p>
+            </div>
+          </div>
+
+          <div class="arch-matrix">
+            <article class="arch-col">
+              <div class="arch-num mono">LAYER A &middot; ANDROID</div>
+              <h3>Native Android Shell</h3>
+              <p class="arch-desc">
+                Jetpack Compose UI, CameraX QR scanner, MediaProjection screen mirror,
+                BiometricPrompt hardware approval, Quick Settings Tile, and Share Sheet.
+              </p>
+              <ul class="spec-list">
+                <li><strong>Boot Auto-Start:</strong> Parses real <code class="inline-code">pinned_peers.json</code> (<code class="inline-code">device_id</code> schema)</li>
+                <li><strong>Network Policy:</strong> Global cleartext disabled; loopback-only <code class="inline-code">network_security_config.xml</code></li>
+                <li><strong>Native Core:</strong> Loads <code class="inline-code">arm64-v8a/libec0_core.so</code> (426.7 KiB)</li>
+              </ul>
+            </article>
+
+            <article class="arch-col arch-col-featured">
+              <div class="arch-num mono">LAYER B &middot; SHARED RUST CORE</div>
+              <h3>rust-core Workspace</h3>
+              <p class="arch-desc">
+                Compiled with <code class="inline-code">opt-level=3</code>,
+                <code class="inline-code">lto="fat"</code>, <code class="inline-code">panic="abort"</code>,
+                and exact <code class="inline-code">fips203 = "=0.4.3"</code> pinning.
+              </p>
+              <ul class="spec-list">
+                <li><strong>ec0-crypto:</strong> FIPS 203 ML-KEM-768, X25519, Ed25519, RFC 8439 ChaCha20-Poly1305, HKDF-SHA256</li>
+                <li><strong>ec0-protocol:</strong> Zero-regex 2FA OTP sniffer &amp; canonical VFS Path Guard</li>
+                <li><strong>ec0-engine &amp; ec0d:</strong> Authenticated loopback WebDAV (Bearer/Basic, Host check, symlink containment) + Unix IPC</li>
+              </ul>
+            </article>
+
+            <article class="arch-col">
+              <div class="arch-num mono">LAYER C &middot; LINUX DESKTOP</div>
+              <h3>Compose Desktop + ec0d</h3>
+              <p class="arch-desc">
+                ProGuard-shrunk Compose Desktop app paired with the bundled 612.5 KiB native
+                <code class="inline-code">ec0d</code> daemon in .deb, .rpm, and AppImage.
+              </p>
+              <ul class="spec-list">
+                <li><strong>Single-Source AppRun:</strong> Unified <code class="inline-code">packaging/appimage/AppRun</code> routes CLI flags cleanly</li>
+                <li><strong>.deb / .rpm Parity:</strong> Bundles <code class="inline-code">ec0d</code> at <code class="inline-code">/opt/ec0/lib/app/resources/ec0d</code></li>
+                <li><strong>Security Posture:</strong> 64 KiB pre-auth frame cap, per-IP concurrency cap, deferred QR pinning</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 04: Honest Trade-offs & Audit Hardening Ledger -->
+      <section id="audit" class="band">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-index mono">04 / HONEST TRADE-OFFS &amp; AUDIT LEDGER</div>
+            <div class="section-title-block">
+              <h2>What is verified, what was hardened, and what stays explicit.</h2>
+              <p>
+                Production engineering means stating limitations alongside strengths. Every
+                PR #40 release blocker flagged in code review has been resolved and verified
+                in CI, while device-only tests and cryptographic boundaries remain clearly documented.
+              </p>
+            </div>
+          </div>
+
+          <div class="ledger-table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Dimension</th>
+                  <th>Pure Kotlin (Historical)</th>
+                  <th>Pure Rust (PR #41 Demo)</th>
+                  <th class="col-hybrid">Production Hybrid (PR #40)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Linux Background Daemon</td>
+                  <td>JVM + Skiko (~110&ndash;145 MiB)</td>
+                  <td>4.43 MiB VmRSS (demo hub)</td>
+                  <td class="col-hybrid">2.91 MiB VmRSS (<code class="inline-code">ec0d</code>, real auth WebDAV)</td>
+                </tr>
+                <tr>
+                  <td>AEAD 64 MiB (Same-Runner)</td>
+                  <td>113.5 MB/s (JDK JCA)</td>
+                  <td>398.3 MB/s (separate runner)</td>
+                  <td class="col-hybrid">528.8 MB/s (4.66&times; faster via JNI)</td>
+                </tr>
+                <tr>
+                  <td>Raw AppImage / APK</td>
+                  <td>54.37 MiB / 8.70 MiB</td>
+                  <td>3.82 MiB / 3.92 MiB</td>
+                  <td class="col-hybrid">55.36 MiB / 9.04 MiB (+3.9% APK)</td>
+                </tr>
+                <tr>
+                  <td>Android OS Integrations</td>
+                  <td>Full (Compose, CameraX, FGS)</td>
+                  <td>Missing (NativeActivity, FGS risk)</td>
+                  <td class="col-hybrid">Full (Compose, CameraX, BiometricPrompt)</td>
+                </tr>
+                <tr>
+                  <td>Cryptographic Scope</td>
+                  <td>BouncyCastle ML-KEM + Ed25519</td>
+                  <td>Rust ML-KEM + Ed25519 (ephemeral ID)</td>
+                  <td class="col-hybrid">PQ confidentiality (ML-KEM-768) + Ed25519 identity; not FIPS 140-3 validated</td>
+                </tr>
+                <tr>
+                  <td>Hardware / Device Testing</td>
+                  <td>JVM unit tests only</td>
+                  <td>Rust unit tests only</td>
+                  <td class="col-hybrid">648+ CI unit/integration runs (no physical phone/paired LAN CI runner yet)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="hardening-grid">
+            <div class="hardening-card">
+              <div class="mono hardening-tag">RESOLVED IN 8d6bb6f</div>
+              <h3>Audit Hardening Shipped to PR #40</h3>
+              <ul class="spec-list">
+                <li><strong>Android Boot Fixed:</strong> <code class="inline-code">Ec0BootReceiver</code> parses real <code class="inline-code">device_id</code> JSON, backed by a <code class="inline-code">PersistentPinStore</code> round-trip test.</li>
+                <li><strong>Real Authenticated Rust WebDAV:</strong> Replaced static stub with 256-bit Bearer/Basic auth, Host DNS-rebinding rejection, symlink-safe containment, and <code class="inline-code">0600</code> token file.</li>
+                <li><strong>Handshake &amp; DoS Hardening:</strong> QR peer pins commit only after Ed25519 <code class="inline-code">CLIENT_AUTH</code> verifies; 64 KiB pre-auth frame cap; per-IP concurrency cap; 32-entry biometric cap.</li>
+                <li><strong>Release Pipeline Parity:</strong> <code class="inline-code">release.yml</code> builds Rust Linux/Android native libs, bundles <code class="inline-code">ec0d</code> in .deb/.rpm/AppImage, runs full tests, and enforces release signing on <code class="inline-code">v*</code> tags.</li>
+              </ul>
+            </div>
+
+            <div class="hardening-card">
+              <div class="mono hardening-tag">EXPLICIT BOUNDARIES</div>
+              <h3>Open Engineering Boundaries</h3>
+              <ul class="spec-list">
+                <li><strong>Physical Device Verification:</strong> Automated CI covers Rust + JVM + Android unit tests and APK/deb/rpm/AppImage artifact verification, not live physical Android hardware pairing.</li>
+                <li><strong>PQ Scope Precision:</strong> ML-KEM-768 secures session confidentiality against harvest-now-decrypt-later; long-term peer authentication uses classical Ed25519 with 16-digit SAS.</li>
+                <li><strong>PR #41 Status:</strong> Remains open solely as a historical pure-Rust benchmark archive; PR #40 is the single production branch.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="colophon">
+      <div class="container colophon-inner">
+        <div>
+          <span class="brand-name">ec0</span>
+          <span class="mono colophon-meta">GPL-3.0-only &middot; Production Hybrid PR #40 &middot; Run #48646746242</span>
+        </div>
+        <div class="colophon-links mono">
+          <a href="https://github.com/ARYAN007H/Ec0/pull/40" target="_blank" rel="noopener noreferrer">PR #40</a>
+          <a href="https://github.com/ARYAN007H/Ec0/actions/runs/48646746242" target="_blank" rel="noopener noreferrer">CI Run #48646746242</a>
+          <a href="https://github.com/ARYAN007H/Ec0/pull/41" target="_blank" rel="noopener noreferrer">PR #41 Archive</a>
+          <a href="/README.md">README</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Command Palette Modal (Ctrl+K) -->
+    <div class="palette-backdrop hidden" id="paletteBackdrop" role="dialog" aria-modal="true" aria-label="ec0 Command Palette">
+      <div class="palette-modal">
+        <div class="palette-input-wrap">
+          <span class="mono palette-prompt">&gt;</span>
+          <input
+            id="paletteSearch"
+            type="text"
+            placeholder="Run a continuity command..."
+            autocomplete="off"
+          />
+          <kbd>ESC</kbd>
+        </div>
+        <div class="palette-list" id="paletteList"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/web/app.js"></script>
+  </body>
+</html>

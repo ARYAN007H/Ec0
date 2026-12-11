@@ -1,0 +1,218 @@
+name: Release Packages (.deb / .rpm / AppImage / musl ec0d & ec0-relay / Direct APK & Play AAB)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  package-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust (Linux musl + glibc + Android arm64-v8a)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-linux-android
+
+      - name: Install cargo-zigbuild & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,cargo-deny
+
+      - name: Install Cosign (keyless Sigstore signing)
+        uses: sigstore/cosign-installer@v3
+
+      - name: Install Linux packaging tools (rpm, fakeroot, binutils, musl-tools, ziglang)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm fakeroot binutils musl-tools
+          python3 -m venv "$RUNNER_TEMP/zigvenv"
+          "$RUNNER_TEMP/zigvenv/bin/pip" install -q ziglang
+          cat <<'EOF' > "$RUNNER_TEMP/zigvenv/bin/zig"
+          #!/usr/bin/env bash
+          exec "$(dirname "$0")/python" -m ziglang "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigvenv/bin/zig"
+          echo "$RUNNER_TEMP/zigvenv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/zigvenv/bin/zig" version
+
+      - name: Cache Rust cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core -> target
+
+      - name: Setup Gradle (cached)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Supply-Chain Security Gate (cargo-deny)
+        run: cargo deny --manifest-path rust-core/Cargo.toml check
+
+      - name: Test Rust Core Workspace (locked)
+        env:
+          EC0_FUZZ_ITERS: "10000"
+        run: cargo test --locked --manifest-path rust-core/Cargo.toml --workspace
+
+      - name: Build Static musl ec0d & ec0-relay + Execution Smoke Test
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path rust-core/Cargo.toml \
+            --target x86_64-unknown-linux-musl -p ec0-daemon -p ec0-relay
+          EC0D_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0d"
+          RELAY_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0-relay"
+          file "$EC0D_BIN" | grep -qiE 'statically linked|static-pie linked'
+          file "$RELAY_BIN" | grep -qiE 'statically linked|static-pie linked'
+          "$EC0D_BIN" --version
+          "$RELAY_BIN" --version
+          mkdir -p desktop/resources/linux-x64
+          cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
+          chmod +x desktop/resources/linux-x64/ec0d
+
+      - name: Build Linux JNI (libec0_core.so) targeting glibc 2.31
+        run: |
+          set -euo pipefail
+          cargo zigbuild --locked --release --manifest-path rust-core/Cargo.toml \
+            --target x86_64-unknown-linux-gnu.2.31 -p ec0-ffi
+          LIB_PATH="rust-core/target/x86_64-unknown-linux-gnu/release/libec0_core.so"
+          mkdir -p core/src/jvmMain/resources/native/linux-x86_64
+          cp "$LIB_PATH" core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
+          GLIBC_VERS=$(objdump -T "$LIB_PATH" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV || true)
+          python3 - "$GLIBC_VERS" <<'PY'
+          import sys
+          for line in sys.argv[1].splitlines():
+              ver = line.strip().replace("GLIBC_", "")
+              if not ver:
+                  continue
+              major, minor = map(int, ver.split(".")[:2])
+              if (major, minor) > (2, 31):
+                  raise SystemExit(f"ERROR: libec0_core.so requires {line}, exceeding glibc 2.31 floor!")
+          PY
+
+      - name: Cross-Compile Android JNI (arm64-v8a)
+        run: |
+          set -euo pipefail
+          NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build --locked --release --manifest-path rust-core/Cargo.toml --target aarch64-linux-android -p ec0-ffi
+          mkdir -p android-app/src/main/jniLibs/arm64-v8a
+          cp rust-core/target/aarch64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
+
+      - name: Verify Hybrid Engine & Full Test Gate
+        env:
+          EC0_REQUIRE_NATIVE_RUST: "1"
+        run: |
+          set -euo pipefail
+          gradle :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
+          node --test web/core-logic.test.mjs
+
+      - name: Prepare Release Android Keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.EC0_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ec0-release.keystore"
+            chmod 600 "$RUNNER_TEMP/ec0-release.keystore"
+            echo "EC0_RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/ec0-release.keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Linux (.deb/.rpm) & Android (Direct APK + Play AAB) + Smoke Checks
+        env:
+          EC0_REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          EC0_RELEASE_STORE_PASSWORD: ${{ secrets.EC0_RELEASE_STORE_PASSWORD }}
+          EC0_RELEASE_KEY_ALIAS: ${{ secrets.EC0_RELEASE_KEY_ALIAS }}
+          EC0_RELEASE_KEY_PASSWORD: ${{ secrets.EC0_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle :desktop:packageReleaseDeb :desktop:packageReleaseRpm :desktop:createReleaseDistributable \
+            :android-app:assembleDirectRelease :android-app:bundlePlayRelease --no-daemon --stacktrace
+          DEB_FILE=$(ls desktop/build/compose/binaries/main-release/deb/*.deb | head -n 1)
+          rm -rf "$RUNNER_TEMP/deb-smoke"
+          dpkg-deb -x "$DEB_FILE" "$RUNNER_TEMP/deb-smoke"
+          PACKAGED_EC0D=$(find "$RUNNER_TEMP/deb-smoke" -name ec0d -type f | head -n 1)
+          test -x "$PACKAGED_EC0D"
+          "$PACKAGED_EC0D" --version
+          unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/arm64-v8a/libec0_core.so'
+          unzip -l android-app/build/outputs/bundle/playRelease/android-app-play-release.aab | grep 'base/lib/arm64-v8a/libec0_core.so'
+          PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
+          test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
+          if grep -E 'READ_SMS|SEND_SMS|MANAGE_EXTERNAL_STORAGE' "$PLAY_MANIFEST"; then
+            echo "ERROR: Restricted permission leaked into Play AAB merged manifest!"
+            exit 1
+          fi
+
+      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d)
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPDIR="$RUNNER_TEMP/ec0.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr"
+          cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
+          cp rust-core/target/x86_64-unknown-linux-musl/release/ec0d "$APPDIR/usr/bin/ec0d"
+          chmod +x "$APPDIR/usr/bin/ec0d"
+          "$APPDIR/usr/bin/ec0d" --version
+          cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+          cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          cp packaging/appimage/AppRun "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
+          cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
+          mkdir -p desktop/build/compose/binaries/main-release/appimage
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
+            "$APPDIR" desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage
+
+      - name: Collect Release Artifacts, Generate SHA256SUMS & Sign with Keyless Cosign
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          find desktop/build/compose/binaries/main-release -type f \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) -exec cp {} release-artifacts/ \;
+          cp rust-core/target/x86_64-unknown-linux-musl/release/ec0d release-artifacts/ec0d-linux-x86_64-musl
+          cp rust-core/target/x86_64-unknown-linux-musl/release/ec0-relay release-artifacts/ec0-relay-linux-x86_64-musl
+          cp android-app/build/outputs/apk/direct/release/android-app-direct-release.apk release-artifacts/ec0-android-direct.apk
+          cp android-app/build/outputs/bundle/playRelease/android-app-play-release.aab release-artifacts/ec0-android-play.aab
+          (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
+          cosign sign-blob --yes --bundle release-artifacts/SHA256SUMS.txt.sigstore.json release-artifacts/SHA256SUMS.txt
+          ls -lh release-artifacts
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Generate SLSA Build Provenance Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-artifacts/*
+
+      - name: Upload release bundle workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ec0-release-packages
+          path: release-artifacts/*
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-artifacts/*

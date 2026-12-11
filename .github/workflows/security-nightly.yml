@@ -1,0 +1,35 @@
+name: security-nightly
+
+on:
+  schedule:
+    # Run daily at 04:00 UTC to catch newly disclosed RustSec advisories & extended fuzz checks
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+jobs:
+  security-audit-and-fuzz:
+    name: Nightly Advisory Audit & Extended Fuzz Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Cache Rust cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core -> target
+
+      - name: Check RustSec Advisories, Licenses, Bans & Sources
+        run: cargo deny --manifest-path rust-core/Cargo.toml check
+
+      - name: Run Extended 50,000-Iteration Deterministic Fuzz & Property Tests
+        env:
+          EC0_FUZZ_ITERS: "50000"
+        run: cargo test --locked --manifest-path rust-core/Cargo.toml --workspace --release

@@ -41,9 +41,12 @@ class ClipboardService(
     val maxClipboardBytes: Int = ClipboardSyncPayload.DEFAULT_MAX_CLIPBOARD_BYTES,
     val inlineThresholdBytes: Int = ClipboardSyncPayload.INLINE_THRESHOLD_BYTES,
     val chunkSizeBytes: Int = EngineConstants.DEFAULT_FILE_CHUNK_BYTES,
+    private val echoCooldownMs: Long = 5_000L,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onRemoteClipboardApplied: (ClipboardItem) -> Unit = {},
 ) {
     private val streamIdCounter = AtomicInteger(10_000)
+    private val recentAppliedRemoteHashes = ConcurrentHashMap<String, Long>()
 
     @Volatile
     var lastAppliedRemoteSha256: String? = null
@@ -102,8 +105,10 @@ class ClipboardService(
         }
 
         val sha = item.sha256Hex.lowercase()
-        if (sha == lastAppliedRemoteSha256) {
-            // The local OS clipboard watcher just fired for the item we wrote from a remote peer
+        val now = clockMs()
+        val recentAppliedAt = recentAppliedRemoteHashes[sha]
+        if (sha == lastAppliedRemoteSha256 || (recentAppliedAt != null && (now - recentAppliedAt) <= echoCooldownMs)) {
+            // The local OS clipboard watcher just fired (immediately or delayed) for a remote item we wrote
             return ClipboardPushOutcome.SUPPRESSED_LOOPBACK_ECHO
         }
         if (sha == lastSentLocalSha256) {
@@ -247,6 +252,11 @@ class ClipboardService(
             )
         }
         lastAppliedRemoteSha256 = actualShaHex
+        val now = clockMs()
+        if (recentAppliedRemoteHashes.size >= 32) {
+            recentAppliedRemoteHashes.entries.removeIf { (now - it.value) > echoCooldownMs }
+        }
+        recentAppliedRemoteHashes[actualShaHex] = now
         val item = ClipboardItem(
             mime = mime,
             bytes = bytes,

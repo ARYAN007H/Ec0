@@ -38,13 +38,13 @@ object Ec0Motion {
     fun <T> gentle() = spring<T>(dampingRatio = 0.92f, stiffness = Spring.StiffnessLow)
 }
 
-// ---- Shapes: oversized expressive corners ----
+// ---- Shapes: crisp monochrome studio geometry (Linear / Raycast) ----
 object Ec0Shapes {
-    val hero = RoundedCornerShape(32.dp)
-    val card = RoundedCornerShape(24.dp)
-    val tile = RoundedCornerShape(18.dp)
-    val chip = RoundedCornerShape(12.dp)
-    val pill = RoundedCornerShape(100)
+    val hero = RoundedCornerShape(14.dp)
+    val card = RoundedCornerShape(12.dp)
+    val tile = RoundedCornerShape(10.dp)
+    val chip = RoundedCornerShape(8.dp)
+    val pill = RoundedCornerShape(8.dp)
 }
 
 // ---- Expressive Typography: crisp display scale, generous weight contrast, tabular figures ----
@@ -132,15 +132,16 @@ val Ec0Typography: Typography = Typography(
     ),
 )
 
-/** Curated M3 Expressive seeds. [id] is what [ec0.ui.models.SettingsState.themeSeed] stores. */
+/** Curated studio & M3 seeds. [id] is what [ec0.ui.models.SettingsState.themeSeed] stores. */
 enum class Ec0Seed(val id: String, val label: String, val swatch: Color) {
+    STUDIO("studio", "Monochrome Studio", Color(0xFFE5E7EB)),
     AMBER("amber", "Warm Amber", Color(0xFFFFB947)),
     VIOLET("violet", "Electric Violet", Color(0xFFD0BCFF)),
     TEAL("teal", "Jade Teal", Color(0xFF7CD5CB)),
     COBALT("cobalt", "Cobalt Spark", Color(0xFF8AB4F8));
 
     companion object {
-        fun fromId(id: String?): Ec0Seed = entries.firstOrNull { it.id == id?.lowercase() } ?: AMBER
+        fun fromId(id: String?): Ec0Seed = entries.firstOrNull { it.id == id?.lowercase() } ?: STUDIO
     }
 }
 
@@ -157,21 +158,21 @@ data class Ec0Colors(
 
 private fun semanticColorsFor(dark: Boolean, scheme: ColorScheme): Ec0Colors = if (dark) {
     Ec0Colors(
-        localSend = Color(0xFF67D4FF),
-        synergy = Color(0xFFCFBCFF),
-        kdeConnect = Color(0xFF8CD3A4),
-        success = Color(0xFF5BE095),
-        warning = Color(0xFFFFB947),
+        localSend = Color(0xFF38BDF8),
+        synergy = Color(0xFFC4B5FD),
+        kdeConnect = Color(0xFF6EE7B7),
+        success = Color(0xFF34D399),
+        warning = Color(0xFFFBBF24),
         heroContainer = scheme.primaryContainer,
         onHeroContainer = scheme.onPrimaryContainer,
     )
 } else {
     Ec0Colors(
-        localSend = Color(0xFF00668B),
-        synergy = Color(0xFF6750A4),
-        kdeConnect = Color(0xFF1B6D40),
-        success = Color(0xFF137333),
-        warning = Color(0xFF9A5B00),
+        localSend = Color(0xFF0284C7),
+        synergy = Color(0xFF6D28D9),
+        kdeConnect = Color(0xFF059669),
+        success = Color(0xFF059669),
+        warning = Color(0xFFD97706),
         heroContainer = scheme.primaryContainer,
         onHeroContainer = scheme.onPrimaryContainer,
     )
@@ -179,13 +180,13 @@ private fun semanticColorsFor(dark: Boolean, scheme: ColorScheme): Ec0Colors = i
 
 val LocalEc0Colors = staticCompositionLocalOf {
     Ec0Colors(
-        localSend = Color(0xFF67D4FF),
-        synergy = Color(0xFFCFBCFF),
-        kdeConnect = Color(0xFF8CD3A4),
-        success = Color(0xFF5BE095),
-        warning = Color(0xFFFFB947),
-        heroContainer = Color(0xFF5D4000),
-        onHeroContainer = Color(0xFFFFDDB0),
+        localSend = Color(0xFF38BDF8),
+        synergy = Color(0xFFC4B5FD),
+        kdeConnect = Color(0xFF6EE7B7),
+        success = Color(0xFF34D399),
+        warning = Color(0xFFFBBF24),
+        heroContainer = Color(0xFF18181D),
+        onHeroContainer = Color(0xFFFAFAFA),
     )
 }
 
@@ -203,8 +204,8 @@ private fun darkScheme(
     secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
     tertiary = tertiary, onTertiary = onTertiary,
     tertiaryContainer = tertiaryContainer, onTertiaryContainer = onTertiaryContainer,
-    error = Color(0xFFFFB4AB), onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
+    error = Color(0xFFF87171), onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D), onErrorContainer = Color(0xFFFEE2E2),
     surface = surface, onSurface = onSurface,
     surfaceVariant = containerHighest, onSurfaceVariant = onSurfaceVariant,
     surfaceContainerLowest = containerLowest, surfaceContainerLow = containerLow,
@@ -227,8 +228,8 @@ private fun lightScheme(
     secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
     tertiary = tertiary, onTertiary = onTertiary,
     tertiaryContainer = tertiaryContainer, onTertiaryContainer = onTertiaryContainer,
-    error = Color(0xFFBA1A1A), onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF410002),
+    error = Color(0xFFDC2626), onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2), onErrorContainer = Color(0xFF7F1D1D),
     surface = surface, onSurface = onSurface,
     surfaceVariant = containerHigh, onSurfaceVariant = onSurfaceVariant,
     surfaceContainerLowest = containerLowest, surfaceContainerLow = containerLow,
@@ -237,7 +238,34 @@ private fun lightScheme(
     outline = outline, outlineVariant = outlineVariant,
 )
 
-// ---- Warm Amber (default): cold void, warm signal ----
+// ---- Monochrome Studio (default): Linear × Raycast obsidian & crisp pure white ----
+private val StudioDark = darkScheme(
+    primary = Color(0xFFFAFAFA), onPrimary = Color(0xFF09090B),
+    primaryContainer = Color(0xFF1F1F26), onPrimaryContainer = Color(0xFFFAFAFA),
+    secondary = Color(0xFFA1A1AA), onSecondary = Color(0xFF09090B),
+    secondaryContainer = Color(0xFF18181D), onSecondaryContainer = Color(0xFFE4E4E7),
+    tertiary = Color(0xFF60A5FA), onTertiary = Color(0xFF0B192C),
+    tertiaryContainer = Color(0xFF172554), onTertiaryContainer = Color(0xFFDBEAFE),
+    surface = Color(0xFF09090B), onSurface = Color(0xFFFAFAFA), onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF3F3F46), outlineVariant = Color(0xFF232329),
+    containerLowest = Color(0xFF050507), containerLow = Color(0xFF0E0E11),
+    container = Color(0xFF131317), containerHigh = Color(0xFF1B1B21), containerHighest = Color(0xFF24242C),
+)
+
+private val StudioLight = lightScheme(
+    primary = Color(0xFF18181B), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFF4F4F5), onPrimaryContainer = Color(0xFF18181B),
+    secondary = Color(0xFF52525B), onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF4F4F5), onSecondaryContainer = Color(0xFF27272A),
+    tertiary = Color(0xFF2563EB), onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFDBEAFE), onTertiaryContainer = Color(0xFF1E3A8A),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF09090B), onSurfaceVariant = Color(0xFF52525B),
+    outline = Color(0xFFA1A1AA), outlineVariant = Color(0xFFE4E4E7),
+    containerLowest = Color(0xFFFFFFFF), containerLow = Color(0xFFFAFAFB),
+    container = Color(0xFFF4F4F6), containerHigh = Color(0xFFECEEF1), containerHighest = Color(0xFFE4E4E7),
+)
+
+// ---- Warm Amber: cold void, warm signal ----
 private val AmberDark = darkScheme(
     primary = Color(0xFFFFB947), onPrimary = Color(0xFF422C00),
     primaryContainer = Color(0xFF5D4000), onPrimaryContainer = Color(0xFFFFDDB0),
@@ -358,11 +386,12 @@ private val Ec0ShapeScale = Shapes(
 @Composable
 fun Ec0Theme(
     dark: Boolean,
-    seed: Ec0Seed = Ec0Seed.AMBER,
+    seed: Ec0Seed = Ec0Seed.STUDIO,
     dynamicColorScheme: ColorScheme? = null,
     content: @Composable () -> Unit,
 ) {
     val scheme = dynamicColorScheme ?: when (seed) {
+        Ec0Seed.STUDIO -> if (dark) StudioDark else StudioLight
         Ec0Seed.AMBER -> if (dark) AmberDark else AmberLight
         Ec0Seed.VIOLET -> if (dark) VioletDark else VioletLight
         Ec0Seed.TEAL -> if (dark) TealDark else TealLight

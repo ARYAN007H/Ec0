@@ -3,6 +3,7 @@
  */
 package ec0.ui.panels
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,25 +19,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.automirrored.filled.ScheduleSend
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,21 +55,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ec0.ui.models.UiBridge
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.ec0Colors
+import ec0.ui.widgets.BiometricHardwareKeyCard
 import ec0.ui.widgets.ClipboardShelfCard
 import ec0.ui.widgets.ContinuityStudioAndCaptureCard
 import ec0.ui.widgets.FocusSidecarAndTurboCard
 import ec0.ui.widgets.LinkTelemetrySparkline
-import ec0.ui.widgets.SmsInboxCard
 import ec0.ui.widgets.SectionHeader
+import ec0.ui.widgets.SingleAppVirtualDisplayCard
+import ec0.ui.widgets.SmsInboxCard
 
 /**
- * Continuity features — Universal Control, Remote Input, Universal Clipboard,
- * Bidirectional Notification Relay, BLE Proximity Auto-Lock, Instant Hotspot,
- * USB-C Direct Tunnel, Live Link Telemetry Sparkline, and URL Handoff.
+ * Continuity — ships only verified, working end-to-end pillars:
+ * Remote Input, Universal Clipboard + Encrypted Clipboard Shelf,
+ * Notification Relay (+ Desktop→Phone privacy policy), USB-C Direct Link,
+ * Native Phone Storage Mount (WebDAV), URL Handoff, and Live Link Telemetry.
  */
 @Composable
 fun SyncPanel(bridge: UiBridge) {
@@ -74,10 +83,14 @@ fun SyncPanel(bridge: UiBridge) {
     val clipboardSyncEnabled = remember { bridge.clipboardSyncEnabled }.collectAsState()
     val notificationRelayEnabled = remember { bridge.notificationRelayEnabled }.collectAsState()
     val usbTunnelActive by bridge.usbTunnelActive.collectAsState()
+    val webDavMountUrl by bridge.webDavMountUrl.collectAsState()
+    val audioSinkActive by bridge.audioSinkActive.collectAsState()
+    val outboxPendingCount by bridge.outboxPendingCount.collectAsState()
+    val universalControlBackend by bridge.universalControlBackend.collectAsState()
     val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
     val linkTelemetry by bridge.linkTelemetry.collectAsState()
-    val proximitySummary by bridge.proximitySummary.collectAsState()
     val hotspotSsid by bridge.hotspotSsid.collectAsState()
+    val mutedNotificationApps by bridge.mutedNotificationApps.collectAsState()
 
     val remoteInputLocal = bridge.remoteInput
     val remoteInputAvailable: Boolean = if (remoteInputLocal != null) {
@@ -101,7 +114,6 @@ fun SyncPanel(bridge: UiBridge) {
         bridge.remoteInput?.let { remoteInput ->
             FeatureCard(
                 icon = Icons.Filled.Mouse,
-                accent = ec0Colors().synergy,
                 title = "Remote Input",
                 live = remoteInputAvailable,
                 onToggle = if (remoteInputAvailable) ({ _ -> remoteInput.openTouchpad() }) else null,
@@ -116,7 +128,6 @@ fun SyncPanel(bridge: UiBridge) {
         // Universal Clipboard
         FeatureCard(
             icon = Icons.Filled.ContentCopy,
-            accent = ec0Colors().synergy,
             title = "Universal Clipboard",
             live = caps.clipboardSync && clipboardSyncEnabled.value,
             checked = clipboardSyncEnabled.value,
@@ -131,7 +142,6 @@ fun SyncPanel(bridge: UiBridge) {
         // Notification Relay (Phone ↔ Desktop)
         FeatureCard(
             icon = Icons.Filled.Notifications,
-            accent = ec0Colors().localSend,
             title = "Notification Relay",
             live = caps.notifications && notificationRelayEnabled.value,
             checked = notificationRelayEnabled.value,
@@ -147,7 +157,8 @@ fun SyncPanel(bridge: UiBridge) {
         if (bridge.hasDesktopIntegration) {
             Card(
                 shape = Ec0Shapes.card,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -156,7 +167,7 @@ fun SyncPanel(bridge: UiBridge) {
                             Text(
                                 "Mirror desktop alerts to phone",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 "Forwards Linux desktop notifications to your paired phone",
@@ -209,11 +220,113 @@ fun SyncPanel(bridge: UiBridge) {
             }
         }
 
+        // Desktop-only: Native Phone Storage Mount (Loopback WebDAV for Dolphin/Nautilus)
+        if (bridge.hasDesktopIntegration) {
+            FeatureCard(
+                icon = Icons.Filled.FolderShared,
+                title = "Phone Storage Mount",
+                live = webDavMountUrl != null,
+                checked = webDavMountUrl != null,
+                onToggle = { bridge.toggleWebDavPhoneMount() },
+                detail = webDavMountUrl?.let { "Mounted at $it — open directly in Dolphin or Nautilus" }
+                    ?: "Expose paired phone storage as a local authenticated WebDAV mount",
+            )
+
+            // PipeWire Bidirectional Audio Bridge (Phone -> PC live PCM16 sink)
+            FeatureCard(
+                icon = Icons.Filled.GraphicEq,
+                title = "Phone Audio Sink",
+                live = audioSinkActive,
+                checked = audioSinkActive,
+                onToggle = { bridge.togglePhoneAudioSink() },
+                detail = if (audioSinkActive) {
+                    "Streaming 48 kHz phone audio into Linux PipeWire / PulseAudio speakers"
+                } else {
+                    "Stream phone playback or mic audio directly through your PC speakers via PipeWire"
+                },
+            )
+
+            // Universal Control screen-edge cursor handoff with Wayland portal capability status
+            Card(
+                shape = Ec0Shapes.card,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Universal Control Edge",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Slide PC cursor off an edge to control phone · $universalControlBackend",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    val edges = listOf("off" to "Off", "left" to "Left", "right" to "Right", "top" to "Top", "bottom" to "Bottom")
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        edges.forEachIndexed { idx, (wire, label) ->
+                            SegmentedButton(
+                                selected = settings.universalControlEdge.equals(wire, ignoreCase = true),
+                                onClick = { bridge.setUniversalControlEdge(wire) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, edges.size),
+                            ) {
+                                Text(label, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Continuity Capture (Photo/Scan/Sketch), Two-Way PipeWire Audio & Studio Effects
+            ContinuityStudioAndCaptureCard(bridge)
+
+            // Single-App Virtual Display Launcher + Hardware Codec (H.264 / H.265 / AV1)
+            SingleAppVirtualDisplayCard(bridge)
+
+            // Walk-Away Auto-Lock & Post-Quantum Biometric Desktop Unlock
+            BiometricHardwareKeyCard(bridge)
+
+            // Focus / DND Sync, Sidecar Display & Wi-Fi Direct Turbo
+            FocusSidecarAndTurboCard(bridge)
+
+            // Persistent SMS Inbox & Quick Compose
+            SmsInboxCard(bridge)
+        }
+
+        // Offline Continuity Outbox status badge when items are queued for reconnect
+        if (outboxPendingCount > 0) {
+            Surface(
+                shape = Ec0Shapes.card,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ScheduleSend, contentDescription = null, tint = ec0Colors().warning, modifier = Modifier.size(18.dp))
+                    Text(
+                        "$outboxPendingCount item(s) queued in Continuity Outbox — will auto-deliver on reconnect",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
         // Desktop-only: USB-C Direct Tunnel (Tier-0 ultra-low-latency transport)
         if (bridge.hasUsbTunnelControl) {
             FeatureCard(
                 icon = Icons.Filled.Usb,
-                accent = MaterialTheme.colorScheme.tertiary,
                 title = "USB-C Direct Link",
                 live = usbTunnelActive,
                 checked = usbTunnelActive,
@@ -226,101 +339,78 @@ fun SyncPanel(bridge: UiBridge) {
             )
         }
 
-        // Desktop-only: Universal Control screen-edge cursor barrier
+        // Desktop-only: Instant Hotspot 1-click connect via NetworkManager / USB Tethering
         if (bridge.hasDesktopIntegration) {
             Card(
                 shape = Ec0Shapes.card,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), Ec0Shapes.tile),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Filled.Mouse, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("Universal Control", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Slide your mouse past a monitor edge to seamlessly control your paired phone",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    ) {
-                        listOf("off" to "Off", "left" to "Left Edge", "right" to "Right Edge", "top" to "Top Edge", "bottom" to "Bottom Edge").forEach { (key, label) ->
-                            val selected = settings.universalControlEdge.equals(key, ignoreCase = true)
-                            FilledTonalButton(
-                                onClick = { bridge.setUniversalControlEdge(key) },
-                                shape = Ec0Shapes.pill,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            ) {
-                                Text(label)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // BLE Proximity Walk-Away Auto-Lock
-            FeatureCard(
-                icon = Icons.Filled.BluetoothSearching,
-                accent = MaterialTheme.colorScheme.primary,
-                title = "Walk-Away Auto-Lock",
-                live = settings.walkAwayAutoLock,
-                checked = settings.walkAwayAutoLock,
-                onToggle = { bridge.setWalkAwayAutoLock(it) },
-                detail = if (settings.walkAwayAutoLock) {
-                    "BLE Proximity active ($proximitySummary) — locks desktop 15s after you step away"
-                } else {
-                    "Automatically locks this Linux workstation when your phone moves out of range"
-                },
-            )
-
-            // Instant Phone Hotspot 1-click connect
-            Card(
-                shape = Ec0Shapes.card,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f), Ec0Shapes.tile),
+                            .size(40.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.WifiTethering, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Filled.WifiTethering,
+                            contentDescription = null,
+                            tint = if (hotspotSsid != null) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("Instant Hotspot", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Instant Hotspot", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            hotspotSsid?.let { "Phone hotspot ready: $it" }
-                                ?: "Join your paired phone's Wi-Fi hotspot in one click via NetworkManager",
+                            hotspotSsid?.let { "Phone hotspot '$it' advertised — 1-click join via NetworkManager" }
+                                ?: "Request phone hotspot or auto-detect USB tethering with one click",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    FilledTonalButton(
-                        onClick = bridge::joinPhoneHotspot,
-                        shape = Ec0Shapes.pill,
-                    ) {
-                        Text(if (hotspotSsid != null) "Join" else "Request")
+                    FilledTonalButton(onClick = bridge::joinPhoneHotspot, shape = Ec0Shapes.pill) {
+                        Text(if (hotspotSsid != null) "Join" else "Activate", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        // Muted Notification Apps management card (only visible when at least one app is muted)
+        if (mutedNotificationApps.isNotEmpty()) {
+            Card(
+                shape = Ec0Shapes.card,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.NotificationsOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Muted Notification Apps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    mutedNotificationApps.sorted().forEach { pkg ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                pkg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            FilledTonalButton(
+                                onClick = { bridge.unmuteNotificationApp(pkg) },
+                                shape = Ec0Shapes.pill,
+                            ) {
+                                Text("Unmute", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -329,23 +419,32 @@ fun SyncPanel(bridge: UiBridge) {
         // Real-Time Link Telemetry Sparkline Card
         Card(
             shape = Ec0Shapes.card,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Filled.Speed, contentDescription = null, tint = ec0Colors().success, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Speed, contentDescription = null, tint = ec0Colors().success, modifier = Modifier.size(18.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Link Telemetry", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Link Telemetry · ${linkTelemetry.gradeLabel}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         val latestRtt = linkTelemetry.rttSamplesMs.lastOrNull()
                         Text(
                             buildString {
                                 append(linkTelemetry.transportLabel)
                                 if (latestRtt != null) append(" · ${latestRtt} ms RTT")
-                                if (linkTelemetry.autoFailoverActive) append(" · auto-failover")
+                                if (linkTelemetry.jitterMs > 0) append(" · ±${linkTelemetry.jitterMs} ms jitter")
+                                append(" · ${linkTelemetry.recommendedBitrateMbps} Mbps rec")
+                                if (linkTelemetry.autoFailoverActive) append(" · failover")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -360,26 +459,27 @@ fun SyncPanel(bridge: UiBridge) {
         Card(
             shape = Ec0Shapes.card,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), Ec0Shapes.tile),
+                            .size(40.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.Link,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("URL Handoff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("URL Handoff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
                             "Open any https:// link immediately on your paired device",
                             style = MaterialTheme.typography.bodySmall,
@@ -404,7 +504,7 @@ fun SyncPanel(bridge: UiBridge) {
                         onValueChange = { handoffDraft = it },
                         placeholder = { Text("https://example.com") },
                         singleLine = true,
-                        shape = Ec0Shapes.pill,
+                        shape = Ec0Shapes.chip,
                         keyboardActions = KeyboardActions(onSend = { sendUrl() }),
                         modifier = Modifier.weight(1f),
                     )
@@ -413,7 +513,7 @@ fun SyncPanel(bridge: UiBridge) {
                         enabled = handoffDraft.trim().startsWith("http://") || handoffDraft.trim().startsWith("https://"),
                         shape = Ec0Shapes.pill,
                     ) {
-                        Text("Send")
+                        Text("Send", maxLines = 1, softWrap = false)
                     }
                 }
                 remoteHandoffUrl?.takeIf { it.isNotBlank() }?.let { incomingUrl ->
@@ -431,28 +531,26 @@ fun SyncPanel(bridge: UiBridge) {
                             incomingUrl,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(onClick = bridge::openRemoteHandoff, shape = Ec0Shapes.pill) {
-                            Text("Open")
+                            Text("Open", maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         }
 
-        // Features #1..#12: Continuity Pro Cards
-        ContinuityStudioAndCaptureCard(bridge)
-        FocusSidecarAndTurboCard(bridge)
+        // Real encrypted 20-slot cross-device Clipboard Shelf
         ClipboardShelfCard(bridge)
-        SmsInboxCard(bridge)
     }
 }
 
 @Composable
 private fun FeatureCard(
     icon: ImageVector,
-    accent: androidx.compose.ui.graphics.Color,
     title: String,
     live: Boolean,
     detail: String,
@@ -461,39 +559,48 @@ private fun FeatureCard(
 ) {
     Card(
         shape = Ec0Shapes.card,
-        colors = CardDefaults.cardColors(
-            containerColor = if (live) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainer,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(
+            1.dp,
+            if (live) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .background(accent.copy(alpha = if (live) 0.28f else 0.12f), Ec0Shapes.tile),
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, Ec0Shapes.tile),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = if (live) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = (if (live) ec0Colors().success else MaterialTheme.colorScheme.outline)
-                            .copy(alpha = 0.15f),
-                    ) {
-                        Text(
-                            if (live) "LIVE" else "OFF",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (live) ec0Colors().success else MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(
+                                if (live) ec0Colors().success else MaterialTheme.colorScheme.outlineVariant,
+                                CircleShape,
+                            ),
+                    )
                 }
                 Text(
                     detail,
@@ -502,6 +609,7 @@ private fun FeatureCard(
                 )
             }
             if (onToggle != null) {
+                Spacer(Modifier.width(10.dp))
                 Switch(checked = checked, onCheckedChange = { onToggle(it) })
             }
         }

@@ -42,7 +42,7 @@ class VfsLoopbackWebDavServer(
 ) : Closeable {
     private val running = AtomicBoolean(false)
     private var httpServer: HttpServer? = null
-    private val executor = Executors.newFixedThreadPool(4) { r ->
+    private val executor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "ec0-vfs-webdav").apply { isDaemon = true }
     }
 
@@ -81,6 +81,10 @@ class VfsLoopbackWebDavServer(
 
     private fun handleRequest(exchange: HttpExchange) {
         try {
+            if (!isAllowedLoopbackHost(exchange.requestHeaders.getFirst("Host"))) {
+                sendText(exchange, 403, "Forbidden Host header")
+                return
+            }
             if (!isAuthorized(exchange)) {
                 exchange.responseHeaders.set("WWW-Authenticate", "Basic realm=\"ec0-phone-vfs\"")
                 sendText(exchange, 401, "Unauthorized")
@@ -160,7 +164,7 @@ class VfsLoopbackWebDavServer(
             sendText(exchange, 404, "Not Found")
             return
         }
-        exchange.responseHeaders.set("Content-Type", "application/octet-stream")
+        exchange.responseHeaders.set("Content-Type", inferMimeType(relPath))
         if (headOnly) {
             exchange.sendResponseHeaders(200, -1)
             exchange.close()
@@ -168,6 +172,94 @@ class VfsLoopbackWebDavServer(
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
+    }
+
+    /**
+     * Attempts to mount this loopback WebDAV server via GVFS (`gio mount`) passing the
+     * per-session credentials exclusively via stdin (never argv) so `$XDG_RUNTIME_DIR/gvfs`
+     * and `~/Ec0-Phone` become browsable in any Linux file manager (Dolphin, Nautilus, Thunar).
+     */
+    fun mountViaGio(timeoutMs: Long = 4_000L): java.io.File? {
+        if (!running.get() || boundPort <= 0 || authToken.isBlank()) return null
+        resolveGvfsMountDirectory()?.let { existing ->
+            syncPhoneDriveSymlink(targetDir = existing)
+            return existing
+        }
+        runCatching {
+            val proc = ProcessBuilder("gio", "mount", "dav://ec0@127.0.0.1:$boundPort/")
+                .redirectErrorStream(true)
+                .start()
+            proc.outputStream.use { out ->
+                // gio mount prompts for Password (username is already in URI)
+                out.write("$authToken\n".toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+            proc.waitFor(timeoutMs.coerceIn(500L, 10_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (proc.isAlive) proc.destroyForcibly()
+        }
+        val mounted = resolveGvfsMountDirectory()
+        if (mounted != null) {
+            syncPhoneDriveSymlink(targetDir = mounted)
+        }
+        return mounted
+    }
+
+    /**
+     * Ordered list of safe argv-only commands to open the mounted Phone Drive in the
+     * user's native Linux file manager (GNOME Files / KDE Dolphin / XDG fallback).
+     */
+    fun buildOpenInFileManagerCommands(): List<List<String>> {
+        val gvfsDir = resolveGvfsMountDirectory()
+        val symlink = defaultPhoneDriveLinkPath().toFile()
+        return buildList {
+            if (gvfsDir != null && gvfsDir.exists()) {
+                val target = if (symlink.exists()) symlink.absolutePath else gvfsDir.absolutePath
+                add(listOf("xdg-open", target))
+            }
+            if (authToken.isNotBlank()) {
+                add(listOf("kioclient", "exec", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
+                add(listOf("dolphin", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
+            }
+            add(listOf("gio", "open", "dav://ec0@127.0.0.1:$boundPort/"))
+            add(listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$boundPort/"))
+            add(listOf("xdg-open", "dav://ec0@127.0.0.1:$boundPort/"))
+        }
+    }
+
+    /**
+     * Returns the standard Linux GVFS mount directory path under `$XDG_RUNTIME_DIR/gvfs`
+     * when `gio mount dav://ec0@127.0.0.1:<port>/` is active.
+     */
+    fun resolveGvfsMountDirectory(
+        xdgRuntimeDir: String? = System.getenv("XDG_RUNTIME_DIR"),
+    ): java.io.File? {
+        if (boundPort <= 0) return null
+        val base = xdgRuntimeDir?.trim().takeIf { !it.isNullOrEmpty() } ?: return null
+        val gvfsRoot = java.io.File(base, "gvfs")
+        val exact = java.io.File(gvfsRoot, "dav:host=127.0.0.1,port=$boundPort,user=ec0")
+        if (exact.isDirectory) return exact
+        return gvfsRoot.listFiles()?.firstOrNull {
+            it.isDirectory && it.name.startsWith("dav:") && it.name.contains("127.0.0.1") && it.name.contains("port=$boundPort")
+        }
+    }
+
+    /**
+     * Safely points `~/Ec0-Phone` (or [linkPath]) at the active GVFS mount directory so
+     * Photos & Downloads show up directly inside Files/Dolphin/VS Code. Never overwrites
+     * a real directory or regular file — only creates or replaces an existing symlink.
+     */
+    fun syncPhoneDriveSymlink(
+        linkPath: java.nio.file.Path = defaultPhoneDriveLinkPath(),
+        targetDir: java.io.File? = resolveGvfsMountDirectory(),
+    ): java.nio.file.Path? {
+        val target = targetDir?.takeIf { it.isDirectory } ?: return null
+        return runCatching {
+            if (java.nio.file.Files.exists(linkPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!java.nio.file.Files.isSymbolicLink(linkPath)) return null
+                java.nio.file.Files.delete(linkPath)
+            }
+            java.nio.file.Files.createSymbolicLink(linkPath, target.toPath())
+        }.getOrNull()
     }
 
     private fun isAuthorized(exchange: HttpExchange): Boolean {
@@ -199,10 +291,60 @@ class VfsLoopbackWebDavServer(
         runCatching { httpServer?.stop(0) }
         httpServer = null
         invalidateCache()
+        removePhoneDriveSymlink()
         executor.shutdownNow()
     }
 
     companion object {
+        /**
+         * Defense-in-depth against DNS rebinding: allows only loopback Host headers
+         * (`127.0.0.1`, `localhost`, or `[::1]`, with optional `:port`).
+         */
+        fun isAllowedLoopbackHost(hostHeader: String?): Boolean {
+            if (hostHeader == null) return true // HTTP/1.0 or minimal local clients without Host
+            val trimmed = hostHeader.trim().lowercase()
+            if (trimmed.isEmpty()) return false
+            val hostOnly = if (trimmed.startsWith("[")) {
+                val closeIdx = trimmed.indexOf(']')
+                if (closeIdx < 0) return false
+                trimmed.substring(0, closeIdx + 1)
+            } else {
+                trimmed.substringBefore(':')
+            }
+            return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "[::1]"
+        }
+
+        fun defaultPhoneDriveLinkPath(): java.nio.file.Path =
+            java.nio.file.Paths.get(System.getProperty("user.home", "."), "Ec0-Phone")
+
+        fun removePhoneDriveSymlink(linkPath: java.nio.file.Path = defaultPhoneDriveLinkPath()): Boolean =
+            runCatching {
+                if (java.nio.file.Files.isSymbolicLink(linkPath)) {
+                    java.nio.file.Files.delete(linkPath)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+
+        fun inferMimeType(pathOrName: String): String =
+            when (pathOrName.substringAfterLast('.', "").lowercase()) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "mp4", "m4v" -> "video/mp4"
+                "mkv" -> "video/x-matroska"
+                "mp3" -> "audio/mpeg"
+                "flac" -> "audio/flac"
+                "wav" -> "audio/wav"
+                "pdf" -> "application/pdf"
+                "txt", "md", "log" -> "text/plain; charset=utf-8"
+                "json" -> "application/json"
+                "zip" -> "application/zip"
+                else -> "application/octet-stream"
+            }
+
         fun decodeUriPath(rawPath: String): String =
             runCatching { URLDecoder.decode(rawPath, "UTF-8") }.getOrDefault(rawPath)
 
@@ -240,11 +382,16 @@ class VfsLoopbackWebDavServer(
                 "<D:resourcetype><D:collection/></D:resourcetype>" +
                 "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
 
-        private fun buildFileResponseXml(href: String, entry: VfsEntryDto): String =
-            "<D:response><D:href>${escapeXml(href)}</D:href><D:propstat><D:prop>" +
+        private fun buildFileResponseXml(href: String, entry: VfsEntryDto): String {
+            val mime = inferMimeType(entry.name)
+            val etag = "\"${entry.size.coerceAtLeast(0L)}-${entry.name.hashCode()}\""
+            return "<D:response><D:href>${escapeXml(href)}</D:href><D:propstat><D:prop>" +
                 "<D:displayname>${escapeXml(entry.name)}</D:displayname>" +
                 "<D:resourcetype/>" +
                 "<D:getcontentlength>${entry.size.coerceAtLeast(0L)}</D:getcontentlength>" +
+                "<D:getcontenttype>${escapeXml(mime)}</D:getcontenttype>" +
+                "<D:getetag>${escapeXml(etag)}</D:getetag>" +
                 "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        }
     }
 }

@@ -56,7 +56,20 @@ object SystemBinaryCommandExecutor : BinaryCommandExecutor {
         timeoutMs: Long,
     ): BinaryCommandResult {
         require(command.isNotEmpty()) { "Command argv must not be empty" }
-        val proc = ProcessBuilder(command).start()
+        val bin = command.first()
+        // CRITICAL: `wl-copy` (Wayland) and `xclip -i` (X11) fork a background daemon child
+        // to serve clipboard selections; that child inherits stdout/stderr pipe FDs and stays
+        // alive until the clipboard is overwritten. Redirecting stdout/stderr to DISCARD avoids
+        // blocking forever on `proc.inputStream.readBytes()` after the parent exits!
+        val isForkingClipboardWriter =
+            (bin == "wl-copy" || (bin == "xclip" && command.contains("-i"))) &&
+                (stdin.isNotEmpty() || command.contains("--clear"))
+        val pb = ProcessBuilder(command)
+        if (isForkingClipboardWriter) {
+            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.redirectError(ProcessBuilder.Redirect.DISCARD)
+        }
+        val proc = pb.start()
         if (stdin.isNotEmpty()) {
             proc.outputStream.use { out ->
                 out.write(stdin)
@@ -68,7 +81,14 @@ object SystemBinaryCommandExecutor : BinaryCommandExecutor {
         val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) {
             proc.destroyForcibly()
-            throw IOException("Command timed out after ${timeoutMs}ms: ${command.first()}")
+            throw IOException("Command timed out after ${timeoutMs}ms: $bin")
+        }
+        if (isForkingClipboardWriter) {
+            return BinaryCommandResult(
+                exitCode = proc.exitValue(),
+                stdout = ByteArray(0),
+                stderr = "",
+            )
         }
         val stdout = proc.inputStream.readBytes()
         val stderr = proc.errorStream.bufferedReader().readText()
@@ -94,6 +114,15 @@ data class LinuxSystemCapabilities(
     val hasCamDroidCli: Boolean,
     val v4l2DevicePath: String = CamDroidConstants.DEFAULT_V4L2_DEVICE,
     val v4l2DeviceReady: Boolean = false,
+    val uinputWritable: Boolean = false,
+    val hasYdotool: Boolean = false,
+    val hasXdotool: Boolean = false,
+    val hasFfmpeg: Boolean = false,
+    val hasFfplay: Boolean = false,
+    val hasPwCat: Boolean = false,
+    val hasXdgDesktopPortal: Boolean = false,
+    val hasInputCapturePortal: Boolean = false,
+    val hasLibei: Boolean = false,
 ) {
     val clipboardReady: Boolean
         get() = when (displayServer) {
@@ -106,10 +135,37 @@ data class LinuxSystemCapabilities(
         get() = hasNotifySend || hasGdbus
 
     val screenMirrorReady: Boolean
-        get() = hasAdb && hasScrcpy
+        get() = (hasAdb && hasScrcpy) || hasFfplay
 
     val continuityCameraReady: Boolean
-        get() = v4l2DeviceReady && (hasCamDroidCli || (hasAdb && hasScrcpy))
+        get() = v4l2DeviceReady && (hasFfmpeg || hasCamDroidCli || (hasAdb && hasScrcpy))
+
+    val remoteInputReady: Boolean
+        get() = when (displayServer) {
+            LinuxDisplayServer.WAYLAND -> uinputWritable || hasYdotool
+            LinuxDisplayServer.X11 -> uinputWritable || hasXdotool || hasYdotool
+            LinuxDisplayServer.HEADLESS -> uinputWritable
+        }
+
+    val universalControlBackendLabel: String
+        get() = when {
+            displayServer == LinuxDisplayServer.WAYLAND && hasInputCapturePortal && hasLibei ->
+                "Wayland Portal (InputCapture + libei)"
+            displayServer == LinuxDisplayServer.WAYLAND && hasXdgDesktopPortal ->
+                "Wayland Portal (RemoteDesktop)"
+            displayServer == LinuxDisplayServer.X11 ->
+                "X11 Pointer Edge Barrier"
+            else -> "Pointer Edge Watcher"
+        }
+
+    val remoteInputBackendLabel: String
+        get() = when {
+            uinputWritable -> "/dev/uinput (direct kernel)"
+            displayServer == LinuxDisplayServer.WAYLAND && hasYdotool -> "ydotool (Wayland)"
+            displayServer == LinuxDisplayServer.X11 && hasXdotool -> "xdotool (X11)"
+            hasYdotool -> "ydotool"
+            else -> "Not configured"
+        }
 
     fun remediationHints(): List<String> = buildList {
         if (!clipboardReady) {
@@ -168,19 +224,47 @@ class LinuxEnvironmentProbe(
         val display = detectDisplayServer()
         val hasWlCopy = binaryLocator("wl-copy") && binaryLocator("wl-paste")
         val hasXclip = binaryLocator("xclip")
+        val hasGdbus = binaryLocator("gdbus")
+        val hasPortal = hasGdbus && probePortalInterface("org.freedesktop.portal.RemoteDesktop")
+        val hasInputCapture = hasGdbus && probePortalInterface("org.freedesktop.portal.InputCapture")
+        val hasLibei = File("/usr/lib/libei.so.1").exists() ||
+            File("/usr/lib64/libei.so.1").exists() ||
+            File("/usr/lib/x86_64-linux-gnu/libei.so.1").exists() ||
+            File("/usr/lib/aarch64-linux-gnu/libei.so.1").exists()
         return LinuxSystemCapabilities(
             displayServer = display,
             hasWlClipboard = hasWlCopy,
             hasXclip = hasXclip,
             hasNotifySend = binaryLocator("notify-send"),
-            hasGdbus = binaryLocator("gdbus"),
+            hasGdbus = hasGdbus,
             hasAdb = binaryLocator("adb"),
             hasScrcpy = binaryLocator("scrcpy"),
             hasCamDroidCli = binaryLocator("camdroid"),
             v4l2DevicePath = v4l2DevicePath,
             v4l2DeviceReady = v4l2Inspector(v4l2DevicePath),
+            uinputWritable = v4l2Inspector("/dev/uinput"),
+            hasYdotool = binaryLocator("ydotool"),
+            hasXdotool = binaryLocator("xdotool"),
+            hasFfmpeg = binaryLocator("ffmpeg"),
+            hasFfplay = binaryLocator("ffplay"),
+            hasPwCat = binaryLocator("pw-cat"),
+            hasXdgDesktopPortal = hasPortal,
+            hasInputCapturePortal = hasInputCapture,
+            hasLibei = hasLibei,
         )
     }
+
+    private fun probePortalInterface(iface: String): Boolean = runCatching {
+        val res = SystemBinaryCommandExecutor.execute(
+            listOf(
+                "gdbus", "introspect", "--session",
+                "--dest", "org.freedesktop.portal.Desktop",
+                "--object-path", "/org/freedesktop/portal/desktop",
+            ),
+            timeoutMs = 1_200L,
+        )
+        res.exitCode == 0 && res.stdoutUtf8.contains(iface)
+    }.getOrDefault(false)
 }
 
 /**
@@ -351,21 +435,38 @@ class LinuxClipboardBridge(
         }
     }
 
+    /** Reads the current Linux clipboard text without advancing the dedupe hash (Wayland + X11 safe). */
+    fun readCurrentText(): String? = synchronized(lock) {
+        val display = displayServerProvider()
+        if (display == LinuxDisplayServer.HEADLESS) return null
+        val item = readSystemClipboard(display, ClipboardMime.TEXT_PLAIN) ?: return null
+        runCatching { item.asUtf8Text() }.getOrNull()
+    }
+
     private fun readSystemClipboard(display: LinuxDisplayServer, mimeType: String): ClipboardItem? {
         val cmd = buildReadCommand(display, mimeType) ?: return null
-        return try {
-            val res = executor.execute(command = cmd)
-            if (res.exitCode != 0 || res.stdout.isEmpty()) {
-                null
-            } else {
-                ClipboardItem(
-                    mime = mimeType,
-                    bytes = res.stdout,
+        val primary = runCatching { executor.execute(command = cmd) }.getOrNull()
+        if (primary != null && primary.exitCode == 0 && primary.stdout.isNotEmpty()) {
+            return ClipboardItem(
+                mime = mimeType,
+                bytes = primary.stdout,
+            )
+        }
+        // Wayland apps (Chromium, Firefox, Electron, Hyprland terminals) frequently advertise
+        // only `text/plain;charset=utf-8` or `UTF8_STRING`; letting `wl-paste --no-newline`
+        // auto-negotiate text MIME recovers those clips cleanly.
+        if (display == LinuxDisplayServer.WAYLAND && mimeType == ClipboardMime.TEXT_PLAIN) {
+            val fallback = runCatching {
+                executor.execute(command = listOf("wl-paste", "--no-newline"))
+            }.getOrNull()
+            if (fallback != null && fallback.exitCode == 0 && fallback.stdout.isNotEmpty()) {
+                return ClipboardItem(
+                    mime = ClipboardMime.TEXT_PLAIN,
+                    bytes = fallback.stdout,
                 )
             }
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 }
 

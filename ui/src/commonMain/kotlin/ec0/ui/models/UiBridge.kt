@@ -122,6 +122,7 @@ data class NotificationItem(
     val timestampMs: Long = 0L,
     val appIconB64: String? = null,
     val actions: List<String> = emptyList(),
+    val appPackage: String = "",
 )
 
 /**
@@ -164,6 +165,15 @@ interface UiBridge {
 
     val pairingQr: StateFlow<PairingQr?> get() = MutableStateFlow<PairingQr?>(null)
     val trustedPeerCount: StateFlow<Int> get() = MutableStateFlow(0)
+
+    /** Currently selected active peer for single-device actions (Mirror, Camera, VFS, Ring). */
+    val selectedPeerDeviceId: StateFlow<String?> get() = MutableStateFlow(null)
+
+    /** Selects which paired phone receives single-target Continuity actions. */
+    fun selectActivePeer(deviceId: String) {}
+
+    /** Immediately rotates a fresh single-use pairing QR nonce so another phone can pair now. */
+    fun refreshPairingQr() {}
 
     // ---- Ecosystem Hero & Dashboard flows ----
 
@@ -214,6 +224,7 @@ interface UiBridge {
 
     fun startScreenMirror() {}
     fun stopScreenMirror() {}
+    fun pairWirelessAdb(hostPort: String, pairingCode: String) {}
     fun startCamera() {}
     fun stopCamera() {}
     fun switchCameraLens() {}
@@ -350,4 +361,104 @@ interface UiBridge {
     val diagnosticChecks: StateFlow<List<DiagnosticCheckUi>> get() = MutableStateFlow(emptyList())
     fun runHealthDiagnostics() {}
     fun exportRedactedSupportBundle() {}
+
+    // ---- Wave 2 Production Upgrades ----
+
+    /** Live JPEG frame stream for the embedded Zero-ADB interactive Mirror Viewport. */
+    val embeddedMirrorFrame: StateFlow<ByteArray?> get() = MutableStateFlow(null)
+
+    /** True while an embedded Zero-ADB mirror session is starting or actively streaming. */
+    val embeddedMirrorActive: StateFlow<Boolean> get() = MutableStateFlow(false)
+
+    /** Injects normalized permille (0..1000) touch/swipe/navigation/text into the mirrored phone. */
+    fun sendPhoneTouch(
+        action: String,
+        xPermille: Int = 500,
+        yPermille: Int = 500,
+        endXPermille: Int = 500,
+        endYPermille: Int = 500,
+        durationMs: Int = 60,
+        text: String? = null,
+    ) {}
+
+    /** Saves the current embedded mirror frame as a JPEG screenshot in Downloads. */
+    fun saveMirrorScreenshot() {}
+
+    /** Re-launches the active Zero-ADB mirror stream in an external ffplay window. */
+    fun popOutMirrorWindow() {}
+
+    /** Monotonic trigger incremented when tray or `--command-palette` requests the Quick Command Palette. */
+    val commandPaletteTrigger: StateFlow<Long> get() = MutableStateFlow(0L)
+
+    /** Pending offline-queued actions waiting to auto-deliver on reconnect. */
+    val outboxPendingCount: StateFlow<Int> get() = MutableStateFlow(0)
+
+    /** Active Linux Universal Control backend label (e.g. XDG InputCapture Portal / Pointer Edge Watcher). */
+    val universalControlBackend: StateFlow<String> get() = MutableStateFlow("Pointer Edge Watcher")
+
+    /** Opt-in GitHub Releases update check result text (null until checked). */
+    val updateStatusText: StateFlow<String?> get() = MutableStateFlow(null)
+    fun checkForUpdates() {}
+
+    // ---- Wave 3 & 4 Controls ----
+
+    /** Per-app notification mute/snooze controls. */
+    val mutedNotificationApps: StateFlow<Set<String>> get() = MutableStateFlow(emptySet())
+    fun muteNotificationApp(packageName: String) {}
+    fun snoozeNotificationApp(packageName: String, minutes: Int = 60) {}
+    fun unmuteNotificationApp(packageName: String) {}
+
+    /** Clears all non-pinned items from the cross-device clipboard shelf. */
+    fun clearUnpinnedClipboard() {}
+
+    // ---- Post-Quantum Cryptography & Forward-Secret Session Vault ----
+
+    /** Live cryptographic suite, FIPS 203 ML-KEM-768 status, Safety Number, and rekey epoch. */
+    val sessionSecurity: StateFlow<SessionSecurityUi> get() = MutableStateFlow(SessionSecurityUi())
+
+    /** Rotates forward-secret AEAD session keys immediately over the active encrypted link. */
+    fun rotateSessionKeysNow() {}
+
+    /** Copies the current session's 16-digit Safety Number (SAS) to the local clipboard. */
+    fun copySafetyNumber() {}
+
+    // ---- Production 10-Pillar Continuity Overlays & Hardware Bridges ----
+
+    /** Pillar 1: Floating Universal Control screen-edge HUD + instant cursor return. */
+    val universalControlHud: StateFlow<UniversalControlHudUi> get() = MutableStateFlow(UniversalControlHudUi())
+    fun returnUniversalControlCursor() {}
+
+    /** Pillar 2: Floating 2FA OTP pill with live 60-second countdown. */
+    val pendingOtpUi: StateFlow<PendingOtpUi?> get() = MutableStateFlow(null)
+    fun dismissPendingOtp() {}
+
+    /** Pillar 3: Active Continuity Capture request mode ("photo" / "document_scan" / "sketch") while awaiting phone. */
+    val pendingCaptureMode: StateFlow<String?> get() = MutableStateFlow(null)
+
+    /** Pillar 5: Live Two-Way PipeWire Audio Sink, Call Audio, and Wireless Mic state. */
+    val audioBridgeUi: StateFlow<AudioBridgeUi> get() = MutableStateFlow(AudioBridgeUi())
+
+    /** Pillar 6: Dismiss active floating Handoff pill or send current clipboard URL to phone. */
+    fun dismissBrowserTabHandoff() {}
+    fun sendCurrentClipboardUrlToPhone() {}
+
+    /** Pillar 7: Instant Screenshot / Photo / Capture corner preview card. */
+    val screenshotPreview: StateFlow<ScreenshotPreviewUi?> get() = MutableStateFlow(null)
+    fun copyScreenshotPreview() {}
+    fun saveScreenshotPreview() {}
+    fun dismissScreenshotPreview() {}
+
+    /** Pillar 8: Launch an Android app inside an isolated virtual display with preset & screen-off toggle. */
+    fun launchPhoneAppWithPreset(packageName: String, preset: String = "phone", turnScreenOff: Boolean = true) {
+        launchPhoneApp(packageName)
+    }
+
+    /** Pillar 9: Post-Quantum Challenge-Response Biometric Unlock. */
+    val biometricUnlockUi: StateFlow<BiometricUnlockUi> get() = MutableStateFlow(BiometricUnlockUi())
+    fun requestBiometricDesktopUnlock() {}
+    fun respondBiometricUnlock(approved: Boolean) {}
+
+    /** Pillar 10: Native Linux File-Manager Phone Drive mount path & opener. */
+    val phoneDriveSymlinkPath: StateFlow<String?> get() = MutableStateFlow(null)
+    fun openPhoneDriveInFileManager() {}
 }

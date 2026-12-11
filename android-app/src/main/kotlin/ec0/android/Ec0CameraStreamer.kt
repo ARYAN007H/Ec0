@@ -45,6 +45,9 @@ import ec0.core.engine.protocol.CameraStreamState
 import ec0.core.engine.services.CamDroidArmResult
 import ec0.core.engine.services.CamDroidFrameSource
 import ec0.core.engine.services.CamDroidStreamServer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -158,7 +161,9 @@ internal class HardwareH264Encoder(
     private var configuredHeight: Int = 0
     private var spsPpsHeader: ByteArray? = null
     private var frameIndex: Long = 0L
-    private var nv12Scratch = ByteArray(0)
+    private var uRowScratch = ByteArray(0)
+    private var vRowScratch = ByteArray(0)
+    private var uvInterleavedScratch = ByteArray(0)
     private val bufferInfo = MediaCodec.BufferInfo()
 
     val isAvailable: Boolean get() = codec != null
@@ -180,6 +185,17 @@ internal class HardwareH264Encoder(
                 setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.iFrameIntervalSec)
+                setInteger(
+                    MediaFormat.KEY_BITRATE_MODE,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                )
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                }
             }
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
@@ -200,13 +216,15 @@ internal class HardwareH264Encoder(
      * Encodes one rotated NV21 frame into an Annex-B H.264 access unit (or returns
      * `null` if the encoder buffered the frame).
      *
-     * CRITICAL: Uses `activeCodec.getInputImage(inputIdx)` and writes Y/U/V planes
-     * honoring EACH plane's exact `rowStride` and `pixelStride`. Writing raw packed NV12
-     * into `getInputBuffer(inputIdx)` under `COLOR_FormatYUV420Flexible` misaligns chroma
-     * on Qualcomm/MediaTek/Exynos encoders and produces dark greenish-black corrupted video!
+     * Uses `activeCodec.getInputImage(inputIdx)` with bulk row copies honoring each
+     * plane's exact `rowStride` and `pixelStride`, and queues with `required` bytes
+     * directly without calling `getInputBuffer(inputIdx)` (which invalidates the InputImage).
      */
+    private val codecLock = Any()
+
     fun encodeNv21(nv21: ByteArray, width: Int, height: Int): ByteArray? {
-        val targetW = width and 1.inv()
+        return synchronized(codecLock) {
+            val targetW = width and 1.inv()
         val targetH = height and 1.inv()
         if (targetW < 320 || targetH < 240) return null
         if (codec == null || configuredWidth != targetW || configuredHeight != targetH) {
@@ -227,10 +245,8 @@ internal class HardwareH264Encoder(
                 } finally {
                     runCatching { inputImage.close() }
                 }
-                val inputBuf = activeCodec.getInputBuffer(inputIdx)
-                val queuedSize = inputBuf?.capacity()?.coerceAtMost(required * 2) ?: required
                 val ptsUs = (frameIndex++ * 1_000_000L) / fps.coerceAtLeast(1)
-                activeCodec.queueInputBuffer(inputIdx, 0, queuedSize, ptsUs, 0)
+                activeCodec.queueInputBuffer(inputIdx, 0, required, ptsUs, 0)
             } else {
                 // Device encoder doesn't expose InputImage — release cleanly and disable H.264 so caller falls back to MJPEG.
                 runCatching { activeCodec.queueInputBuffer(inputIdx, 0, 0, 0L, 0) }
@@ -268,7 +284,8 @@ internal class HardwareH264Encoder(
                 activeCodec.releaseOutputBuffer(outIdx, false)
             }
         }
-        return if (emittedOut.size() > 0) emittedOut.toByteArray() else null
+        if (emittedOut.size() > 0) emittedOut.toByteArray() else null
+        }
     }
 
     /** Copies NV21 (Y + interleaved VU) into MediaCodec's planar/semi-planar YUV_420_888 InputImage. */
@@ -308,25 +325,138 @@ internal class HardwareH264Encoder(
         val uPixelStride = uPlane.pixelStride
         val vPixelStride = vPlane.pixelStride
 
-        for (row in 0 until chromaH) {
-            val srcRow = ySize + row * chromaW * 2
-            val uRowBase = row * uRowStride
-            val vRowBase = row * vRowStride
-            for (col in 0 until chromaW) {
-                val vVal = nv21[srcRow + col * 2]
-                val uVal = nv21[srcRow + col * 2 + 1]
-                val uPos = uRowBase + col * uPixelStride
-                val vPos = vRowBase + col * vPixelStride
-                if (uPos < uBuf.limit()) uBuf.put(uPos, uVal)
-                if (vPos < vBuf.limit()) vBuf.put(vPos, vVal)
+        if (uPixelStride == 1 && vPixelStride == 1) {
+            // Planar I420: de-interleave each NV21 row in Kotlin arrays, then bulk-put per row (1000x faster than per-pixel JNI)
+            if (uRowScratch.size < chromaW) uRowScratch = ByteArray(chromaW)
+            if (vRowScratch.size < chromaW) vRowScratch = ByteArray(chromaW)
+            for (row in 0 until chromaH) {
+                val srcRow = ySize + row * chromaW * 2
+                for (col in 0 until chromaW) {
+                    vRowScratch[col] = nv21[srcRow + col * 2]
+                    uRowScratch[col] = nv21[srcRow + col * 2 + 1]
+                }
+                val uBase = row * uRowStride
+                val vBase = row * vRowStride
+                if (uBase + chromaW <= uBuf.limit()) {
+                    uBuf.position(uBase)
+                    uBuf.put(uRowScratch, 0, chromaW)
+                }
+                if (vBase + chromaW <= vBuf.limit()) {
+                    vBuf.position(vBase)
+                    vBuf.put(vRowScratch, 0, chromaW)
+                }
+            }
+        } else if (uPixelStride == 2 && vPixelStride == 2) {
+            // Semi-planar NV12 vs NV21: in Android MediaCodec InputImage, the leading chroma
+            // plane has capacity == trailing plane capacity + 1 (offset 0 vs offset 1).
+            val rowBytes = chromaW * 2
+            val isNv12 = uBuf.capacity() > vBuf.capacity()
+            val isNv21 = vBuf.capacity() > uBuf.capacity()
+            if (isNv12) {
+                if (uvInterleavedScratch.size < rowBytes) uvInterleavedScratch = ByteArray(rowBytes)
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val uBase = row * uRowStride
+                    if (uBase + rowBytes <= uBuf.limit()) {
+                        var i = 0
+                        while (i < rowBytes) {
+                            uvInterleavedScratch[i] = nv21[srcRow + i + 1] // U
+                            uvInterleavedScratch[i + 1] = nv21[srcRow + i] // V
+                            i += 2
+                        }
+                        uBuf.position(uBase)
+                        uBuf.put(uvInterleavedScratch, 0, rowBytes)
+                    } else {
+                        val vBase = row * vRowStride
+                        for (col in 0 until chromaW) {
+                            val uPos = uBase + col * 2
+                            val vPos = vBase + col * 2
+                            if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                            if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                        }
+                    }
+                }
+            } else if (isNv21) {
+                // Direct bulk copy: NV21 -> NV21 needs zero byte swapping
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val vBase = row * vRowStride
+                    if (vBase + rowBytes <= vBuf.limit()) {
+                        vBuf.position(vBase)
+                        vBuf.put(nv21, srcRow, rowBytes)
+                    } else {
+                        val uBase = row * uRowStride
+                        for (col in 0 until chromaW) {
+                            val uPos = uBase + col * 2
+                            val vPos = vBase + col * 2
+                            if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                            if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                        }
+                    }
+                }
+            } else {
+                for (row in 0 until chromaH) {
+                    val srcRow = ySize + row * rowBytes
+                    val uBase = row * uRowStride
+                    val vBase = row * vRowStride
+                    for (col in 0 until chromaW) {
+                        val uPos = uBase + col * 2
+                        val vPos = vBase + col * 2
+                        if (uPos < uBuf.limit()) uBuf.put(uPos, nv21[srcRow + col * 2 + 1])
+                        if (vPos < vBuf.limit()) vBuf.put(vPos, nv21[srcRow + col * 2])
+                    }
+                }
+            }
+        } else {
+            for (row in 0 until chromaH) {
+                val srcRow = ySize + row * chromaW * 2
+                val uRowBase = row * uRowStride
+                val vRowBase = row * vRowStride
+                for (col in 0 until chromaW) {
+                    val vVal = nv21[srcRow + col * 2]
+                    val uVal = nv21[srcRow + col * 2 + 1]
+                    val uPos = uRowBase + col * uPixelStride
+                    val vPos = vRowBase + col * vPixelStride
+                    if (uPos < uBuf.limit()) uBuf.put(uPos, uVal)
+                    if (vPos < vBuf.limit()) vBuf.put(vPos, vVal)
+                }
+            }
+        }
+    }
+
+    fun requestKeyFrame() {
+        synchronized(codecLock) {
+            val activeCodec = codec ?: return
+            runCatching {
+                val params = android.os.Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+                activeCodec.setParameters(params)
+            }
+        }
+    }
+
+    fun updateBitrate(bitrateBps: Int) {
+        synchronized(codecLock) {
+            val activeCodec = codec ?: return
+            runCatching {
+                val params = android.os.Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps.coerceIn(500_000, 20_000_000))
+                }
+                activeCodec.setParameters(params)
             }
         }
     }
 
     private fun releaseCodec() {
-        runCatching { codec?.stop() }
-        runCatching { codec?.release() }
-        codec = null
+        synchronized(codecLock) {
+            val active = codec ?: return
+            codec = null
+            // Flush queued buffers before stop/release to avoid MediaCodec discarded-buffer warnings (L7).
+            runCatching { active.flush() }
+            runCatching { active.stop() }
+            runCatching { active.release() }
+        }
     }
 
     override fun close() {
@@ -366,7 +496,19 @@ class Ec0CameraStreamer(
     private var frontCameraRequested: Boolean = false
 
     @Volatile
-    private var activeCodec: String = "mjpeg"
+    private var flashEnabledState: Boolean = false
+
+    @Volatile
+    private var mirrorEnabledState: Boolean = false
+
+    @Volatile
+    private var zoomX100State: Long = 100L
+
+    @Volatile
+    private var exposureEvState: Int = 0
+
+    @Volatile
+    private var activeCodec: String = "h264"
 
     @Volatile
     private var liveSource: CameraXFrameSource? = null
@@ -375,10 +517,27 @@ class Ec0CameraStreamer(
     @Volatile
     var onArming: (() -> Unit)? = null
 
+    private val _liveStatus = MutableStateFlow(
+        CameraStatusInfo(
+            state = CameraStreamState.IDLE,
+            backend = CameraBackend.CAMDROID_NATIVE,
+            port = streamPort,
+            resolution = "${captureWidth}x${captureHeight}",
+            fps = maxFps.coerceAtMost(30),
+        ),
+    )
+    val liveStatus: StateFlow<CameraStatusInfo> = _liveStatus.asStateFlow()
+
     val isStreaming: Boolean
         get() = synchronized(lock) {
-            server?.snapshot?.state == ec0.core.engine.services.CamDroidServerState.STREAMING
+            val st = server?.snapshot?.state
+            st == ec0.core.engine.services.CamDroidServerState.STREAMING ||
+                st == ec0.core.engine.services.CamDroidServerState.ARMED
         }
+
+    fun stopFromPhone() = synchronized(lock) {
+        disarmLocked("stopped from phone")
+    }
 
     fun handleCommand(command: CamDroidControlCommand): CameraStatusInfo? = synchronized(lock) {
         when (command) {
@@ -398,16 +557,38 @@ class Ec0CameraStreamer(
             }
             is CamDroidControlCommand.SwitchCamera -> {
                 frontCameraRequested = !frontCameraRequested
+                if (frontCameraRequested) flashEnabledState = false
                 liveSource?.setFacing(back = !frontCameraRequested)
-                currentStatusLocked(reason = null)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
             }
             is CamDroidControlCommand.SetZoom -> {
+                zoomX100State = command.zoomX100
                 liveSource?.setZoom(command.zoomX100 / 100.0)
-                currentStatusLocked(reason = null).copy(zoomX100 = command.zoomX100)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
             }
             is CamDroidControlCommand.SetFlash -> {
+                flashEnabledState = command.enabled
                 liveSource?.setTorch(command.enabled)
-                currentStatusLocked(reason = null).copy(flashEnabled = command.enabled)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetExposure -> {
+                exposureEvState = command.compensation
+                liveSource?.setExposureCompensation(command.compensation)
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetMirror -> {
+                mirrorEnabledState = command.enabled
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.SetBitrate -> {
+                if (command.value > 0L) {
+                    liveSource?.updateBitrate(command.value.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                }
+                currentStatusLocked(reason = null).also { _liveStatus.value = it }
+            }
+            is CamDroidControlCommand.RequestKeyframe -> {
+                liveSource?.requestKeyFrame()
+                currentStatusLocked(reason = null)
             }
             else -> null
         }
@@ -428,6 +609,10 @@ class Ec0CameraStreamer(
         fps = activeProfile.fps,
         audioEnabled = false,
         frontCamera = frontCameraRequested,
+        flashEnabled = flashEnabledState,
+        mirrorEnabled = mirrorEnabledState,
+        zoomX100 = zoomX100State,
+        exposureEv = exposureEvState,
         reason = reason,
     )
 
@@ -491,7 +676,7 @@ class Ec0CameraStreamer(
                 liveSource = source
                 android.util.Log.i("ec0.camera", "armed on :${armResult.port} ($negotiatedCodec) — awaiting token handshake")
                 CameraStatusInfo(
-                    state = CameraStreamState.STARTING,
+                    state = CameraStreamState.STREAMING,
                     backend = CameraBackend.CAMDROID_NATIVE,
                     port = armResult.port,
                     v4l2DevicePath = CamDroidConstants.DEFAULT_V4L2_DEVICE,
@@ -501,12 +686,14 @@ class Ec0CameraStreamer(
                     audioEnabled = false,
                     frontCamera = frontCameraRequested,
                     reason = null,
-                )
+                ).also { _liveStatus.value = it }
             }
             is CamDroidArmResult.Failed -> {
                 android.util.Log.w("ec0.camera", "arm failed: ${armResult.reason}")
                 runCatching { source.close() }
-                currentStatusLocked(armResult.reason).copy(state = CameraStreamState.ERROR)
+                currentStatusLocked(armResult.reason)
+                    .copy(state = CameraStreamState.ERROR)
+                    .also { _liveStatus.value = it }
             }
         }
     }
@@ -518,6 +705,16 @@ class Ec0CameraStreamer(
         server = null
         runCatching { liveSource?.close() }
         liveSource = null
+        _liveStatus.value = CameraStatusInfo(
+            state = CameraStreamState.IDLE,
+            backend = CameraBackend.CAMDROID_NATIVE,
+            port = streamPort,
+            codec = activeCodec,
+            resolution = "${activeProfile.width}x${activeProfile.height}",
+            fps = activeProfile.fps,
+            frontCamera = frontCameraRequested,
+            reason = reason,
+        )
     }
 
     /**
@@ -581,7 +778,13 @@ class CameraXFrameSource(
     private val closed = AtomicBoolean(false)
     private val cameraRef = AtomicReference<androidx.camera.core.Camera?>(null)
     private val lastFrameMs = AtomicLong(0L)
-    private val minIntervalMs = (1000L / fps.coerceIn(1, 60)).coerceAtLeast(1L)
+    // Allow 25% HAL cadence jitter (e.g., 24ms gate for 30fps) so slightly early 31-32ms
+    // Camera2 frames are not dropped and cut in half to 15-20fps (fixes L9).
+    private val minIntervalMs = ((1000L / fps.coerceIn(1, 60)) * 75L / 100L).coerceAtLeast(1L)
+    private val fpsWindowStartMs = AtomicLong(0L)
+    private val fpsWindowFrames = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _measuredFps = java.util.concurrent.atomic.AtomicInteger(fps)
+    val measuredFps: Int get() = _measuredFps.get()
 
     // Optional hardware MediaCodec H.264 encoder when desktop requested `h264`.
     private val h264Encoder: HardwareH264Encoder? = if (preferH264) {
@@ -664,9 +867,9 @@ class CameraXFrameSource(
     private fun pumpFrame(proxy: ImageProxy, sink: (ByteArray) -> Unit, onError: (String) -> Unit) {
         try {
             if (closed.get()) return
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             val last = lastFrameMs.get()
-            if (now - last < minIntervalMs) return
+            if (last > 0L && now - last < minIntervalMs) return
             if (!lastFrameMs.compareAndSet(last, now)) return
 
             val rotation = proxy.imageInfo.rotationDegrees
@@ -686,6 +889,19 @@ class CameraXFrameSource(
                 return
             }
             if (encoded != null && !closed.get()) {
+                val winStart = fpsWindowStartMs.get()
+                if (winStart == 0L) {
+                    fpsWindowStartMs.set(now)
+                    fpsWindowFrames.set(1)
+                } else {
+                    val count = fpsWindowFrames.incrementAndGet()
+                    val elapsed = now - winStart
+                    if (elapsed >= 1_000L) {
+                        _measuredFps.set(((count * 1_000L) / elapsed).toInt().coerceIn(1, 120))
+                        fpsWindowStartMs.set(now)
+                        fpsWindowFrames.set(0)
+                    }
+                }
                 sink(encoded)
             }
         } finally {
@@ -801,23 +1017,44 @@ class CameraXFrameSource(
         when (rotation) {
             90 -> {
                 val outW = height
-                for (y in 0 until height) {
-                    val srcRow = y * width
-                    val dstCol = outW - 1 - y
-                    for (x in 0 until width) {
-                        dst[x * outW + dstCol] = src[srcRow + x]
+                val tile = 16
+                var ty = 0
+                while (ty < height) {
+                    val yEnd = minOf(ty + tile, height)
+                    var tx = 0
+                    while (tx < width) {
+                        val xEnd = minOf(tx + tile, width)
+                        for (y in ty until yEnd) {
+                            val srcRow = y * width
+                            val dstCol = outW - 1 - y
+                            for (x in tx until xEnd) {
+                                dst[x * outW + dstCol] = src[srcRow + x]
+                            }
+                        }
+                        tx += tile
                     }
+                    ty += tile
                 }
                 val outChromaW = chromaH
-                for (cy in 0 until chromaH) {
-                    val srcRow = ySize + cy * chromaW * 2
-                    val dstCol = (outChromaW - 1 - cy) * 2
-                    for (cx in 0 until chromaW) {
-                        val dstIdx = ySize + cx * outChromaW * 2 + dstCol
-                        val srcIdx = srcRow + cx * 2
-                        dst[dstIdx] = src[srcIdx]
-                        dst[dstIdx + 1] = src[srcIdx + 1]
+                var cty = 0
+                while (cty < chromaH) {
+                    val cyEnd = minOf(cty + tile, chromaH)
+                    var ctx = 0
+                    while (ctx < chromaW) {
+                        val cxEnd = minOf(ctx + tile, chromaW)
+                        for (cy in cty until cyEnd) {
+                            val srcRow = ySize + cy * chromaW * 2
+                            val dstCol = (outChromaW - 1 - cy) * 2
+                            for (cx in ctx until cxEnd) {
+                                val dstIdx = ySize + cx * outChromaW * 2 + dstCol
+                                val srcIdx = srcRow + cx * 2
+                                dst[dstIdx] = src[srcIdx]
+                                dst[dstIdx + 1] = src[srcIdx + 1]
+                            }
+                        }
+                        ctx += tile
                     }
+                    cty += tile
                 }
             }
             180 -> {
@@ -835,22 +1072,43 @@ class CameraXFrameSource(
             else -> { // 270
                 val outW = height
                 val outH = width
-                for (y in 0 until height) {
-                    val srcRow = y * width
-                    for (x in 0 until width) {
-                        dst[(outH - 1 - x) * outW + y] = src[srcRow + x]
+                val tile = 16
+                var ty = 0
+                while (ty < height) {
+                    val yEnd = minOf(ty + tile, height)
+                    var tx = 0
+                    while (tx < width) {
+                        val xEnd = minOf(tx + tile, width)
+                        for (y in ty until yEnd) {
+                            val srcRow = y * width
+                            for (x in tx until xEnd) {
+                                dst[(outH - 1 - x) * outW + y] = src[srcRow + x]
+                            }
+                        }
+                        tx += tile
                     }
+                    ty += tile
                 }
                 val outChromaW = chromaH
                 val outChromaH = chromaW
-                for (cy in 0 until chromaH) {
-                    val srcRow = ySize + cy * chromaW * 2
-                    for (cx in 0 until chromaW) {
-                        val dstIdx = ySize + (outChromaH - 1 - cx) * outChromaW * 2 + cy * 2
-                        val srcIdx = srcRow + cx * 2
-                        dst[dstIdx] = src[srcIdx]
-                        dst[dstIdx + 1] = src[srcIdx + 1]
+                var cty = 0
+                while (cty < chromaH) {
+                    val cyEnd = minOf(cty + tile, chromaH)
+                    var ctx = 0
+                    while (ctx < chromaW) {
+                        val cxEnd = minOf(ctx + tile, chromaW)
+                        for (cy in cty until cyEnd) {
+                            val srcRow = ySize + cy * chromaW * 2
+                            for (cx in ctx until cxEnd) {
+                                val dstIdx = ySize + (outChromaH - 1 - cx) * outChromaW * 2 + cy * 2
+                                val srcIdx = srcRow + cx * 2
+                                dst[dstIdx] = src[srcIdx]
+                                dst[dstIdx + 1] = src[srcIdx + 1]
+                            }
+                        }
+                        ctx += tile
                     }
+                    cty += tile
                 }
             }
         }
@@ -868,6 +1126,7 @@ class CameraXFrameSource(
             runCatching {
                 currentProvider.unbind(useCase)
                 cameraRef.set(currentProvider.bindToLifecycle(lifecycleOwner, selector, useCase))
+                requestKeyFrame()
             }
         }
     }
@@ -880,20 +1139,59 @@ class CameraXFrameSource(
         runCatching { cameraRef.get()?.cameraControl?.enableTorch(enabled) }
     }
 
+    fun setExposureCompensation(evSteps: Int) {
+        runCatching {
+            val cam = cameraRef.get() ?: return
+            val range = cam.cameraInfo.exposureState.exposureCompensationRange
+            val target = (evSteps * 2).coerceIn(range.lower, range.upper)
+            cam.cameraControl.setExposureCompensationIndex(target)
+        }
+    }
+
+    fun requestKeyFrame() {
+        runCatching { h264Encoder?.requestKeyFrame() }
+    }
+
+    fun updateBitrate(bitrateBps: Int) {
+        runCatching { h264Encoder?.updateBitrate(bitrateBps) }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching {
-            mainHandler.post {
-                runCatching {
-                    provider?.unbindAll()
-                    lifecycleOwner.destroy()
-                }.onFailure {
-                    android.util.Log.w("ec0.camera", "source teardown: ${it.message}")
+        // Clean quiesced CameraX teardown (eliminates ImageReader abandonLocked L6,
+        // MediaCodec discarded buffers L7, and AIBinder_linkToDeath L8):
+        //   1. Clear analyzer + unbind UseCase synchronously on the main looper BEFORE
+        //      shutting down analyzerExecutor so no ImageProxy is ever rejected or abandoned.
+        //   2. Transition Lifecycle cleanly (RESUMED -> STARTED -> CREATED -> DESTROYED).
+        //   3. Await analyzerExecutor termination, THEN close HardwareH264Encoder.
+        val teardownTask = {
+            runCatching { analysisUseCase?.clearAnalyzer() }
+            runCatching { analysisUseCase?.let { provider?.unbind(it) } }
+            runCatching { provider?.unbindAll() }
+            runCatching { lifecycleOwner.destroyCleanly() }
+                .onFailure { android.util.Log.w("ec0.camera", "source teardown: ${it.message}") }
+            cameraRef.set(null)
+            analysisUseCase = null
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            teardownTask()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val posted = runCatching {
+                mainHandler.post {
+                    try {
+                        teardownTask()
+                    } finally {
+                        latch.countDown()
+                    }
                 }
+            }.getOrDefault(false)
+            if (posted) {
+                runCatching { latch.await(1_500L, TimeUnit.MILLISECONDS) }
             }
         }
         analyzerExecutor.shutdown()
-        runCatching { analyzerExecutor.awaitTermination(1, TimeUnit.SECONDS) }
+        runCatching { analyzerExecutor.awaitTermination(1_500L, TimeUnit.MILLISECONDS) }
         runCatching { h264Encoder?.close() }
     }
 
@@ -909,11 +1207,20 @@ class CameraXFrameSource(
             }
         }
 
-        fun destroy() {
-            if (registry.currentState != Lifecycle.State.INITIALIZED) {
-                runCatching { registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY) }
-                    .onFailure { android.util.Log.w("ec0.camera", "lifecycle destroy: ${it.message}") }
-            }
+        fun destroyCleanly() {
+            val state = registry.currentState
+            if (state == Lifecycle.State.INITIALIZED || state == Lifecycle.State.DESTROYED) return
+            runCatching {
+                if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                }
+                if (registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                }
+                if (registry.currentState != Lifecycle.State.DESTROYED) {
+                    registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+                }
+            }.onFailure { android.util.Log.w("ec0.camera", "lifecycle destroy: ${it.message}") }
         }
     }
 }

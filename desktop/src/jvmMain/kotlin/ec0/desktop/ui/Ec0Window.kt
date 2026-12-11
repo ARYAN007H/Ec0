@@ -2,11 +2,13 @@
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
  * Entry factory used by Main.kt. Renders the shared full-suite UI (:ui)
- * through the DesktopBridge.
+ * through the DesktopBridge, supporting silent background tray startup
+ * (`ec0 --tray`) and single-instance window wake via authenticated IPC.
  */
 package ec0.desktop.ui
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,7 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-fun runApp() {
+fun runApp(startHiddenInTray: Boolean = false) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val appState = AppState(scope)
     val hub = ContinuityHubController(
@@ -74,19 +76,78 @@ fun runApp() {
         hub.setWalkAwayAutoLock(true)
     }
 
-    val trayController = ContinuityTrayController(hub)
+    val trayController = ContinuityTrayController(
+        hubController = hub,
+        initialWindowVisible = !startHiddenInTray,
+    )
     val quitRef = java.util.concurrent.atomic.AtomicReference<() -> Unit>({})
+    val vfsToggleRef = java.util.concurrent.atomic.AtomicReference<() -> Unit>({})
+    val handoffOpenRef = java.util.concurrent.atomic.AtomicReference<() -> Unit>({})
     val systemTray = ContinuitySystemTray(
         controller = trayController,
         onQuit = {
             runCatching { hub.close() }
             quitRef.get().invoke()
         },
-        onSendClipboard = { hub.setAutoSyncClipboard(true) },
+        onSendClipboard = { hub.syncLocalClipboardNow() },
+        onOpenCommandPalette = { hub.triggerCommandPalette() },
+        onToggleMirror = {
+            if (hub.node.scrcpyCoordinator.isMirroring) {
+                hub.stopScreenMirror()
+            } else {
+                val s = appState.settings.value
+                hub.startScreenMirror(
+                    maxFps = s.mirrorMaxFps,
+                    bitrateKbps = s.mirrorBitrateMbps * 1_000,
+                    audioEnabled = s.mirrorAudio,
+                    turnScreenOff = s.mirrorTurnScreenOff,
+                )
+            }
+        },
+        onToggleWebcam = {
+            if (hub.cameraStatus.value.state == ec0.core.engine.protocol.CameraStreamState.STREAMING) {
+                hub.stopContinuityCamera()
+            } else {
+                val s = appState.settings.value
+                hub.startContinuityCamera(
+                    host = "",
+                    resolution = s.cameraResolution,
+                    fps = s.cameraFps,
+                    codec = s.cameraCodec,
+                )
+            }
+        },
+        onRingPhone = { hub.triggerFindMyPhone(!hub.findMyRinging.value) },
+        onAutoTypeOtp = { hub.autoTypeLatestOtp() },
+        onToggleFocus = {
+            val cur = hub.node.focusSyncService.focusState.value.mode
+            hub.setFocusMode(if (cur == "off") "dnd" else "off")
+        },
+        onToggleVfsMount = { vfsToggleRef.get().invoke() },
+        onOpenHandoffTab = { handoffOpenRef.get().invoke() },
     )
-    systemTray.attach()
+    val trayAttached = systemTray.attach()
+    // If the user requested --tray on a desktop environment with no system tray support,
+    // keep the window visible so the app is never unreachable.
+    if (startHiddenInTray && !trayAttached) {
+        trayController.setWindowVisible(true)
+    }
     scope.launch {
         appState.settings.collect { trayController.setMinimizeToTrayOnClose(it.minimizeToTray) }
+    }
+    scope.launch {
+        hub.commandPaletteTrigger.collect { trigger ->
+            if (trigger > 0L) {
+                trayController.setWindowVisible(true)
+            }
+        }
+    }
+    scope.launch {
+        hub.windowVisibilityRequest.collect { req ->
+            if (req != null) {
+                trayController.setWindowVisible(req.second)
+            }
+        }
     }
     application {
         quitRef.set {
@@ -95,17 +156,41 @@ fun runApp() {
         }
         val windowState = rememberWindowState(width = 1120.dp, height = 760.dp)
         val bridge = remember { DesktopBridge(appState, hub, smartConnectPort, scope) }
+        vfsToggleRef.set { bridge.toggleWebDavPhoneMount() }
+        handoffOpenRef.set { bridge.openActiveBrowserTabHandoff() }
+
         val windowVisible by trayController.windowVisible.collectAsState()
         val connectedPeers by bridge.connectedPeers.collectAsState()
+        val mirrorRunning by bridge.mirrorRunning.collectAsState()
+        val cameraStateText by bridge.cameraStateText.collectAsState()
+        val focusMode by bridge.focusMode.collectAsState()
+        val webDavMountUrl by bridge.webDavMountUrl.collectAsState()
+        val relayedNotifications by bridge.relayedNotifications.collectAsState()
+        val activeHandoffTab by bridge.activeBrowserTabHandoff.collectAsState()
+        val visibilityPulse by hub.windowVisibilityRequest.collectAsState()
 
         val peerSummary = connectedPeers.firstOrNull { it.connected }
         val trayTip = if (peerSummary != null) {
-            val bat = peerSummary.batteryPct?.let { " · $it%" }.orEmpty()
+            val bat = peerSummary.batteryPct?.let {
+                " · $it%" + if (peerSummary.isCharging) " ⚡" else ""
+            }.orEmpty()
             "ec0 — ${peerSummary.alias} (${peerSummary.transport}$bat)"
         } else {
             "ec0 — unified ecosystem"
         }
+        val latestOtp = relayedNotifications.firstNotNullOfOrNull { it.otpCode?.takeIf(String::isNotBlank) }
+        val handoffLabel = activeHandoffTab?.let { tab ->
+            tab.title.ifBlank { tab.url }
+        }
         systemTray.updateTooltip(trayTip)
+        systemTray.updateActionStates(
+            mirrorRunning = mirrorRunning,
+            webcamRunning = cameraStateText?.startsWith("streaming", ignoreCase = true) == true,
+            focusMode = focusMode,
+            vfsMounted = webDavMountUrl != null,
+            latestOtpCode = latestOtp,
+            handoffTabTitle = handoffLabel,
+        )
 
         Window(
             onCloseRequest = {
@@ -118,6 +203,14 @@ fun runApp() {
             title = "ec0 — unified ecosystem",
             state = windowState,
         ) {
+            LaunchedEffect(windowVisible, visibilityPulse) {
+                if (windowVisible) {
+                    runCatching {
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
+            }
             DisposableEffect(window) {
                 val target = DropTarget(
                     window.contentPane,

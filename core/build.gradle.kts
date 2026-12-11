@@ -26,6 +26,8 @@ kotlin {
         jvmMain.dependencies {
             // Synergy gRPC stubs (protobuf/grpc-kotlin) live in :synergy-proto
             api(project(":synergy-proto"))
+            // NIST FIPS 203 ML-KEM-768 lightweight post-quantum KEM (JVM + Android compatible, no JCA provider clash)
+            implementation(libs.bcprov.jdk18on)
         }
     }
 
@@ -39,5 +41,6 @@ tasks.withType<Test>().configureEach {
         showExceptions = true
         showCauses = true
         showStackTraces = true
+        showStandardStreams = true
     }
 }

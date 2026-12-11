@@ -1,0 +1,24 @@
+[Unit]
+Description=ec0 Stateless Zero-Knowledge Ciphertext Relay (ec0-relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/local/bin/ec0-relay --bind 0.0.0.0:53330
+# Optional private relay token:
+# Environment=EC0_RELAY_AUTH_TOKEN=replace-with-strong-random-token
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

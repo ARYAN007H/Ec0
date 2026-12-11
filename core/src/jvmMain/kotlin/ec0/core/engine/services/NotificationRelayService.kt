@@ -27,12 +27,72 @@ class NotificationRelayService(
     private val onInlineReplyReceived: (NotificationReplyCommand) -> Unit = {},
     private val onRemoteDismissReceived: (String) -> Unit = {},
     private val onActionButtonReceived: (NotificationActionCommand) -> Unit = {},
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val lock = ReentrantLock()
     private val byId = LinkedHashMap<String, NotificationPostInfo>()
+    private val mutedPackagesSet = LinkedHashSet<String>()
+    private val snoozedUntilByPackage = HashMap<String, Long>()
 
     private val _notifications = MutableStateFlow<List<NotificationPostInfo>>(emptyList())
     val notifications: StateFlow<List<NotificationPostInfo>> = _notifications.asStateFlow()
+
+    private val _mutedPackages = MutableStateFlow<Set<String>>(emptySet())
+    val mutedPackages: StateFlow<Set<String>> = _mutedPackages.asStateFlow()
+
+    fun mutePackage(packageName: String) {
+        val norm = packageName.trim().lowercase()
+        if (norm.isEmpty()) return
+        lock.withLock {
+            mutedPackagesSet.add(norm)
+            byId.entries.removeIf { it.value.packageName.equals(norm, ignoreCase = true) }
+            _mutedPackages.value = mutedPackagesSet.toSet()
+            publishLocked()
+        }
+    }
+
+    fun unmutePackage(packageName: String) {
+        val norm = packageName.trim().lowercase()
+        if (norm.isEmpty()) return
+        lock.withLock {
+            mutedPackagesSet.remove(norm)
+            snoozedUntilByPackage.remove(norm)
+            _mutedPackages.value = mutedPackagesSet.toSet()
+        }
+    }
+
+    fun setMutedPackages(packages: Set<String>) {
+        lock.withLock {
+            mutedPackagesSet.clear()
+            packages.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.forEach { mutedPackagesSet.add(it) }
+            byId.entries.removeIf { it.value.packageName.lowercase() in mutedPackagesSet }
+            _mutedPackages.value = mutedPackagesSet.toSet()
+            publishLocked()
+        }
+    }
+
+    fun snoozePackage(packageName: String, durationMs: Long = 3_600_000L) {
+        val norm = packageName.trim().lowercase()
+        if (norm.isEmpty() || durationMs <= 0L) return
+        lock.withLock {
+            snoozedUntilByPackage[norm] = clockMs() + durationMs.coerceIn(60_000L, 24L * 3_600_000L)
+            byId.entries.removeIf { it.value.packageName.equals(norm, ignoreCase = true) }
+            publishLocked()
+        }
+    }
+
+    fun isPackageSuppressed(packageName: String): Boolean = lock.withLock {
+        val norm = packageName.trim().lowercase()
+        if (norm.isEmpty()) return false
+        if (norm in mutedPackagesSet) return true
+        val until = snoozedUntilByPackage[norm] ?: return false
+        if (clockMs() < until) {
+            true
+        } else {
+            snoozedUntilByPackage.remove(norm)
+            false
+        }
+    }
 
     fun postNotification(
         notif: NotificationPostInfo,
@@ -56,7 +116,7 @@ class NotificationRelayService(
     fun dismissNotification(
         notifId: String,
         session: Ec0Session,
-        timestampMs: Long = System.currentTimeMillis(),
+        timestampMs: Long = clockMs(),
     ) = dismissNotification(notifId) { body ->
         session.sendCmd(
             cmdType = NotificationProtocol.CMD_NOTIF_DISMISS,
@@ -78,7 +138,7 @@ class NotificationRelayService(
     fun sendInlineReply(
         reply: NotificationReplyCommand,
         session: Ec0Session,
-        timestampMs: Long = System.currentTimeMillis(),
+        timestampMs: Long = clockMs(),
     ) = sendInlineReply(reply) { body ->
         session.sendCmd(
             cmdType = NotificationProtocol.CMD_NOTIF_REPLY,
@@ -98,7 +158,7 @@ class NotificationRelayService(
     fun sendActionButton(
         action: NotificationActionCommand,
         session: Ec0Session,
-        timestampMs: Long = System.currentTimeMillis(),
+        timestampMs: Long = clockMs(),
     ) = sendActionButton(action) { body ->
         session.sendCmd(
             cmdType = NotificationProtocol.CMD_NOTIF_ACTION,
@@ -126,7 +186,9 @@ class NotificationRelayService(
                 // Walled-garden content caps (audit M1): incoming relayed posts are
                 // size-bounded before they touch the bounded feed.
                 val post = NotificationPostInfo.fromJsonObject(body).sanitized()
-                upsertLocal(post)
+                if (!isPackageSuppressed(post.packageName)) {
+                    upsertLocal(post)
+                }
                 true
             }
             NotificationProtocol.CMD_NOTIF_DISMISS -> {

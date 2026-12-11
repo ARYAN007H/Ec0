@@ -53,6 +53,11 @@ class Ec0Session internal constructor(
     val peerPublicKeyRaw: ByteArray get() = handshakeSession.peerPublicKeyRaw
     val peerAlias: String get() = handshakeSession.peerAlias
     val sessionIdHex: String get() = handshakeSession.sessionIdHex
+    val isPostQuantum: Boolean get() = handshakeSession.isPostQuantum
+    val pqcAlgorithm: String? get() = handshakeSession.pqcAlgorithm
+    val cipherSuiteLabel: String get() = handshakeSession.cipherSuiteLabel
+    val safetyNumber: String get() = handshakeSession.safetyNumber
+    val rekeyEpoch: Int get() = handshakeSession.aeadChannel.rekeyEpoch
 
     /**
      * The peer's IP as seen on the wire (client dialed host, or server-accepted remote
@@ -67,6 +72,7 @@ class Ec0Session internal constructor(
     private val writeLock = ReentrantLock()
     private val closed = AtomicBoolean(false)
     private var pingExecutor: ScheduledExecutorService? = null
+    private var pingTicksSinceRekey: Long = 0L
 
     @Volatile
     private var lastPingSentNs: Long = 0L
@@ -79,7 +85,8 @@ class Ec0Session internal constructor(
     val isClosed: Boolean get() = closed.get()
 
     /**
-     * Starts a daemon 5-second RFC 6455 `PING` loop (modeled on WSCM `pingInterval(5, SECONDS)`).
+     * Starts a daemon 5-second RFC 6455 `PING` loop (modeled on WSCM `pingInterval(5, SECONDS)`)
+     * plus automatic forward-secret session key ratcheting every 30 minutes on the client side.
      */
     fun startPingLoop(intervalMs: Long = 5_000L) {
         if (intervalMs <= 0L || pingExecutor != null) return
@@ -87,17 +94,37 @@ class Ec0Session internal constructor(
             Thread(runnable, "ec0-session-ping-${sessionIdHex.take(8)}").apply { isDaemon = true }
         }
         pingExecutor = executor
+        val rekeyTicks = (30L * 60L * 1_000L / intervalMs).coerceAtLeast(1L)
         executor.scheduleAtFixedRate(
             {
                 if (!closed.get()) {
                     lastPingSentNs = System.nanoTime()
                     runCatching { sendRawWsFrame(Ec0WsOpcode.PING, ByteArray(0)) }
+                    if (isClient) {
+                        pingTicksSinceRekey++
+                        if (pingTicksSinceRekey >= rekeyTicks) {
+                            pingTicksSinceRekey = 0L
+                            runCatching { rotateSessionKeys() }
+                        }
+                    }
                 }
             },
             intervalMs,
             intervalMs,
             TimeUnit.MILLISECONDS,
         )
+    }
+
+    /**
+     * Performs a live forward-secret AEAD session key rotation (`FRAME_KEY_UPDATE = 0x04`):
+     * seals the notice under the current send key, transmits it atomically under [writeLock],
+     * then advances directional keys to the next epoch so past traffic stays protected.
+     */
+    fun rotateSessionKeys(): Int = writeLock.withLock {
+        if (closed.get()) throw IOException("Cannot rotate keys on closed session")
+        val noticePacket = handshakeSession.aeadChannel.sealRekeyNotice()
+        sendRawWsFrameLocked(Ec0WsOpcode.BINARY, noticePacket)
+        handshakeSession.aeadChannel.rotateKeys()
     }
 
     /**
@@ -174,7 +201,8 @@ class Ec0Session internal constructor(
 
     /**
      * Blocks for the next authenticated [Ec0SessionEvent] (`ControlEnvelope` or `BulkChunk`),
-     * automatically replying to `PING` frames and echoing `CLOSE` frames per RFC 6455 §5.5.1.
+     * automatically replying to `PING` frames, applying `FRAME_KEY_UPDATE` forward-secret
+     * rotations transparently, and echoing `CLOSE` frames per RFC 6455 §5.5.1.
      * Returns `null` on clean WebSocket close.
      */
     fun receiveEvent(nowMs: () -> Long = { System.currentTimeMillis() }): Ec0SessionEvent? {
@@ -199,6 +227,12 @@ class Ec0Session internal constructor(
                 throw IOException(
                     "Post-handshake ec0-engine frames must be BINARY AEAD packets (got opcode ${wsMsg.opcode})",
                 )
+            }
+
+            // Transparently handle forward-secret key rotation notices (`0x04`)
+            if (wsMsg.payload.isNotEmpty() && wsMsg.payload[0] == EngineConstants.FRAME_KEY_UPDATE) {
+                handshakeSession.aeadChannel.openRekeyNotice(wsMsg.payload)
+                continue
             }
 
             val decrypted = handshakeSession.aeadChannel.openApplicationFrame(wsMsg.payload)
@@ -253,6 +287,13 @@ class Ec0Session internal constructor(
 
     companion object {
         /**
+         * Tight pre-auth WebSocket frame/message limit (64 KiB) — plenty for ML-KEM-768
+         * (1,184 B key / 1,088 B ciphertext) + X25519 + Ed25519 JSON handshake envelopes,
+         * while preventing unauthenticated LAN peers from allocating multi-megabyte buffers.
+         */
+        const val PRE_AUTH_MAX_MESSAGE_BYTES: Int = 64 * 1024
+
+        /**
          * Runs the 4-message Initiator handshake (`CLIENT_HELLO` -> `SERVER_HELLO` ->
          * `CLIENT_AUTH` -> `SERVER_AUTH_CONFIRM`) over an upgraded WebSocket connection.
          */
@@ -266,11 +307,13 @@ class Ec0Session internal constructor(
             qrPairingTarget: Pair<ByteArray, ByteArray>? = null,
             offlineDeduplicator: OfflineFlushDeduplicator = OfflineFlushDeduplicator(),
             nowMs: () -> Long = { System.currentTimeMillis() },
+            postQuantumMode: ec0.core.engine.crypto.PostQuantumMode = ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED,
         ): Ec0Session {
             val initiator = X25519Handshake.InitiatorSession(
                 identity = localIdentity,
                 alias = localAlias,
                 qrPairingTarget = qrPairingTarget,
+                postQuantumMode = postQuantumMode,
             )
 
             // Message 1: Send CLIENT_HELLO (WS TEXT)
@@ -284,7 +327,7 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 2: Read SERVER_HELLO (WS TEXT)
-            val serverHelloMsg = Ec0WsCodec.readMessage(input)
+            val serverHelloMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for SERVER_HELLO")
             if (serverHelloMsg.opcode != Ec0WsOpcode.TEXT) {
                 throw HandshakeSecurityException("Expected TEXT frame for SERVER_HELLO (got ${serverHelloMsg.opcode})")
@@ -308,7 +351,7 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 4: Read & verify SERVER_AUTH_CONFIRM (WS BINARY AEAD 0x01 counter=0)
-            val serverConfirmMsg = Ec0WsCodec.readMessage(input)
+            val serverConfirmMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for SERVER_AUTH_CONFIRM")
             if (serverConfirmMsg.opcode != Ec0WsOpcode.BINARY) {
                 throw HandshakeSecurityException(
@@ -348,24 +391,27 @@ class Ec0Session internal constructor(
             pairingCoordinator: PairingCoordinator,
             offlineDeduplicator: OfflineFlushDeduplicator = OfflineFlushDeduplicator(),
             nowMs: () -> Long = { System.currentTimeMillis() },
+            postQuantumMode: ec0.core.engine.crypto.PostQuantumMode = ec0.core.engine.crypto.PostQuantumMode.HYBRID_ML_KEM_768_PREFERRED,
         ): Ec0Session {
             val responder = X25519Handshake.ResponderSession(
                 identity = localIdentity,
                 alias = localAlias,
+                postQuantumMode = postQuantumMode,
             )
 
             // Message 1: Read CLIENT_HELLO (WS TEXT)
-            val clientHelloMsg = Ec0WsCodec.readMessage(input)
+            val clientHelloMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for CLIENT_HELLO")
             if (clientHelloMsg.opcode != Ec0WsOpcode.TEXT) {
                 throw HandshakeSecurityException("Expected TEXT frame for CLIENT_HELLO (got ${clientHelloMsg.opcode})")
             }
 
-            // Message 2: Authorize client & send SERVER_HELLO (WS TEXT)
+            // Message 2: Validate CLIENT_HELLO (defer pin commit & QR token burn until CLIENT_AUTH verifies)
+            var commitPinAfterAuth: (() -> ec0.core.engine.crypto.PinnedPeer)? = null
             val serverHelloJson = responder.processClientHelloAndCreateServerHello(
                 clientHelloJson = clientHelloMsg.asUtf8String(),
                 peerAuthorizer = { deviceId, ikPubRaw32, epkIRaw32, alias, pairingProofHex ->
-                    pairingCoordinator.authorizeIncomingClientHello(
+                    commitPinAfterAuth = pairingCoordinator.prepareIncomingClientHello(
                         clientDeviceId = deviceId,
                         ikPubRaw32 = ikPubRaw32,
                         epkIRaw32 = epkIRaw32,
@@ -384,14 +430,15 @@ class Ec0Session internal constructor(
             output.flush()
 
             // Message 3: Read CLIENT_AUTH (WS BINARY AEAD 0x01 counter=0)
-            val clientAuthMsg = Ec0WsCodec.readMessage(input)
+            val clientAuthMsg = Ec0WsCodec.readMessage(input, maxMessageBytes = PRE_AUTH_MAX_MESSAGE_BYTES)
                 ?: throw IOException("Connection closed while waiting for CLIENT_AUTH")
             if (clientAuthMsg.opcode != Ec0WsOpcode.BINARY) {
                 throw HandshakeSecurityException("Expected BINARY frame for CLIENT_AUTH (got ${clientAuthMsg.opcode})")
             }
 
-            // Message 4: Verify CLIENT_AUTH & send SERVER_AUTH_CONFIRM (WS BINARY AEAD 0x01 counter=0)
+            // Message 4: Verify CLIENT_AUTH Ed25519 signature FIRST, then commit peer pin & consume QR token
             val (confirmPacket, established) = responder.verifyClientAuthAndCreateServerConfirm(clientAuthMsg.payload)
+            commitPinAfterAuth?.invoke()
             output.write(Ec0WsCodec.encodeServerFrame(Ec0WsOpcode.BINARY, confirmPacket))
             output.flush()
 

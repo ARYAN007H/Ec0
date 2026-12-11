@@ -79,6 +79,9 @@ data class LinkTelemetryUi(
     val transportLabel: String = "Offline",
     val rttSamplesMs: List<Int> = emptyList(),
     val autoFailoverActive: Boolean = false,
+    val gradeLabel: String = "Offline",
+    val jitterMs: Int = 0,
+    val recommendedBitrateMbps: Int = 8,
 )
 
 /** Live summary of a paired peer for the M3 Expressive Hero Card. */
@@ -92,6 +95,91 @@ data class ConnectedPeerSummary(
     val screenOn: Boolean = true,
     val fingerprintPrefix: String = "",
     val usbActive: Boolean = false,
+    val storageLabel: String? = null,
+    val tempCelsius: String? = null,
+    val wifiSignalPct: Int? = null,
+    val postQuantumActive: Boolean = false,
+    val cipherSuite: String = "",
+)
+
+/** Live cryptographic session status for the Post-Quantum Security Vault. */
+data class SessionSecurityUi(
+    val connected: Boolean = false,
+    val postQuantumActive: Boolean = false,
+    val cipherSuite: String = "ML-KEM-768 + X25519 · ChaCha20-Poly1305",
+    val safetyNumber: String = "",
+    val rekeyEpoch: Int = 0,
+    val strictPostQuantumRequired: Boolean = false,
+)
+
+/** Live 2FA / OTP verification code surfaced in the floating pill with auto-expiry countdown. */
+data class PendingOtpUi(
+    val code: String,
+    val sender: String,
+    val expiresAtMs: Long,
+)
+
+/** Instant Screenshot / Photo / Continuity Capture corner preview card state. */
+data class ScreenshotPreviewUi(
+    val fileName: String,
+    val mime: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val sourceKind: String,
+    val previewBytes: ByteArray,
+    val savedLocalPath: String? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ScreenshotPreviewUi) return false
+        return fileName == other.fileName &&
+            mime == other.mime &&
+            width == other.width &&
+            height == other.height &&
+            sizeBytes == other.sizeBytes &&
+            sourceKind == other.sourceKind &&
+            savedLocalPath == other.savedLocalPath &&
+            previewBytes.contentEquals(other.previewBytes)
+    }
+
+    override fun hashCode(): Int {
+        var r = fileName.hashCode()
+        r = 31 * r + mime.hashCode()
+        r = 31 * r + width
+        r = 31 * r + height
+        r = 31 * r + sizeBytes.hashCode()
+        r = 31 * r + sourceKind.hashCode()
+        r = 31 * r + previewBytes.contentHashCode()
+        r = 31 * r + (savedLocalPath?.hashCode() ?: 0)
+        return r
+    }
+}
+
+/** Two-Way PipeWire Audio Sink, Call Audio, and Wireless Mic Bridge telemetry. */
+data class AudioBridgeUi(
+    val active: Boolean = false,
+    val mode: String = "idle",
+    val sampleRateHz: Int = 48_000,
+    val channels: Int = 2,
+    val virtualMicActive: Boolean = false,
+    val duckedPlayerName: String? = null,
+)
+
+/** Post-Quantum Biometric Desktop Unlock state (desktop awaiting + phone approval prompt). */
+data class BiometricUnlockUi(
+    val awaitingPhoneApproval: Boolean = false,
+    val pendingDesktopAlias: String? = null,
+    val pendingAction: String? = null,
+    val lastOutcomeText: String? = null,
+)
+
+/** Floating Universal Control screen-edge cursor handoff HUD state. */
+data class UniversalControlHudUi(
+    val active: Boolean = false,
+    val peerAlias: String = "",
+    val edge: String = "off",
+    val backend: String = "Pointer Edge Watcher",
 )
 
 /** Live Now-Playing state mirrored from the paired device's media session. */
@@ -131,8 +219,8 @@ data class SettingsState(
     val synergyProbeEnabled: Boolean = false,
     /** null = follow system. */
     val darkTheme: Boolean? = null,
-    /** M3 Expressive seed id (ec0.ui.theme.Ec0Seed) — user-picked color theme. */
-    val themeSeed: String = "amber",
+    /** Studio / M3 seed id (ec0.ui.theme.Ec0Seed) — defaults to Minimal Monochrome Studio. */
+    val themeSeed: String = "studio",
     /** Peers whose incoming transfers are auto-accepted (user trusted them). */
     val trustedFingerprints: Set<String> = emptySet(),
     /**
@@ -148,10 +236,10 @@ data class SettingsState(
     val mirrorAudio: Boolean = true,
     val mirrorTurnScreenOff: Boolean = false,
     val mirrorRotation: String = "auto",
-    /** Continuity Camera default capture profile. */
+    /** Continuity Camera default capture profile (hardware H.264 default with automatic MJPEG fallback). */
     val cameraResolution: String = "1080p",
     val cameraFps: Int = 30,
-    val cameraCodec: String = "mjpeg",
+    val cameraCodec: String = "h264",
     /** Desktop→phone notification relay policy. */
     val notifRelayEnabled: Boolean = false,
     val notifRelayDisabledApps: Set<String> = emptySet(),
@@ -166,11 +254,17 @@ data class SettingsState(
     /** Universal Control edge barrier ("off", "left", "right", "top", "bottom"). */
     val universalControlEdge: String = "off",
     /** Android 12+ Material You dynamic wallpaper color palette. */
-    val dynamicColor: Boolean = true,
+    val dynamicColor: Boolean = false,
     /** Phone opt-in gate for desktop-to-phone VFS file uploads. */
     val allowVfsUploads: Boolean = false,
     /** Automatically relay newly copied Android screenshots/images to paired PC. */
     val autoRelayScreenshots: Boolean = true,
+    /** Hard-require NIST FIPS 203 ML-KEM-768 + X25519 hybrid post-quantum key exchange. */
+    val requirePostQuantum: Boolean = false,
+    /** Hardware video codec for mirroring & single-app virtual display (`auto`, `h264`, `h265`, `av1`). */
+    val mirrorVideoCodec: String = "h264",
+    /** Virtual display geometry preset for Single-App Mirroring (`phone`, `tablet`, `compact`). */
+    val virtualDisplayPreset: String = "phone",
 )
 
 /** B6: one phone-side file entry rendered by the VFS browser. */
@@ -200,6 +294,9 @@ data class ClipboardShelfItemUi(
     val pinned: Boolean,
     val sensitive: Boolean,
     val timestampMs: Long,
+    val imageBytesB64: String? = null,
+    val smartKind: String = "TEXT",
+    val smartValue: String? = null,
 )
 
 /** Feature #12: Non-intrusive clipboard arrival toast with 1-click Undo. */

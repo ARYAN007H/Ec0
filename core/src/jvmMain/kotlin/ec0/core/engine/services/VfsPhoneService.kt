@@ -56,6 +56,10 @@ class VfsPhoneService(
         capacityPerPeer = 64,
         refillPerSecond = 16,
     ),
+    /** Optional background dispatcher for chunked downloads so control plane never stalls. */
+    private val asyncExecutor: ((() -> Unit) -> Unit)? = null,
+    /** Optional actionable hint appended when a path falls outside currently granted roots. */
+    private val deniedRootHint: () -> String? = { null },
 ) {
     companion object {
         const val DEFAULT_CHUNK_BYTES: Int = 48 * 1024
@@ -132,7 +136,12 @@ class VfsPhoneService(
                 true
             }
             VfsProtocol.CMD_VFS_DOWNLOAD -> {
-                handleDownload(rawPath, sendInfo)
+                val exec = asyncExecutor
+                if (exec != null) {
+                    exec { handleDownload(rawPath, sendInfo) }
+                } else {
+                    handleDownload(rawPath, sendInfo)
+                }
                 true
             }
             VfsProtocol.CMD_VFS_UPLOAD -> {
@@ -171,7 +180,12 @@ class VfsPhoneService(
 
         val resolved = resolveContainedFile(normalizedVirtual, roots)
         if (resolved == null) {
-            sendError(sendInfo, rawPath, "Path outside granted roots")
+            val hint = deniedRootHint()?.takeIf { it.isNotBlank() }
+            sendError(
+                sendInfo,
+                rawPath,
+                if (hint != null) "Path outside granted roots — $hint" else "Path outside granted roots",
+            )
             return
         }
         val (canonicalPath, file) = resolved

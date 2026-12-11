@@ -28,15 +28,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -287,6 +290,7 @@ object PcKeys {
     const val TAB: Int = 15
     const val ENTER: Int = 28
     const val LEFT_CTRL: Int = 29
+    const val KEY_B: Int = 48
     const val LEFT_ALT: Int = 56
     const val F5: Int = 63
     const val UP: Int = 103
@@ -318,6 +322,18 @@ fun RemoteInputScreen(
     val haptics = LocalHapticFeedback.current
     var sensitivity by remember { mutableFloatStateOf(PointerGestures.TOUCHPAD_SENSITIVITY_DEFAULT) }
     var liveTyping by remember { mutableStateOf(false) }
+    var presenterMode by remember { mutableStateOf(false) }
+    var presenterElapsedSec by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(presenterMode) {
+        if (presenterMode) {
+            presenterElapsedSec = 0L
+            while (presenterMode) {
+                delay(1_000L)
+                presenterElapsedSec++
+            }
+        }
+    }
 
     val sessionLive = connectedPeerId != null
     val negotiated = EngineCapability.INPUT in peerCapabilities ||
@@ -331,45 +347,68 @@ fun RemoteInputScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Sleek M3 Expressive top bar
+            // Sleek monochrome studio top bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (onClose != null) {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Remote Input",
+                        if (presenterMode) "Presenter Remote" else "Remote Input",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        if (sessionLive && negotiated) "Encrypted low-latency trackpad & keyboard"
-                        else "Waiting for paired desktop",
+                        if (sessionLive && negotiated) {
+                            if (presenterMode) {
+                                val mins = presenterElapsedSec / 60L
+                                val secs = presenterElapsedSec % 60L
+                                "Slide timer ${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+                            } else {
+                                "Encrypted low-latency trackpad & keyboard"
+                            }
+                        } else {
+                            "Waiting for paired desktop"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                FilledTonalIconButton(
+                    onClick = { presenterMode = !presenterMode },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Slideshow,
+                        contentDescription = "Toggle Presenter Mode",
+                        tint = if (presenterMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 // Sensitivity toggle chip
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(1.0f to "1×", 1.6f to "1.6×", 2.4f to "2.4×").forEach { (value, label) ->
-                        val selected = abs(sensitivity - value) < 0.05f
-                        FilledTonalButton(
-                            onClick = { sensitivity = value },
-                            shape = Ec0Shapes.pill,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelSmall)
+                if (!presenterMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(1.0f to "1×", 1.6f to "1.6×", 2.4f to "2.4×").forEach { (value, label) ->
+                            val selected = abs(sensitivity - value) < 0.05f
+                            FilledTonalButton(
+                                onClick = { sensitivity = value },
+                                shape = Ec0Shapes.pill,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -438,63 +477,121 @@ fun RemoteInputScreen(
                                 onClick = { sender.sendKey(PcKeys.VOLUME_DOWN) },
                                 modifier = Modifier.size(34.dp),
                             ) {
-                                Icon(Icons.Filled.VolumeDown, contentDescription = "Vol -", modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol -", modifier = Modifier.size(18.dp))
                             }
                             FilledTonalIconButton(
                                 onClick = { sender.sendKey(PcKeys.VOLUME_MUTE) },
                                 modifier = Modifier.size(34.dp),
                             ) {
-                                Icon(Icons.Filled.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(18.dp))
                             }
                             FilledTonalIconButton(
                                 onClick = { sender.sendKey(PcKeys.VOLUME_UP) },
                                 modifier = Modifier.size(34.dp),
                             ) {
-                                Icon(Icons.Filled.VolumeUp, contentDescription = "Vol +", modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol +", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
                 }
 
-                // Precision accelerated touchpad surface with haptics
-                TouchpadSurface(
-                    sensitivity = sensitivity,
-                    onTap = { twoFinger ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        sender.sendClick(PointerGestures.tapClick(twoFinger))
-                    },
-                    onLongPress = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        sender.sendClick(PointerGestures.longPressClick())
-                    },
-                    onDrag = { dx, dy -> sender.sendPointerMove(dx, dy) },
-                    onScroll = { dx, dy ->
-                        sender.sendScroll(PointerGestures.scaleScroll(dx), PointerGestures.scaleScroll(dy))
-                    },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
+                if (presenterMode) {
+                    // Giant eyes-free tactile Presenter Remote surface
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                sender.sendKey(PcKeys.PAGE_DOWN)
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth().weight(2f),
+                        ) {
+                            Text("NEXT SLIDE", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sender.sendKey(PcKeys.PAGE_UP)
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        ) {
+                            Text("Previous Slide", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    sender.sendKey(PcKeys.F5)
+                                },
+                                shape = Ec0Shapes.chip,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Start (F5)") }
+                            FilledTonalButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    sender.sendKey(PcKeys.KEY_B)
+                                },
+                                shape = Ec0Shapes.chip,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Blackout (B)") }
+                            FilledTonalButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    sender.sendKey(PcKeys.ESC)
+                                },
+                                shape = Ec0Shapes.chip,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Exit (Esc)") }
+                        }
+                    }
+                } else {
+                    // Precision accelerated touchpad surface with haptics
+                    TouchpadSurface(
+                        sensitivity = sensitivity,
+                        onTap = { twoFinger ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            sender.sendClick(PointerGestures.tapClick(twoFinger))
+                        },
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            sender.sendClick(PointerGestures.longPressClick())
+                        },
+                        onDrag = { dx, dy -> sender.sendPointerMove(dx, dy) },
+                        onScroll = { dx, dy ->
+                            sender.sendScroll(PointerGestures.scaleScroll(dx), PointerGestures.scaleScroll(dy))
+                        },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
 
-                // Dedicated Left / Right click tactile buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sender.sendClick(PointerButtons.LEFT)
-                        },
-                        shape = Ec0Shapes.chip,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Left click") }
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sender.sendClick(PointerButtons.RIGHT)
-                        },
-                        shape = Ec0Shapes.chip,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Right click") }
+                    // Dedicated Left / Right click tactile buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sender.sendClick(PointerButtons.LEFT)
+                            },
+                            shape = Ec0Shapes.chip,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Left click") }
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sender.sendClick(PointerButtons.RIGHT)
+                            },
+                            shape = Ec0Shapes.chip,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Right click") }
+                    }
                 }
 
                 // Special Keys & Presentation Controls strip

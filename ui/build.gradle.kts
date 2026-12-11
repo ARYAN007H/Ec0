@@ -46,3 +46,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Match android-app/build.gradle.kts: AGP 8.7.3's NonNullableMutableLiveDataDetector
+// crashes (IncompatibleClassChangeError) against the material3-alpha classpath once
+// androidMain Kotlin sources are present.
+tasks.configureEach { if (name.startsWith("lint")) enabled = false }
