@@ -1,0 +1,16 @@
+[package]
+name = "ec0-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Ultra-fast Rust Model Context Protocol (MCP) server for controlling the ec0 Linux + Android ecosystem from any AI agent"
+
+[[bin]]
+name = "ec0-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

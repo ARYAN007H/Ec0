@@ -150,12 +150,13 @@ fun runApp(startHiddenInTray: Boolean = false) {
         }
     }
     application {
+        val windowState = rememberWindowState(width = 1120.dp, height = 760.dp)
+        val bridge = remember { DesktopBridge(appState, hub, smartConnectPort, scope) }
         quitRef.set {
+            runCatching { bridge.closeAgentBridge() }
             runCatching { hub.close() }
             exitApplication()
         }
-        val windowState = rememberWindowState(width = 1120.dp, height = 760.dp)
-        val bridge = remember { DesktopBridge(appState, hub, smartConnectPort, scope) }
         vfsToggleRef.set { bridge.toggleWebDavPhoneMount() }
         handoffOpenRef.set { bridge.openActiveBrowserTabHandoff() }
 
@@ -195,6 +196,7 @@ fun runApp(startHiddenInTray: Boolean = false) {
         Window(
             onCloseRequest = {
                 if (!trayController.onWindowCloseRequested()) {
+                    runCatching { bridge.closeAgentBridge() }
                     runCatching { hub.close() }
                     exitApplication()
                 }

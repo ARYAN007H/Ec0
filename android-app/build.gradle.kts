@@ -137,12 +137,7 @@ kotlin {
 tasks.configureEach { if (name.startsWith("lint")) enabled = false }
 
 dependencies {
-    implementation(project(":core")) {
-        // Android never invokes desktop O+ Synergy gRPC stubs — drop ~10 MB of grpc/protobuf/guava.
-        exclude(group = "io.grpc")
-        exclude(group = "com.google.protobuf")
-        exclude(module = "synergy-proto")
-    }
+    implementation(project(":core"))
     implementation(project(":ui")) // shared full-suite UI (Compose Multiplatform)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

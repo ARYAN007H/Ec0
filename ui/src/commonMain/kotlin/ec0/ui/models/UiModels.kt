@@ -112,6 +112,17 @@ data class SessionSecurityUi(
     val strictPostQuantumRequired: Boolean = false,
 )
 
+/** Live status of the local authenticated AI Agent (MCP) loopback bridge. */
+data class McpBridgeStatusUi(
+    val enabled: Boolean = false,
+    val running: Boolean = false,
+    val port: Int = 0,
+    val permissionTier: String = "standard",
+    val bridgeFilePath: String = "~/.config/ec0/agent-bridge.json",
+    val toolCount: Int = 25,
+    val lastActionSummary: String = "No AI agent calls yet",
+)
+
 /** Live 2FA / OTP verification code surfaced in the floating pill with auto-expiry countdown. */
 data class PendingOtpUi(
     val code: String,
@@ -270,6 +281,12 @@ data class SettingsState(
     val blindRelayHost: String = "",
     val blindRelayPort: Int = 53330,
     val blindRelayAuthToken: String = "",
+    /** Progressive disclosure: false = Everyday Simple Mode (zero jargon); true = Power User Mode (crypto, ADB, codecs, relay, MCP). */
+    val powerUserMode: Boolean = false,
+    /** Local loopback IPC bridge allowing the Rust `ec0-mcp` server to control ec0 from AI agents. */
+    val mcpBridgeEnabled: Boolean = true,
+    /** Permission tier for AI agents connecting through `ec0-mcp`: "read_only", "standard", or "full_control". */
+    val mcpPermissionTier: String = "standard",
 )
 
 /** One phone-side file entry rendered by the VFS browser. */

@@ -175,8 +175,8 @@ private fun OnboardingCopy(compact: Boolean) {
     }
     Spacer(modifier = Modifier.height(if (compact) 10.dp else 22.dp))
     Text(
-        "The code carries a one-time key that expires in 2 minutes. Nothing leaves " +
-            "your network — pairing is TLS-pinned and signed.",
+        "This code expires in 2 minutes and works once. Nothing goes to the cloud — " +
+            "your devices connect directly and privately over your Wi-Fi.",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.outline,
     )

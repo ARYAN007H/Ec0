@@ -462,4 +462,25 @@ interface UiBridge {
     /** Native Linux file-manager Phone Drive mount path & opener. */
     val phoneDriveSymlinkPath: StateFlow<String?> get() = MutableStateFlow(null)
     fun openPhoneDriveInFileManager() {}
+
+    // ---- AI Agent (MCP) Loopback Bridge & Progressive Disclosure ----
+
+    /** Live status of the local loopback bridge for the Rust `ec0-mcp` server. */
+    val mcpBridgeStatus: StateFlow<McpBridgeStatusUi> get() = MutableStateFlow(McpBridgeStatusUi())
+
+    /** Enables or disables the local AI Agent (MCP) bridge immediately. */
+    fun setMcpBridgeEnabled(enabled: Boolean) {
+        updateSettings { it.copy(mcpBridgeEnabled = enabled) }
+    }
+
+    /** Updates the AI Agent permission tier ("read_only", "standard", "full_control"). */
+    fun setMcpPermissionTier(tier: String) {
+        updateSettings { it.copy(mcpPermissionTier = tier) }
+    }
+
+    /** Copies a ready-to-paste MCP client configuration snippet ("claude", "cursor", "claude-code", "codex") to clipboard. */
+    fun copyMcpConfig(client: String) {}
+
+    /** Copies the agent integration instructions (AGENTS.md / system prompt) to clipboard. */
+    fun copyAgentIntegrationGuide() {}
 }

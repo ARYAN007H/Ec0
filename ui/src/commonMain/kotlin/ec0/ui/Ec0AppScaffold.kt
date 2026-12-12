@@ -237,6 +237,10 @@ fun Ec0App(
                             bridge.pushClipboardNow()
                             true
                         }
+                        mod && event.isShiftPressed && event.key == Key.P -> {
+                            bridge.updateSettings { it.copy(powerUserMode = !it.powerUserMode) }
+                            true
+                        }
                         else -> false
                     }
                 },
@@ -291,6 +295,7 @@ fun Ec0App(
                             activeTransferCount = activeTransferCount,
                             peerLink = peerLink,
                             primaryPeer = connectedPeers.firstOrNull { it.connected } ?: connectedPeers.firstOrNull(),
+                            powerUserMode = settings.powerUserMode,
                             onOpenPalette = { paletteOpen = true },
                         )
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -347,7 +352,11 @@ fun Ec0App(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "Encrypted ChaCha20-Poly1305 · SHA-256 verified · resumable",
+                                    if (settings.powerUserMode) {
+                                        "Encrypted ChaCha20-Poly1305 · SHA-256 verified · resumable"
+                                    } else {
+                                        "Private & encrypted · sends straight over your Wi-Fi"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -584,6 +593,7 @@ private fun DesktopStudioSidebar(
     activeTransferCount: Int,
     peerLink: PeerLinkState?,
     primaryPeer: ConnectedPeerSummary?,
+    powerUserMode: Boolean,
     onOpenPalette: () -> Unit,
 ) {
     val connected = peerLink?.connected == true
@@ -794,8 +804,8 @@ private fun DesktopStudioSidebar(
                             )
                             Text(
                                 buildString {
-                                    append(if (primaryPeer.connected) "Online" else "Offline")
-                                    if (primaryPeer.connected && primaryPeer.postQuantumActive) append(" · PQ")
+                                    append(if (primaryPeer.connected) "Connected" else "Offline")
+                                    if (powerUserMode && primaryPeer.connected && primaryPeer.postQuantumActive) append(" · PQ")
                                     primaryPeer.batteryPct?.let { append(" · $it%") }
                                 },
                                 style = MaterialTheme.typography.labelSmall,

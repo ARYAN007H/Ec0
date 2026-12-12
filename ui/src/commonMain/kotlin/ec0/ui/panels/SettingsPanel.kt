@@ -79,10 +79,12 @@ fun SettingsPanel(bridge: UiBridge) {
     }
     val settings by bridge.settings.collectAsState()
     val sessionSecurity by bridge.sessionSecurity.collectAsState()
+    val mcpStatus by bridge.mcpBridgeStatus.collectAsState()
     val pairingQr by bridge.smartConnectPairingQr.collectAsState()
     val setupChecks by bridge.setupChecks.collectAsState()
     val updateStatusText by bridge.updateStatusText.collectAsState()
     var aliasDraft by remember(settings.alias) { mutableStateOf(settings.alias) }
+    val powerMode = settings.powerUserMode
 
     Column(
         modifier = Modifier
@@ -93,11 +95,38 @@ fun SettingsPanel(bridge: UiBridge) {
     ) {
         SectionHeader("Settings")
 
-        // Guided System Setup & Health Checklist (live 1-click remediation)
-        if (setupChecks.isNotEmpty()) {
+        // Interface Mode — Everyday Simple Mode (default) vs Power User Mode (Ctrl+Shift+P)
+        SettingsCard("Experience mode") {
+            val modes = listOf("Simple" to false, "Power Mode" to true)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                modes.forEachIndexed { index, (label, isPower) ->
+                    SegmentedButton(
+                        selected = powerMode == isPower,
+                        onClick = { bridge.updateSettings { it.copy(powerUserMode = isPower) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                    ) { Text(label, maxLines = 1, softWrap = false) }
+                }
+            }
+            Text(
+                if (powerMode) {
+                    "Power Mode is active (Ctrl+Shift+P): showing AI Agent (MCP) controls, encryption keys, Blind Relay, codecs, ADB wireless pairing, and diagnostics."
+                } else {
+                    "Simple Mode keeps things calm and everyday. Switch to Power Mode anytime for AI Agents (MCP), encryption details, codecs, and developer tools."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // Guided System Setup & Health Checklist — in Simple mode only surface items that actually need attention
+        val visibleChecks = if (powerMode) setupChecks else setupChecks.filter { !it.ready }
+        if (visibleChecks.isNotEmpty()) {
             val readyCount = setupChecks.count { it.ready }
-            SettingsCard("System setup & health ($readyCount/${setupChecks.size} ready)") {
-                setupChecks.forEachIndexed { idx, check ->
+            SettingsCard(
+                if (powerMode) "System setup & health ($readyCount/${setupChecks.size} ready)"
+                else "Quick fixes (${visibleChecks.size} item${if (visibleChecks.size == 1) "" else "s"} need attention)",
+            ) {
+                visibleChecks.forEachIndexed { idx, check ->
                     if (idx > 0) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                     }
@@ -173,28 +202,34 @@ fun SettingsPanel(bridge: UiBridge) {
                                 )
                             }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.VerifiedUser,
-                                contentDescription = null,
-                                tint = ec0Colors().success,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                "Ed25519 · ${peer.fingerprintPrefix}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (powerMode) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = ec0Colors().success,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    "Ed25519 · ${peer.fingerprintPrefix}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Allow remote input", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Pointer & keyboard injection from this paired device",
+                                    if (powerMode) "Allow remote input" else "Allow phone to control cursor & keyboard",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    if (powerMode) "Pointer & keyboard injection from this paired device"
+                                    else "Use your phone as a wireless trackpad and keyboard",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -258,12 +293,16 @@ fun SettingsPanel(bridge: UiBridge) {
 
         // System presence & invisible OS integration
         if (bridge.hasDesktopIntegration) {
-            SettingsCard("System presence & tray") {
+            SettingsCard(if (powerMode) "System presence & tray" else "Startup & background") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Start silently in tray on login", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Launches ec0 --tray on desktop login with zero startup window; single-instance IPC wakes this window on demand",
+                            if (powerMode) "Start silently in tray on login" else "Start automatically when you sign in",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            if (powerMode) "Launches ec0 --tray on desktop login with zero startup window; single-instance IPC wakes this window on demand"
+                            else "Runs quietly in the background so your phone connects as soon as you open your laptop",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -276,9 +315,13 @@ fun SettingsPanel(bridge: UiBridge) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Keep running in tray on close", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Closing the window keeps clipboard, OTP auto-type, Focus, VFS mount, and AirDrop active from the tray menu",
+                            if (powerMode) "Keep running in tray on close" else "Stay connected when window is closed",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            if (powerMode) "Closing the window keeps clipboard, OTP auto-type, Focus, VFS mount, and AirDrop active from the tray menu"
+                            else "Keeps clipboard sync, notifications, and file sharing working in the menu bar",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -358,8 +401,9 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        // Optional Smart Connect pairing QR (only when coordinator is active on desktop)
-        pairingQr?.let { qr ->
+        // Optional Smart Connect pairing QR (Power Mode only when coordinator is active on desktop)
+        if (powerMode) {
+            pairingQr?.let { qr ->
             SettingsCard("Quick-pair QR (Smart Connect compatible)") {
                 val bgSurface = Color.White
                 Row(
@@ -407,6 +451,7 @@ fun SettingsPanel(bridge: UiBridge) {
                     }
                 }
             }
+        }
         }
 
         SettingsCard("Device profile") {
@@ -508,6 +553,118 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
+        // AI Agents & MCP Server Hub (Power Mode, desktop only)
+        if (powerMode && bridge.hasDesktopIntegration) {
+            SettingsCard("AI Agents & MCP (Rust ec0-mcp)") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Enable local AI Agent bridge", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (mcpStatus.running) {
+                                "Listening locally on 127.0.0.1:${mcpStatus.port} · ${mcpStatus.toolCount} MCP tools ready · ${mcpStatus.lastActionSummary}"
+                            } else {
+                                "Expose all ec0 features over authenticated loopback IPC to Claude, Cursor, Windsurf, Codex, or custom AI agents"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.mcpBridgeEnabled,
+                        onCheckedChange = { bridge.setMcpBridgeEnabled(it) },
+                    )
+                }
+
+                if (settings.mcpBridgeEnabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    Text("Agent permission tier", style = MaterialTheme.typography.titleSmall)
+                    val tiers = listOf(
+                        "Read-Only" to "read_only",
+                        "Standard" to "standard",
+                        "Full Control" to "full_control",
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        tiers.forEachIndexed { index, (label, wire) ->
+                            SegmentedButton(
+                                selected = settings.mcpPermissionTier == wire,
+                                onClick = { bridge.setMcpPermissionTier(wire) },
+                                shape = SegmentedButtonDefaults.itemShape(index, tiers.size),
+                            ) { Text(label, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                    Text(
+                        when (settings.mcpPermissionTier) {
+                            "read_only" -> "Agents can inspect devices, battery, clipboard, notifications, SMS threads, and phone files — zero write actions."
+                            "full_control" -> "Full automation: adds remote touch/text input, notification replies, SMS sending, app launching, and device revocation."
+                            else -> "Everyday continuity: clipboard sync, URL handoff, file transfer, Focus mode, media, camera, mirror, and Find My. Blocks remote touch & SMS."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { bridge.copyMcpConfig("claude") },
+                            shape = Ec0Shapes.pill,
+                        ) { Text("Claude config", maxLines = 1, softWrap = false) }
+                        FilledTonalButton(
+                            onClick = { bridge.copyMcpConfig("cursor") },
+                            shape = Ec0Shapes.pill,
+                        ) { Text("Cursor / Windsurf", maxLines = 1, softWrap = false) }
+                        FilledTonalButton(
+                            onClick = { bridge.copyMcpConfig("claude-code") },
+                            shape = Ec0Shapes.pill,
+                        ) { Text("Claude Code CLI", maxLines = 1, softWrap = false) }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { bridge.copyMcpConfig("codex") },
+                            shape = Ec0Shapes.pill,
+                        ) { Text("Codex TOML", maxLines = 1, softWrap = false) }
+                        FilledTonalButton(
+                            onClick = bridge::copyAgentIntegrationGuide,
+                            shape = Ec0Shapes.pill,
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Agent Prompt", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!powerMode) {
+            SettingsCard("Privacy") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = ec0Colors().success,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text("Private & end-to-end encrypted", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Everything stays directly between your paired devices — no cloud accounts, no tracking.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (powerMode) {
         SettingsCard("Session Encryption") {
             val pqAccent = if (sessionSecurity.postQuantumActive) {
                 ec0Colors().success
@@ -717,8 +874,9 @@ fun SettingsPanel(bridge: UiBridge) {
                 )
             }
         }
+        }
 
-        SettingsCard("Security") {
+        SettingsCard(if (powerMode) "Security" else "Sharing safety") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Require PIN for unpaired transfers", style = MaterialTheme.typography.titleSmall)
@@ -776,7 +934,9 @@ fun SettingsPanel(bridge: UiBridge) {
             }
         }
 
-        HealthDiagnosticsCard(bridge)
+        if (powerMode) {
+            HealthDiagnosticsCard(bridge)
+        }
 
         SettingsCard("About") {
             Row(
@@ -791,7 +951,11 @@ fun SettingsPanel(bridge: UiBridge) {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Android and Linux continuity · ML-KEM-768 + X25519 · Ed25519 · ChaCha20-Poly1305 · GPL-3.0",
+                        if (powerMode) {
+                            "Android and Linux continuity · ML-KEM-768 + X25519 · Ed25519 · ChaCha20-Poly1305 · Rust MCP · GPL-3.0"
+                        } else {
+                            "Seamless, private continuity between Android and Linux · Free & open source"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

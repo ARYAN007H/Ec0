@@ -1577,4 +1577,125 @@ class DesktopBridge(
     override fun openPhoneDriveInFileManager() {
         hub?.openPhoneDriveInFileManager()
     }
+
+    // ---- AI Agent (MCP) Loopback Bridge ----
+
+    private val agentBridgeServer: ec0.desktop.agent.LocalAgentBridgeServer? =
+        if (hub == null) {
+            null
+        } else {
+            ec0.desktop.agent.LocalAgentBridgeServer(
+                uiBridge = this,
+                pushClipboardText = { text ->
+                    runCatching {
+                        val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                        cb.setContents(java.awt.datatransfer.StringSelection(text), null)
+                    }.isSuccess
+                },
+                reconnectDevices = { targetId ->
+                    val targets = if (targetId.isNullOrBlank() || targetId.equals("all", ignoreCase = true)) {
+                        hub.pinnedPeers.value.map { it.deviceId }
+                    } else {
+                        listOf(targetId)
+                    }
+                    targets.forEach { pid ->
+                        bridgeScope.launch(Dispatchers.IO) {
+                            runCatching { hub.node.connectToPeer(pid) }
+                        }
+                    }
+                    targets.size
+                },
+                initialTier = ec0.desktop.agent.AgentPermissionTier.parse(settings.value.mcpPermissionTier),
+            ).also { srv ->
+                if (settings.value.mcpBridgeEnabled) {
+                    runCatching { srv.start() }
+                }
+            }
+        }
+
+    override val mcpBridgeStatus: StateFlow<ec0.ui.models.McpBridgeStatusUi> =
+        agentBridgeServer?.status ?: MutableStateFlow(ec0.ui.models.McpBridgeStatusUi())
+
+    override fun setMcpBridgeEnabled(enabled: Boolean) {
+        updateSettings { it.copy(mcpBridgeEnabled = enabled) }
+        val srv = agentBridgeServer ?: return
+        if (enabled) {
+            runCatching { srv.start() }
+            hub?.postStatusNotice("AI Agent (MCP) bridge listening on 127.0.0.1:${srv.boundPort}")
+        } else {
+            runCatching { srv.stop() }
+            hub?.postStatusNotice("AI Agent (MCP) bridge stopped")
+        }
+    }
+
+    override fun setMcpPermissionTier(tier: String) {
+        val parsed = ec0.desktop.agent.AgentPermissionTier.parse(tier)
+        updateSettings { it.copy(mcpPermissionTier = parsed.wireName) }
+        agentBridgeServer?.updatePermissionTier(parsed.wireName)
+        hub?.postStatusNotice("AI Agent permission tier set to ${parsed.wireName.replace('_', ' ')}")
+    }
+
+    override fun copyMcpConfig(client: String) {
+        val bin = resolveMcpBinaryPath()
+        val snippet = when (client.lowercase()) {
+            "claude-code" -> "claude mcp add ec0 -- $bin"
+            "codex" -> "[mcp_servers.ec0]\ncommand = \"$bin\"\nargs = []"
+            "cursor", "windsurf" -> """
+                {
+                  "mcpServers": {
+                    "ec0": {
+                      "command": "$bin",
+                      "args": [],
+                      "env": {}
+                    }
+                  }
+                }
+            """.trimIndent()
+            else -> """
+                {
+                  "mcpServers": {
+                    "ec0": {
+                      "command": "$bin",
+                      "args": []
+                    }
+                  }
+                }
+            """.trimIndent()
+        }
+        copyTextToSystemClipboard(snippet)
+        hub?.postStatusNotice("Copied $client MCP config to clipboard")
+    }
+
+    override fun copyAgentIntegrationGuide() {
+        val guide = """
+            # ec0 Ecosystem MCP Tools (Local Post-Quantum Continuity)
+            You have access to the `ec0` MCP server controlling the user's paired Linux & Android devices.
+            - Always call `ec0_list_devices` first to see which phones/tablets are online and their battery levels.
+            - Use `ec0_send_clipboard`, `ec0_handoff_url`, `ec0_send_file`, `ec0_list_remote_files`, `ec0_read_remote_file`, `ec0_list_notifications`, `ec0_set_focus_mode`, `ec0_media_control`, `ec0_camera_control`, `ec0_screen_mirror_control`, and `ec0_ring_device`.
+            - Pass `"target": "all"` (or `"device_id": "all"`) to fan out across all connected devices simultaneously.
+            - Ask for user confirmation before sending SMS (`ec0_send_sms`), replying to notifications (`ec0_reply_notification`), injecting touch input (`ec0_remote_input`), or revoking a device (`ec0_revoke_device`).
+        """.trimIndent()
+        copyTextToSystemClipboard(guide)
+        hub?.postStatusNotice("Copied AI Agent integration prompt to clipboard")
+    }
+
+    fun closeAgentBridge() {
+        runCatching { agentBridgeServer?.close() }
+    }
+
+    private fun resolveMcpBinaryPath(): String {
+        val candidates = listOf(
+            File("/opt/ec0/lib/app/resources/ec0-mcp"),
+            File("/usr/local/bin/ec0-mcp"),
+            File(System.getProperty("user.home", "."), ".local/bin/ec0-mcp"),
+        )
+        return candidates.firstOrNull { it.exists() && it.canExecute() }?.absolutePath ?: "ec0-mcp"
+    }
+
+    private fun copyTextToSystemClipboard(text: String) {
+        runCatching {
+            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            cb.setContents(java.awt.datatransfer.StringSelection(text), null)
+        }
+    }
 }
