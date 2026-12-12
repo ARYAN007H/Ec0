@@ -7,6 +7,7 @@ members = [
     "crates/ec0-ffi",
     "crates/ec0-daemon",
     "crates/ec0-relay",
+    "crates/ec0-mcp",
 ]
 
 [workspace.package]

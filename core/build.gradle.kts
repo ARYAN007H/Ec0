@@ -24,9 +24,7 @@ kotlin {
             implementation(kotlin("test"))
         }
         jvmMain.dependencies {
-            // Synergy gRPC stubs (protobuf/grpc-kotlin) live in :synergy-proto
-            api(project(":synergy-proto"))
-            // NIST FIPS 203 ML-KEM-768 lightweight post-quantum KEM (JVM + Android compatible, no JCA provider clash)
+            // NIST FIPS 203 ML-KEM-768 lightweight post-quantum KEM (JVM + Android compatible)
             implementation(libs.bcprov.jdk18on)
         }
     }

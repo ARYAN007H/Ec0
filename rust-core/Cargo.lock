@@ -331,6 +331,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec0-mcp"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ec0-protocol"
 version = "1.0.0"
 dependencies = [

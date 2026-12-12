@@ -14,12 +14,7 @@ kotlin {
 
     sourceSets {
         jvmMain.dependencies {
-            implementation(project(":core")) {
-                // Desktop app uses pure-Kotlin sockets/WS/Ktor — drop unused gRPC/protobuf/guava bloat (~10 MB).
-                exclude(group = "io.grpc")
-                exclude(group = "com.google.protobuf")
-                exclude(module = "synergy-proto")
-            }
+            implementation(project(":core"))
             implementation(project(":ui"))
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)

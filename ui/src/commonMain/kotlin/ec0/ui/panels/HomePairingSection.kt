@@ -172,8 +172,13 @@ internal fun MultiDeviceSwitcherRow(
                         ),
                 )
                 Spacer(Modifier.width(7.dp))
+                val metaSuffix = when {
+                    summary?.connected == true && summary.batteryPct != null -> " · ${summary.batteryPct}%"
+                    summary?.connected == true -> " · ${summary.transport}"
+                    else -> " · Offline"
+                }
                 Text(
-                    alias,
+                    "$alias$metaSuffix",
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,

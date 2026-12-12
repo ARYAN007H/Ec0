@@ -1,10 +1,10 @@
-// Zero-dependency Node.js preview server for the ec0 Interactive Showcase & 3-Way Comparison Landing Page.
-// Serves /web/* (index.html, styles.css, app.js, core-logic.mjs) on port 3000, plus README.md and /docs/*.
+// Zero-dependency Node.js preview server for the ec0 GitHub Pages site (/site) and simulator (/web).
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 
 const repoRoot = __dirname;
+const siteRoot = path.join(repoRoot, "site");
 const webRoot = path.join(repoRoot, "web");
 const docsRoot = path.join(repoRoot, "docs");
 const port = Number(process.env.PORT_APP || 3000);
@@ -18,6 +18,8 @@ const MIME = {
   ".md": "text/markdown; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
 };
@@ -49,11 +51,16 @@ const server = http.createServer((req, res) => {
 
   if (reqPath === "/health") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ status: "ok", app: "ec0-showcase" }));
+    res.end(JSON.stringify({ status: "ok", app: "ec0-site" }));
     return;
   }
 
   if (reqPath === "/" || reqPath === "/index.html") {
+    serveFile(res, path.join(siteRoot, "index.html"));
+    return;
+  }
+
+  if (reqPath === "/simulator" || reqPath === "/simulator/") {
     serveFile(res, path.join(webRoot, "index.html"));
     return;
   }
@@ -65,6 +72,13 @@ const server = http.createServer((req, res) => {
       return;
     }
     serveFile(res, candidate);
+    return;
+  }
+
+  // Serve static assets from site/ (styles.css, app.js, assets/*)
+  const siteCandidate = path.normalize(path.join(siteRoot, reqPath.replace(/^\/+/, "")));
+  if (siteCandidate.startsWith(siteRoot) && fs.existsSync(siteCandidate) && fs.statSync(siteCandidate).isFile()) {
+    serveFile(res, siteCandidate);
     return;
   }
 
@@ -84,5 +98,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, "0.0.0.0", () => {
-  console.log(`ec0 showcase & benchmark app listening on http://0.0.0.0:${port}`);
+  console.log(`ec0 site server listening on http://0.0.0.0:${port}`);
 });

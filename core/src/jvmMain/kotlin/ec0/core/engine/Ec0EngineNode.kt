@@ -543,11 +543,21 @@ class Ec0EngineNode(
         get() = server.boundPort
 
     fun startServer(startMdns: Boolean = false) {
+        preWarmCryptoAsync()
         server.start()
         mdnsDiscovery.localPeer = mdnsDiscovery.localPeer.copy(port = server.boundPort)
         if (startMdns) {
             mdnsDiscovery.start()
         }
+    }
+
+    private fun preWarmCryptoAsync() {
+        Thread({
+            runCatching {
+                ec0.core.engine.nativebridge.NativeAccelerator.isNativeAvailable
+                ec0.core.engine.crypto.PostQuantumKem.generateMlKem768KeyPair()
+            }
+        }, "ec0-crypto-warmup").apply { isDaemon = true }.start()
     }
 
     fun startSmartConnectServer(announceMdns: Boolean = false): Int {
@@ -669,6 +679,42 @@ class Ec0EngineNode(
             }
         }
         return maxEpoch
+    }
+
+    /**
+     * Broadcasts a Focus/DND mode update to every currently connected paired peer
+     * concurrently so phones and tablets stay synchronized with the desktop.
+     */
+    fun broadcastFocusModeToAll(mode: String, source: String = "manual"): Pair<ec0.core.engine.protocol.FocusStateInfo, Int> {
+        val live = activeSessions()
+        if (live.isEmpty()) {
+            val st = focusSyncService.setLocalFocusMode(mode = mode, source = source, session = null)
+            return st to 0
+        }
+        var latestState: ec0.core.engine.protocol.FocusStateInfo? = null
+        var syncedCount = 0
+        for (session in live) {
+            runCatching {
+                latestState = focusSyncService.setLocalFocusMode(mode = mode, source = source, session = session)
+                syncedCount++
+            }
+        }
+        val finalState = latestState ?: focusSyncService.setLocalFocusMode(mode = mode, source = source, session = null)
+        return finalState to syncedCount
+    }
+
+    /**
+     * Broadcasts a browser tab handoff activity to every currently connected paired peer.
+     */
+    fun broadcastBrowserTabToAll(info: ec0.core.engine.protocol.BrowserTabHandoffInfo): Int {
+        var sent = 0
+        for (session in activeSessions()) {
+            runCatching {
+                browserTabHandoffService.publishLocalActiveTab(info = info, session = session)
+                sent++
+            }
+        }
+        return sent
     }
 
     fun disconnectPeer(peerDeviceId: String) {

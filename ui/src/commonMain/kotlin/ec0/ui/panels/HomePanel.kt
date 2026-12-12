@@ -440,13 +440,20 @@ private fun MirrorTile(
     var adbHostPort by remember { mutableStateOf("") }
     var adbPairCode by remember { mutableStateOf("") }
 
+    val powerMode = settings.powerUserMode
     DashboardTile(
-        title = "Screen Mirror",
+        title = if (powerMode) "Screen Mirror" else "Phone Screen",
         subtitle = if (running) {
-            "Live · ${settings.mirrorMaxFps} fps · ${settings.mirrorBitrateMbps} Mbps" +
-                if (settings.mirrorAudio) " · audio on" else " · muted"
-        } else {
+            if (powerMode) {
+                "Live · ${settings.mirrorMaxFps} fps · ${settings.mirrorBitrateMbps} Mbps" +
+                    if (settings.mirrorAudio) " · audio on" else " · muted"
+            } else {
+                "Live · sound " + if (settings.mirrorAudio) "on" else "muted"
+            }
+        } else if (powerMode) {
             "Zero-ADB instant mirror + automatic USB/Wireless ADB interactive control"
+        } else {
+            "View and control your phone screen right from your desktop"
         },
         icon = Icons.Filled.DesktopWindows,
         iconTint = MaterialTheme.colorScheme.onSurface,
@@ -460,22 +467,24 @@ private fun MirrorTile(
             if (running) {
                 TileButton("Stop mirror", destructive = true) { bridge.stopScreenMirror() }
             } else {
-                TileButton("Start mirror") { bridge.startMirrorFor(deviceId = activeDeviceId ?: "") }
+                TileButton("Mirror screen") { bridge.startMirrorFor(deviceId = activeDeviceId ?: "") }
             }
             TileButton(
-                if (showAdbPair) "Hide ADB pair" else "Pair Wireless ADB",
-                subtle = !showAdbPair,
-            ) { showAdbPair = !showAdbPair }
-            TileButton(
-                if (settings.mirrorAudio) "Audio On" else "Audio Off",
+                if (settings.mirrorAudio) "Sound On" else "Muted",
                 subtle = !settings.mirrorAudio,
             ) { bridge.updateSettings { it.copy(mirrorAudio = !it.mirrorAudio) } }
-            TileButton(
-                if (settings.mirrorTurnScreenOff) "Screen Off" else "Screen On",
-                subtle = !settings.mirrorTurnScreenOff,
-            ) { bridge.updateSettings { it.copy(mirrorTurnScreenOff = !it.mirrorTurnScreenOff) } }
+            if (powerMode) {
+                TileButton(
+                    if (showAdbPair) "Hide ADB pair" else "Pair Wireless ADB",
+                    subtle = !showAdbPair,
+                ) { showAdbPair = !showAdbPair }
+                TileButton(
+                    if (settings.mirrorTurnScreenOff) "Screen Off" else "Screen On",
+                    subtle = !settings.mirrorTurnScreenOff,
+                ) { bridge.updateSettings { it.copy(mirrorTurnScreenOff = !it.mirrorTurnScreenOff) } }
+            }
         }
-        if (showAdbPair) {
+        if (powerMode && showAdbPair) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Phone: Developer Options → Wireless debugging → Pair device with pairing code",
@@ -514,25 +523,27 @@ private fun MirrorTile(
                 }
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            Text("FPS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(30, 60).forEach { fps ->
-                TileButton(
-                    "$fps",
-                    subtle = settings.mirrorMaxFps != fps,
-                ) { bridge.updateSettings { it.copy(mirrorMaxFps = fps) } }
-            }
-            Spacer(Modifier.width(4.dp))
-            Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(4, 8, 16).forEach { mbps ->
-                TileButton(
-                    "${mbps}M",
-                    subtle = settings.mirrorBitrateMbps != mbps,
-                ) { bridge.updateSettings { it.copy(mirrorBitrateMbps = mbps) } }
+        if (powerMode) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                Text("FPS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                listOf(30, 60).forEach { fps ->
+                    TileButton(
+                        "$fps",
+                        subtle = settings.mirrorMaxFps != fps,
+                    ) { bridge.updateSettings { it.copy(mirrorMaxFps = fps) } }
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                listOf(4, 8, 16).forEach { mbps ->
+                    TileButton(
+                        "${mbps}M",
+                        subtle = settings.mirrorBitrateMbps != mbps,
+                    ) { bridge.updateSettings { it.copy(mirrorBitrateMbps = mbps) } }
+                }
             }
         }
         val uniqueApps = remember(phoneApps) { deduplicatePhoneApps(phoneApps) }
@@ -569,13 +580,22 @@ private fun CameraTile(
     modifier: Modifier = Modifier,
 ) {
     val isLive = controls?.streaming == true || (cameraState != null && cameraState.startsWith("streaming"))
+    val powerMode = settings.powerUserMode
+    val hasDriverIssue = v4l2Preflight != null &&
+        (v4l2Preflight.startsWith("Run:") || v4l2Preflight.contains("failed", ignoreCase = true))
     DashboardTile(
-        title = "Continuity Camera",
+        title = if (powerMode) "Continuity Camera" else "Phone Webcam",
         subtitle = if (isLive) {
-            "${controls?.resolution ?: settings.cameraResolution} @ ${controls?.fps ?: settings.cameraFps} fps · ${cameraState ?: "live"}"
-        } else {
+            if (powerMode) {
+                "${controls?.resolution ?: settings.cameraResolution} @ ${controls?.fps ?: settings.cameraFps} fps · ${cameraState ?: "live"}"
+            } else {
+                "Webcam live · ready in Zoom, Meet & Discord"
+            }
+        } else if (powerMode) {
             cameraState?.takeIf { it != "idle" }
                 ?: "1080p desktop webcam & PipeWire virtual mic"
+        } else {
+            "Use your phone camera & mic for video calls"
         },
         icon = Icons.Filled.CameraAlt,
         iconTint = if (isLive) ec0Colors().success else MaterialTheme.colorScheme.onSurface,
@@ -587,39 +607,45 @@ private fun CameraTile(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
         ) {
             if (isLive) {
-                TileButton("Stop", destructive = true) { bridge.stopCamera() }
+                TileButton("Stop webcam", destructive = true) { bridge.stopCamera() }
             } else {
                 TileButton("Start webcam") {
                     if (activeDeviceId != null) bridge.startCameraFor(activeDeviceId)
                     else bridge.startCamera()
                 }
             }
-            TileButton("Check v4l2", subtle = true) { bridge.setupV4l2Loopback() }
+            if (powerMode || hasDriverIssue) {
+                TileButton(if (powerMode) "Check v4l2" else "Fix webcam driver", subtle = true) {
+                    bridge.setupV4l2Loopback()
+                }
+            }
         }
 
-        // Compact 1-line capture profile toggles (Resolution · FPS · Codec)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            listOf("720p", "1080p").forEach { res ->
-                TileButton(
-                    res,
-                    subtle = settings.cameraResolution != res,
-                ) { bridge.updateSettings { it.copy(cameraResolution = res) } }
-            }
-            listOf(30, 60).forEach { fps ->
-                TileButton(
-                    "${fps}fps",
-                    subtle = settings.cameraFps != fps,
-                ) { bridge.updateSettings { it.copy(cameraFps = fps) } }
-            }
-            listOf("h264" to "H.264", "mjpeg" to "MJPEG").forEach { (codecKey, label) ->
-                TileButton(
-                    label,
-                    subtle = !settings.cameraCodec.equals(codecKey, ignoreCase = true),
-                ) { bridge.updateSettings { it.copy(cameraCodec = codecKey) } }
+        // Power Mode capture profile toggles (Resolution · FPS · Codec)
+        if (powerMode) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                listOf("720p", "1080p").forEach { res ->
+                    TileButton(
+                        res,
+                        subtle = settings.cameraResolution != res,
+                    ) { bridge.updateSettings { it.copy(cameraResolution = res) } }
+                }
+                listOf(30, 60).forEach { fps ->
+                    TileButton(
+                        "${fps}fps",
+                        subtle = settings.cameraFps != fps,
+                    ) { bridge.updateSettings { it.copy(cameraFps = fps) } }
+                }
+                listOf("h264" to "H.264", "mjpeg" to "MJPEG").forEach { (codecKey, label) ->
+                    TileButton(
+                        label,
+                        subtle = !settings.cameraCodec.equals(codecKey, ignoreCase = true),
+                    ) { bridge.updateSettings { it.copy(cameraCodec = codecKey) } }
+                }
             }
         }
 

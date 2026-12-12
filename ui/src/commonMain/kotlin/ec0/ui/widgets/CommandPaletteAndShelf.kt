@@ -125,7 +125,7 @@ fun CommandPaletteOverlay(
     val settings by bridge.settings.collectAsState()
     val ucHud by bridge.universalControlHud.collectAsState()
 
-    val actions = remember(bridge, focusMode, phoneApps, settings.virtualDisplayPreset, settings.mirrorTurnScreenOff, ucHud.active) {
+    val actions = remember(bridge, focusMode, phoneApps, settings.virtualDisplayPreset, settings.mirrorTurnScreenOff, settings.powerUserMode, ucHud.active) {
         buildList {
             if (ucHud.active) {
                 add(
@@ -222,6 +222,36 @@ fun CommandPaletteOverlay(
                     run = { bridge.pushClipboardNow() },
                 ),
             )
+            add(
+                PaletteAction(
+                    id = "toggle_power_mode",
+                    title = if (settings.powerUserMode) "Switch to Simple Mode" else "Enable Power Mode",
+                    subtitle = if (settings.powerUserMode) "Hide technical codecs, crypto details, ADB & MCP panels" else "Unlock AI Agents (MCP), crypto inspector, Blind Relay, codecs & ADB",
+                    keywords = "power mode simple developer advanced pro normie toggle",
+                    shortcut = "Ctrl+Shift+P",
+                    run = { bridge.updateSettings { it.copy(powerUserMode = !it.powerUserMode) } },
+                ),
+            )
+            if (bridge.hasDesktopIntegration) {
+                add(
+                    PaletteAction(
+                        id = "copy_mcp_claude",
+                        title = "Copy Claude Desktop / Cursor MCP Config",
+                        subtitle = "Paste into Claude Desktop or Cursor to control ec0 via Rust ec0-mcp",
+                        keywords = "mcp ai agent claude cursor windsurf automation rust config",
+                        run = { bridge.copyMcpConfig("claude") },
+                    ),
+                )
+                add(
+                    PaletteAction(
+                        id = "copy_agent_guide",
+                        title = "Copy AI Agent Integration Prompt (AGENTS.md)",
+                        subtitle = "Give any AI agent full multi-device continuity instructions",
+                        keywords = "mcp ai agent prompt guide instructions claude codex",
+                        run = { bridge.copyAgentIntegrationGuide() },
+                    ),
+                )
+            }
             add(
                 PaletteAction(
                     id = "audio_sink",

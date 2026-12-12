@@ -68,22 +68,27 @@ jobs:
           EC0_FUZZ_ITERS: "10000"
         run: cargo test ${{ env.CARGO_LOCKED }} --manifest-path rust-core/Cargo.toml --workspace
 
-      - name: Build Static musl Daemons (ec0d & ec0-relay) + Execution Smoke Test
+      - name: Build Static musl Binaries (ec0d, ec0-relay & ec0-mcp) + Execution Smoke Test
         run: |
           set -euo pipefail
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
-            --target x86_64-unknown-linux-musl -p ec0-daemon -p ec0-relay
+            --target x86_64-unknown-linux-musl -p ec0-daemon -p ec0-relay -p ec0-mcp
           EC0D_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0d"
           RELAY_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0-relay"
+          MCP_BIN="rust-core/target/x86_64-unknown-linux-musl/release/ec0-mcp"
           file "$EC0D_BIN" | grep -qiE 'statically linked|static-pie linked'
           file "$RELAY_BIN" | grep -qiE 'statically linked|static-pie linked'
+          file "$MCP_BIN" | grep -qiE 'statically linked|static-pie linked'
           "$EC0D_BIN" --version
           "$RELAY_BIN" --version
+          "$MCP_BIN" --version
           mkdir -p desktop/resources/linux-x64 native-handoff
           cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
-          chmod +x desktop/resources/linux-x64/ec0d
+          cp "$MCP_BIN" desktop/resources/linux-x64/ec0-mcp
+          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp
           cp "$EC0D_BIN" native-handoff/ec0d
           cp "$RELAY_BIN" native-handoff/ec0-relay
+          cp "$MCP_BIN" native-handoff/ec0-mcp
 
       - name: Build Linux JNI (libec0_core.so) targeting glibc 2.31 via cargo-zigbuild
         run: |

@@ -550,27 +550,54 @@ class ContinuityHubController(
     private fun startReconnectSupervisor() {
         reconnectJob?.cancel()
         val pinnedIds = { pinStore.all().map { it.deviceId }.toSet() }
-        node.mdnsDiscovery.addPeerListener { peer ->
-            if (peer.deviceId in pinnedIds() && node.activeSessionFor(peer.deviceId) == null) {
-                scope.launch { runCatching { node.reconnectToPeer(peer.deviceId) } }
+        val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val nextRetryAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val backoffMsByPeer = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        fun launchPeerReconnect(deviceId: String, forceImmediate: Boolean) {
+            val key = deviceId.lowercase()
+            if (node.activeSessionFor(deviceId) != null) {
+                backoffMsByPeer.remove(key)
+                nextRetryAtMs.remove(key)
+                return
+            }
+            val now = System.currentTimeMillis()
+            if (!forceImmediate) {
+                val allowedAt = nextRetryAtMs[key] ?: 0L
+                if (now < allowedAt) return
+            }
+            if (!inFlight.add(key)) return
+            scope.launch(Dispatchers.IO) {
+                try {
+                    node.reconnectToPeer(deviceId)
+                    backoffMsByPeer.remove(key)
+                    nextRetryAtMs.remove(key)
+                    supervisorLog.info("Reconnected to trusted peer $deviceId")
+                } catch (e: Exception) {
+                    val prev = backoffMsByPeer[key] ?: 0L
+                    val next = if (prev <= 0L) 1_500L else (prev * 2L).coerceAtMost(12_000L)
+                    backoffMsByPeer[key] = next
+                    nextRetryAtMs[key] = System.currentTimeMillis() + next
+                    supervisorLog.warning("Reconnect to $deviceId failed (retry in ${next}ms): ${e.message}")
+                } finally {
+                    inFlight.remove(key)
+                }
             }
         }
-        reconnectJob = scope.launch {
+
+        node.mdnsDiscovery.addPeerListener { peer ->
+            if (peer.deviceId in pinnedIds() && node.activeSessionFor(peer.deviceId) == null) {
+                backoffMsByPeer.remove(peer.deviceId.lowercase())
+                nextRetryAtMs.remove(peer.deviceId.lowercase())
+                launchPeerReconnect(peer.deviceId, forceImmediate = true)
+            }
+        }
+        reconnectJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 pinnedIds().forEach { deviceId ->
-                    if (node.activeSessionFor(deviceId) == null) {
-                        runCatching { node.reconnectToPeer(deviceId) }
-                            .onSuccess {
-                                supervisorLog.info("Reconnected to trusted peer $deviceId")
-                            }
-                            .onFailure { e ->
-                                supervisorLog.warning(
-                                    "Reconnect to $deviceId failed: ${e.message}",
-                                )
-                            }
-                    }
+                    launchPeerReconnect(deviceId, forceImmediate = false)
                 }
-                delay(15_000L)
+                delay(1_500L)
             }
         }
     }
@@ -2114,16 +2141,11 @@ class ContinuityHubController(
 
     fun setFocusMode(mode: String) {
         scope.launch(Dispatchers.IO) {
-            val session = activeSessionOrNull()
-            val st = node.focusSyncService.setLocalFocusMode(
-                mode = mode,
-                source = "manual",
-                session = session,
-            )
-            _statusBanner.value = if (session != null) {
-                "Focus mode synced: ${st.mode.uppercase()}"
-            } else {
-                "Focus mode set locally: ${st.mode.uppercase()}"
+            val (st, syncedCount) = node.broadcastFocusModeToAll(mode = mode, source = "manual")
+            _statusBanner.value = when {
+                syncedCount > 1 -> "Focus mode synced to $syncedCount devices: ${st.mode.uppercase()}"
+                syncedCount == 1 -> "Focus mode synced: ${st.mode.uppercase()}"
+                else -> "Focus mode set locally: ${st.mode.uppercase()}"
             }
         }
     }
@@ -2139,9 +2161,8 @@ class ContinuityHubController(
 
     fun publishLocalBrowserTab(url: String, title: String = "", mediaPositionSec: Long = 0L) {
         scope.launch(Dispatchers.IO) {
-            val session = activeSessionOrNull()
-            if (session == null) {
-                _statusBanner.value = "Connect a paired phone to hand off browser tabs"
+            if (node.activeSessions().isEmpty()) {
+                _statusBanner.value = "Connect a paired device to hand off browser tabs"
                 return@launch
             }
             runCatching {
@@ -2152,11 +2173,12 @@ class ContinuityHubController(
                     mediaPositionSec = mediaPositionSec.toInt().coerceAtLeast(0),
                     timestampMs = System.currentTimeMillis(),
                 )
-                node.browserTabHandoffService.publishLocalActiveTab(
-                    info = info,
-                    session = session,
-                )
-                _statusBanner.value = "Handed off browser tab to paired device"
+                val sent = node.broadcastBrowserTabToAll(info)
+                _statusBanner.value = if (sent > 1) {
+                    "Handed off browser tab to $sent devices"
+                } else {
+                    "Handed off browser tab to paired device"
+                }
             }.onFailure { e ->
                 _statusBanner.value = "Rejected unsafe tab URL: ${e.message}"
             }

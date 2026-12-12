@@ -7,7 +7,6 @@ import ec0.core.localsend.dto.PrepareUploadRequestDtoV2
 import ec0.core.localsend.dto.RegisterDtoV2
 import ec0.core.localsend.server.ReceiverAcceptance
 import ec0.core.localsend.client.RealDeviceSource
-import ec0.core.localsend.client.SynergyDiscoveryProbe
 import ec0.core.localsend.client.LocalsendHttp
 import ec0.core.localsend.client.NothingAcceptedException
 import ec0.core.localsend.client.PinRequiredException
@@ -98,7 +97,6 @@ class AppState(
     // Built after construction so the lambdas can read `settings` lazily.
     private val deviceSource: DeviceSource = deviceSource ?: RealDeviceSource(
         settingsProvider = { settings.value },
-        synergyProbe = SynergyDiscoveryProbe(enabled = { settings.value.synergyProbeEnabled }),
         announceDownload = true,
     )
 

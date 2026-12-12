@@ -35,21 +35,22 @@ Open-source **Android ↔ Linux** Continuity suite built with **Kotlin Multiplat
 - **Continuity Camera, Capture & Audio**: Phone camera exposed as a Linux webcam (`v4l2loopback`) with PipeWire virtual microphone, remote photo / document scan / sketch capture, instant screenshot previews, and two-way audio routing.
 - **Notifications, Calls, SMS & Handoff**: Notification mirroring with inline reply, incoming/active call HUD, SMS thread sync, Focus/DND sync, browser tab & media timestamp handoff, and loopback WebDAV phone drive mounting (`~/Ec0-Phone`).
 - **Off-LAN Blind Relay & Direct Transfers**: Resumable SHA-256 verified file transfers over LAN, USB-C `adb forward`, Wi-Fi Direct, or a self-hosted `ec0-relay` server that forwards only encrypted frames.
+- **Simple Mode + Power Mode & Rust AI Agent (MCP) Server**: Clean, jargon-free Everyday UI by default with one-key (`Ctrl+Shift+P`) Power Mode unlocking crypto inspection, codec tuning, Blind Relay, and **`ec0-mcp`** — a static Rust Model Context Protocol server exposing 25 tools over an authenticated loopback bridge with 3-tier permissions (`Read-Only`, `Standard`, `Full Control`).
 
 ## Repository Layout
 
 | Path | Description |
 |---|---|
-| `rust-core/` | Rust workspace: `ec0-crypto` (`libcrux-ml-kem`, AEAD, SHA-256), `ec0-protocol`, `ec0-engine`, `ec0-ffi` (JNI `libec0_core.so`), `ec0-daemon`, and `ec0-relay` |
+| `rust-core/` | Rust workspace: `ec0-crypto` (`libcrux-ml-kem`, AEAD, SHA-256), `ec0-protocol`, `ec0-engine`, `ec0-ffi` (JNI `libec0_core.so`), `ec0-daemon`, `ec0-relay`, and `ec0-mcp` (Rust MCP server) |
 | `core/` | Shared Kotlin Multiplatform engine, protocols, transport, and JVM/Linux services |
-| `ui/` | Shared Compose Multiplatform UI components, themes, and desktop/mobile panels |
-| `desktop/` | Linux Desktop app, headless daemon (`ec0d`), `.deb` and `.rpm` packaging |
+| `ui/` | Shared Compose Multiplatform UI components, themes, and Simple/Power Mode panels |
+| `desktop/` | Linux Desktop app, headless daemon (`ec0d`), local AI Agent IPC bridge, `.deb` and `.rpm` packaging |
 | `android-app/` | Android companion app (API 28+) with `direct` (F-Droid / direct APK) and `play` (Play Store) build flavors |
 | `web/` | Static browser simulator and unit tests (`node --test web/core-logic.test.mjs`) |
-| `synergy-proto/` | Protobuf/gRPC definitions for input interoperability tests |
-| `packaging/` | Packaging recipes for AppImage, Flatpak, Arch PKGBUILD, F-Droid, systemd, udev, and Docker (`ec0-relay`) |
+| `site/` | Project landing site deployed to GitHub Pages (`.github/workflows/pages.yml`) |
+| `packaging/` | Packaging recipes for AppImage, Flatpak, Arch PKGBUILD, F-Droid, systemd, udev, Docker (`ec0-relay`), and `mcp/install-mcp.sh` |
 | `browser-extension/` & `desktop-extensions/` | Companion browser handoff and GNOME/KDE desktop integrations |
-| `docs/` | [Protocol Specification](docs/PROTOCOL_SPEC.md), [Threat Model](docs/THREAT_MODEL.md), architecture notes (`docs/engine/`), and setup guides (`docs/guides/`) |
+| `docs/` | [Protocol Specification](docs/PROTOCOL_SPEC.md), [Threat Model](docs/THREAT_MODEL.md), [AI Agent MCP Setup](docs/MCP_AGENT_SETUP.md), [Linux & Relay Setup](docs/guides/linux-setup.md), and [ColorOS Setup](docs/guides/coloros-setup.md) |
 
 ## Build & Test
 
