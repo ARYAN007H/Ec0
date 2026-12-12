@@ -120,8 +120,8 @@ class IncomingSessionStore(
      */
     private val pinFailures = LinkedHashMap<String, Int>()
 
-    /** Accepted download sessions: sessionId → (clientIp, fileIds). Created only by PIN-gated prepare-download. */
-    private val downloadSessions = mutableMapOf<String, Pair<String, Set<String>>>()
+    /** Accepted download sessions: sessionId → (clientIp, fileIds). Bounded LRU (cap 128) to prevent memory exhaustion. */
+    private val downloadSessions = LinkedHashMap<String, Pair<String, Set<String>>>()
 
     @Synchronized
     fun pinFailureCount(ip: String): Int = pinFailures[ip] ?: 0
@@ -246,7 +246,11 @@ class IncomingSessionStore(
         val session = _sessions.value ?: return null
         if (session.sessionId != sessionId || session.senderIp != senderIp) return null
         val file = session.files[fileId] ?: return null
-        if (file.token != token || file.status != IncomingFileStatus.PENDING) return null
+        val tokenMatch = java.security.MessageDigest.isEqual(
+            file.token.toByteArray(Charsets.UTF_8),
+            token.toByteArray(Charsets.UTF_8),
+        )
+        if (!tokenMatch || file.status != IncomingFileStatus.PENDING) return null
         val claimed = file.copy(status = IncomingFileStatus.IN_PROGRESS)
         _sessions.value = session.copy(files = session.files + (fileId to claimed))
         publishQueue(_sessions.value)
@@ -298,9 +302,12 @@ class IncomingSessionStore(
         }
     }
 
-    /** Download-session bookkeeping for /download (upstream web.rs:395-427). */
+    /** Download-session bookkeeping for /download (upstream web.rs:395-427), capped at 128 active entries. */
     @Synchronized
     fun createDownloadSession(sessionId: String, clientIp: String, fileIds: Set<String>) {
+        if (downloadSessions.size >= 128 && sessionId !in downloadSessions) {
+            downloadSessions.remove(downloadSessions.keys.first())
+        }
         downloadSessions[sessionId] = clientIp to fileIds
     }
 

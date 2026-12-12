@@ -21,6 +21,7 @@ import ec0.core.engine.EngineConstants
 import ec0.core.engine.PairingQrPayload
 import ec0.core.engine.crypto.Ed25519KeyPair
 import ec0.core.engine.crypto.InMemoryPinStore
+import ec0.core.engine.crypto.KeyMismatchException
 import ec0.core.engine.crypto.KeySealerBackend
 import ec0.core.engine.crypto.MasterKeyProvider
 import ec0.core.engine.crypto.PinStore
@@ -457,7 +458,7 @@ class AndroidCompanionRuntime(
             return emit(
                 PairingStepState.Failed(
                     stage = "URI_PARSE",
-                    message = e.message ?: "Invalid pairing code",
+                    message = friendlyPairingError(stage = "URI_PARSE", alias = null, error = e),
                     pinnedPayload = null,
                 ),
             )
@@ -477,7 +478,7 @@ class AndroidCompanionRuntime(
             emit(
                 PairingStepState.Failed(
                     stage = "CONNECT",
-                    message = e.message ?: "Could not reach ${payload.alias}",
+                    message = friendlyPairingError(stage = "CONNECT", alias = payload.alias, error = e),
                     pinnedPayload = payload,
                 ),
             )
@@ -512,15 +513,23 @@ class AndroidCompanionRuntime(
         /**
          * Normalizes user-pasted pairing URIs (`ec0pair://...` or `ec0://pair?...`) into
          * canonical `ec0://pair?<query>` form expected by [PairingQrPayload.parseUri].
+         * Tolerates messaging-app wrappers, surrounding quotes/backticks/brackets, and
+         * accidental line breaks inserted while copying.
          */
         fun normalizePairingUri(rawUri: String): String {
-            val trimmed = rawUri.trim().removeSurrounding("\"").removeSurrounding("'").trim()
-            if (trimmed.startsWith(PairingQrPayload.SCHEME_PREFIX, ignoreCase = true)) {
-                val queryPart = trimmed.substring(PairingQrPayload.SCHEME_PREFIX.length)
+            val cleaned = rawUri
+                .replace("\r", "")
+                .replace("\n", "")
+                .trim()
+                .trim('"', '\'', '`', '<', '>')
+                .trim()
+            val candidate = extractEmbeddedPairingToken(cleaned) ?: cleaned
+            if (candidate.startsWith(PairingQrPayload.SCHEME_PREFIX, ignoreCase = true)) {
+                val queryPart = candidate.substring(PairingQrPayload.SCHEME_PREFIX.length)
                 return "${PairingQrPayload.SCHEME_PREFIX}$queryPart"
             }
-            if (trimmed.startsWith(ALT_SCHEME_PREFIX, ignoreCase = true)) {
-                val remainder = trimmed.substring(ALT_SCHEME_PREFIX.length).trimStart('/')
+            if (candidate.startsWith(ALT_SCHEME_PREFIX, ignoreCase = true)) {
+                val remainder = candidate.substring(ALT_SCHEME_PREFIX.length).trimStart('/')
                 val query = when {
                     remainder.startsWith("pair?", ignoreCase = true) -> remainder.substring("pair?".length)
                     remainder.startsWith("?") -> remainder.substring(1)
@@ -528,7 +537,52 @@ class AndroidCompanionRuntime(
                 }
                 return "${PairingQrPayload.SCHEME_PREFIX}?$query"
             }
-            return trimmed
+            return candidate
+        }
+
+        private fun extractEmbeddedPairingToken(input: String): String? {
+            val lower = input.lowercase()
+            val idx = listOf(
+                lower.indexOf(PairingQrPayload.SCHEME_PREFIX),
+                lower.indexOf(ALT_SCHEME_PREFIX),
+            ).filter { it >= 0 }.minOrNull() ?: return null
+            val tail = input.substring(idx)
+            val end = tail.indexOfFirst { it.isWhitespace() || it == '"' || it == '\'' || it == '`' || it == '>' }
+            return if (end > 0) tail.substring(0, end) else tail
+        }
+
+        /**
+         * Translates raw protocol/socket exceptions into calm, actionable guidance so
+         * everyday users immediately know how to recover without seeing stack jargon.
+         */
+        fun friendlyPairingError(
+            stage: String,
+            alias: String?,
+            error: Throwable,
+        ): String {
+            val raw = error.message.orEmpty()
+            val lower = raw.lowercase()
+            if (stage == "URI_PARSE") {
+                return "That doesn't look like a valid ec0 pairing link. Open ec0 on your PC and scan the QR code or copy the full link."
+            }
+            val peerName = alias ?: "your PC"
+            return when {
+                error is KeyMismatchException || "key mismatch" in lower ->
+                    "Security key mismatch for $peerName. If you reinstalled ec0 on your PC, unpair the old device first and scan a fresh QR code."
+                "expired" in lower || "pairing_proof" in lower ->
+                    "That pairing code expired (codes refresh every 2 minutes). Scan the latest QR code shown on $peerName."
+                error is java.net.ConnectException ||
+                    error is java.net.SocketTimeoutException ||
+                    error is java.net.NoRouteToHostException ||
+                    error is java.net.UnknownHostException ||
+                    "timed out" in lower ||
+                    "connection refused" in lower ||
+                    "unreachable" in lower ||
+                    "all endpoints failed" in lower ->
+                    "Couldn't reach $peerName yet. Make sure both devices are on the same Wi-Fi (or connected by USB cable) and ec0 is open on your PC."
+                raw.isNotBlank() -> raw
+                else -> "Couldn't finish pairing with $peerName. Tap Retry or scan a fresh QR code."
+            }
         }
 
         /**

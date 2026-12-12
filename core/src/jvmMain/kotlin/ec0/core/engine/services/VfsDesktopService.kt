@@ -28,9 +28,9 @@ import kotlinx.serialization.json.put
 import java.util.Base64
 
 class VfsDesktopService(
-    private val destinationDir: java.nio.file.Path = java.nio.file.Path.of(
-        System.getProperty("user.home"), "Downloads",
-    ),
+    private val destinationDir: java.nio.file.Path = java.io.File(
+        System.getProperty("user.home", "."), "Downloads",
+    ).toPath(),
     /** Bounded in-memory assembly per download (walled-garden cap). */
     private val maxDownloadBytes: Long = DownloadChunkAssembler.DEFAULT_MAX_BYTES,
     /** vfs reply limiter — a compromised peer cannot flood the assembler/disk. */

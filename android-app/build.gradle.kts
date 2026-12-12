@@ -15,7 +15,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 2
-        versionName = "1.0.0"
+        versionName = System.getenv("EC0_RELEASE_VERSION")?.removePrefix("v")?.takeIf { it.isNotBlank() } ?: "0.1.0-alpha"
         // Strip ~80 unused AndroidX language packs to shrink APK resources cleanly.
         resourceConfigurations += listOf("en")
     }
@@ -124,6 +124,9 @@ android {
                 "google/protobuf/**",
                 "**/*.proto",
                 "native/**",
+                "org/fusesource/jansi/**",
+                "org/bouncycastle/pqc/crypto/picnic/**",
+                "META-INF/native-image/**",
             )
         }
     }

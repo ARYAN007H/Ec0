@@ -38,7 +38,7 @@ import io.ktor.server.plugins.origin
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.uri
 import io.ktor.utils.io.jvm.javaio.toInputStream
-import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -121,6 +121,12 @@ class LocalsendReceiverKtor(
         val request = parseJsonBody(call, PrepareUploadRequestDtoV2.serializer())
             ?: return call.respondText("Malformed body", status = HttpStatusCode.BadRequest)
         if (request.files.isEmpty()) return call.respondText("No files provided", status = HttpStatusCode.BadRequest)
+        if (request.files.size > MAX_FILES_PER_SESSION) {
+            return call.respondText("Too many files in one session", status = HttpStatusCode.BadRequest)
+        }
+        if (request.files.values.any { it.size < 0L }) {
+            return call.respondText("Invalid negative file size", status = HttpStatusCode.BadRequest)
+        }
 
         if (store.hasBlockingSession()) return call.respondText("Blocked by another session", status = HttpStatusCode.Conflict)
 
@@ -163,7 +169,12 @@ class LocalsendReceiverKtor(
 
         val destination = config.destination.toAbsolutePath().normalize()
         val target = file.target.toAbsolutePath().normalize()
-        if (!target.startsWith(destination)) {
+        val canonicalDest = runCatching { destination.toFile().canonicalFile }.getOrNull()
+        val canonicalParent = runCatching { target.parent?.toFile()?.canonicalFile }.getOrNull()
+        val isSymlinkTarget = runCatching { java.nio.file.Files.isSymbolicLink(target) }.getOrDefault(false)
+        val insideCanonical = canonicalDest != null && canonicalParent != null &&
+            ec0.core.engine.protocol.VfsPathGuard.isInsideRoot(canonicalDest.path, canonicalParent.path)
+        if (!target.startsWith(destination) || !insideCanonical || isSymlinkTarget) {
             store.markFailed(sessionId, fileId)
             store.maybeFinishSession(sessionId)
             return call.respondText("Invalid file name", status = HttpStatusCode.BadRequest)
@@ -249,7 +260,8 @@ class LocalsendReceiverKtor(
             PinDecision.ALLOWED -> store.clearPinFailures(senderIp)
         }
 
-        val sessionId = query["sessionId"] ?: UUID.randomUUID().toString()
+        // Always mint a server-controlled download sessionId (prevent session fixation / overwrite).
+        val sessionId = UUID.randomUUID().toString()
         val files = config.offeredFiles.entries.associate { (fileId, path) ->
             fileId to FileDto(
                 id = fileId,
@@ -290,11 +302,23 @@ class LocalsendReceiverKtor(
         }
         val path = config.offeredFiles[fileId] ?: return call.respondText("Unknown file", status = HttpStatusCode.NotFound)
         val file = File(path.toString())
-        call.respondBytes(
-            file.readBytes(),
-            ContentType.parse(guessMimeType(path.toString())),
-            HttpStatusCode.OK,
-        )
+        if (!file.isFile) {
+            return call.respondText("Unknown file", status = HttpStatusCode.NotFound)
+        }
+        // Stream in 64 KiB chunks so offering large media never OOMs Android RAM.
+        call.respondOutputStream(
+            contentType = ContentType.parse(guessMimeType(path.toString())),
+            status = HttpStatusCode.OK,
+        ) {
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    write(buf, 0, read)
+                }
+            }
+        }
     }
 
     private suspend fun handleInfo(call: ApplicationCall) {
@@ -353,6 +377,8 @@ class LocalsendReceiverKtor(
     companion object {
         /** Notifications/wallpapers can be large (≥16 MB per the transport note). */
         const val MAX_BODY_BYTES = 16L * 1024 * 1024
+        /** Bounded file count per incoming LocalSend session to prevent memory exhaustion. */
+        const val MAX_FILES_PER_SESSION = 2_048
 
         // java.nio.file helpers kept as top-level fns so the file stays JVM-only
         // without importing Paths at every call site.

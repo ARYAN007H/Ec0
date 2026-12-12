@@ -35,7 +35,12 @@ import ec0.core.engine.EngineConstants
 import ec0.core.engine.HkdfSha256
 import ec0.core.engine.SessionKeyMaterial
 import ec0.core.engine.nativebridge.RustCoreBridge
+import org.bouncycastle.crypto.InvalidCipherTextException
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305
+import org.bouncycastle.crypto.params.KeyParameter
+import org.bouncycastle.crypto.params.ParametersWithIV
 import java.security.GeneralSecurityException
+import java.security.NoSuchAlgorithmException
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -68,7 +73,8 @@ object AeadFrameCodec {
 
     /**
      * Raw RFC 8439 §2.8 AEAD encryption (`ciphertext || 16B tag`).
-     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA.
+     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA
+     * and BouncyCastle lightweight ChaCha20-Poly1305 (Android API 28 safe).
      */
     fun encryptRaw(
         key32: ByteArray,
@@ -105,13 +111,38 @@ object AeadFrameCodec {
             cipher.updateAAD(aad)
         }
         cipher.doFinal(plaintext)
+    } catch (_: NoSuchAlgorithmException) {
+        encryptRawBouncyCastle(key32, nonce12, aad, plaintext)
     } catch (e: GeneralSecurityException) {
         throw AeadSecurityException("ChaCha20-Poly1305 encryption failed", e)
     }
 
+    internal fun encryptRawBouncyCastle(
+        key32: ByteArray,
+        nonce12: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray = try {
+        val cipher = ChaCha20Poly1305()
+        cipher.init(true, ParametersWithIV(KeyParameter(key32), nonce12))
+        if (aad.isNotEmpty()) {
+            cipher.processAADBytes(aad, 0, aad.size)
+        }
+        val out = ByteArray(cipher.getOutputSize(plaintext.size))
+        var offset = 0
+        if (plaintext.isNotEmpty()) {
+            offset += cipher.processBytes(plaintext, 0, plaintext.size, out, 0)
+        }
+        offset += cipher.doFinal(out, offset)
+        if (offset == out.size) out else out.copyOf(offset)
+    } catch (e: Exception) {
+        throw AeadSecurityException("BouncyCastle ChaCha20-Poly1305 encryption failed", e)
+    }
+
     /**
      * Raw RFC 8439 §2.8 AEAD decryption. Throws [AeadSecurityException] on tag mismatch.
-     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA.
+     * Accelerates via compiled Rust `libec0_core.so` when loaded; falls back to JCA
+     * and BouncyCastle lightweight ChaCha20-Poly1305 (Android API 28 safe).
      */
     fun decryptRaw(
         key32: ByteArray,
@@ -153,8 +184,31 @@ object AeadFrameCodec {
             cipher.updateAAD(aad)
         }
         cipher.doFinal(ciphertextWithTag)
+    } catch (_: NoSuchAlgorithmException) {
+        decryptRawBouncyCastle(key32, nonce12, aad, ciphertextWithTag)
     } catch (e: GeneralSecurityException) {
         throw AeadSecurityException("ChaCha20-Poly1305 authentication tag verification failed", e)
+    }
+
+    internal fun decryptRawBouncyCastle(
+        key32: ByteArray,
+        nonce12: ByteArray,
+        aad: ByteArray,
+        ciphertextWithTag: ByteArray,
+    ): ByteArray = try {
+        val cipher = ChaCha20Poly1305()
+        cipher.init(false, ParametersWithIV(KeyParameter(key32), nonce12))
+        if (aad.isNotEmpty()) {
+            cipher.processAADBytes(aad, 0, aad.size)
+        }
+        val out = ByteArray(cipher.getOutputSize(ciphertextWithTag.size))
+        var offset = cipher.processBytes(ciphertextWithTag, 0, ciphertextWithTag.size, out, 0)
+        offset += cipher.doFinal(out, offset)
+        if (offset == out.size) out else out.copyOf(offset)
+    } catch (e: InvalidCipherTextException) {
+        throw AeadSecurityException("ChaCha20-Poly1305 authentication tag verification failed", e)
+    } catch (e: Exception) {
+        throw AeadSecurityException("BouncyCastle ChaCha20-Poly1305 decryption failed", e)
     }
 
     /**

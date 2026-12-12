@@ -9,7 +9,8 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -64,9 +65,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Validates that an HTTP `Host` header refers strictly to loopback (`127.0.0.1`, `localhost`, `[::1]`).
+/// Rejects missing or empty `Host` headers to block HTTP/1.0 DNS-rebinding bypasses.
 pub fn is_allowed_loopback_host(host_header: Option<&str>) -> bool {
     let Some(raw) = host_header else {
-        return true;
+        return false;
     };
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -307,45 +309,94 @@ async fn write_simple_resp(
     Ok(())
 }
 
+/// Reads a single `\n`-terminated UTF-8 line with a hard byte cap (`max_bytes`)
+/// so a hostile peer can never exhaust memory with an unterminated stream.
+async fn read_line_bounded<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut out = Vec::with_capacity(256.min(max_bytes));
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            if out.len() + nl_pos + 1 > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "line exceeds maximum size",
+                ));
+            }
+            out.extend_from_slice(&available[..=nl_pos]);
+            reader.consume(nl_pos + 1);
+            break;
+        } else {
+            let len = available.len();
+            if out.len() + len > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "line exceeds maximum size",
+                ));
+            }
+            out.extend_from_slice(available);
+            reader.consume(len);
+        }
+    }
+    String::from_utf8(out)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"))
+}
+
 async fn handle_webdav_conn(
     stream: &mut tokio::net::TcpStream,
     canonical_root: &Path,
     expected_token: &str,
 ) -> std::io::Result<()> {
-    let mut reader = BufReader::new(&mut *stream);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).await? == 0 {
-        return Ok(());
-    }
-    let mut parts = req_line.trim().split_whitespace();
-    let method = parts.next().unwrap_or("").to_ascii_uppercase();
-    let raw_target = parts.next().unwrap_or("/").to_string();
+    let parsed_headers = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut reader = BufReader::new(&mut *stream);
+        let Some(req_line) = read_line_bounded(&mut reader, 4096).await? else {
+            return Ok::<Option<(String, String, Option<String>, Option<String>, String)>, std::io::Error>(None);
+        };
+        let mut parts = req_line.trim().split_whitespace();
+        let method = parts.next().unwrap_or("").to_ascii_uppercase();
+        let raw_target = parts.next().unwrap_or("/").to_string();
 
-    let mut host_hdr: Option<String> = None;
-    let mut auth_hdr: Option<String> = None;
-    let mut depth_hdr = String::from("1");
+        let mut host_hdr: Option<String> = None;
+        let mut auth_hdr: Option<String> = None;
+        let mut depth_hdr = String::from("1");
 
-    let mut header_bytes = req_line.len();
-    for _ in 0..64 {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        header_bytes += n;
-        if n == 0 || line == "\r\n" || line == "\n" || header_bytes > 16_384 {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("host") {
-                host_hdr = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("authorization") {
-                auth_hdr = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("depth") {
-                depth_hdr = val.to_string();
+        let mut header_bytes = req_line.len();
+        for _ in 0..64 {
+            let Some(line) = read_line_bounded(&mut reader, 4096).await? else {
+                break;
+            };
+            header_bytes += line.len();
+            if line == "\r\n" || line == "\n" || header_bytes > 16_384 {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("host") {
+                    host_hdr = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("authorization") {
+                    auth_hdr = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("depth") {
+                    depth_hdr = val.to_string();
+                }
             }
         }
-    }
-    drop(reader);
+        Ok(Some((method, raw_target, host_hdr, auth_hdr, depth_hdr)))
+    })
+    .await;
+
+    let Ok(Ok(Some((method, raw_target, host_hdr, auth_hdr, depth_hdr)))) = parsed_headers else {
+        return Ok(());
+    };
 
     if !is_allowed_loopback_host(host_hdr.as_deref()) {
         return write_simple_resp(
@@ -442,8 +493,10 @@ async fn handle_webdav_conn(
                     xml_escape(root_name)
                 ));
                 if depth_hdr != "0" {
+                    const MAX_PROPFIND_ENTRIES: usize = 1_000;
+                    let root_str = canonical_root.to_string_lossy();
                     if let Ok(entries) = std::fs::read_dir(&target) {
-                        for entry in entries.flatten() {
+                        for entry in entries.flatten().take(MAX_PROPFIND_ENTRIES) {
                             let name_os = entry.file_name();
                             let Some(name) = name_os.to_str() else {
                                 continue;
@@ -451,7 +504,13 @@ async fn handle_webdav_conn(
                             if name.starts_with('.') || name.contains("..") {
                                 continue;
                             }
-                            let Ok(meta) = entry.metadata() else {
+                            let Ok(canon_child) = std::fs::canonicalize(entry.path()) else {
+                                continue;
+                            };
+                            if !vfs_is_inside_root(&root_str, &canon_child.to_string_lossy()) {
+                                continue;
+                            }
+                            let Ok(meta) = std::fs::metadata(&canon_child) else {
                                 continue;
                             };
                             let child_href = if meta.is_dir() {
@@ -507,7 +566,7 @@ async fn handle_webdav_conn(
                 )
                 .await;
             }
-            let Ok(bytes) = std::fs::read(&target) else {
+            let Ok(meta) = std::fs::metadata(&target) else {
                 return write_simple_resp(
                     stream,
                     "404 Not Found",
@@ -518,15 +577,31 @@ async fn handle_webdav_conn(
                 )
                 .await;
             };
-            write_simple_resp(
-                stream,
-                "200 OK",
-                "",
-                infer_mime(&target),
-                &bytes,
-                method == "HEAD",
-            )
-            .await
+            let content_len = meta.len();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n",
+                infer_mime(&target)
+            );
+            stream.write_all(header.as_bytes()).await?;
+            if method == "HEAD" {
+                return Ok(());
+            }
+            // Stream file in bounded 64 KiB chunks to guarantee constant RAM even for multi-GB videos.
+            let Ok(mut file) = std::fs::File::open(&target) else {
+                return Ok(());
+            };
+            let mut buf = [0u8; 64 * 1024];
+            let mut remaining = content_len;
+            while remaining > 0 {
+                let to_read = (remaining as usize).min(buf.len());
+                let n = std::io::Read::read(&mut file, &mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..n]).await?;
+                remaining -= n as u64;
+            }
+            Ok(())
         }
         _ => {
             write_simple_resp(
@@ -555,6 +630,10 @@ pub async fn run_ipc_server(
         let _ = std::fs::create_dir_all(parent);
     }
     let listener = UnixListener::bind(socket_path)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
+    }
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
@@ -562,9 +641,12 @@ pub async fn run_ipc_server(
             };
             let hub = Arc::clone(&hub);
             tokio::spawn(async move {
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.is_ok() {
+                let line_res = tokio::time::timeout(Duration::from_secs(10), async {
+                    let mut reader = BufReader::new(&mut stream);
+                    read_line_bounded(&mut reader, 512 * 1024).await
+                })
+                .await;
+                if let Ok(Ok(Some(line))) = line_res {
                     let cmd = line.trim();
                     let reply = match cmd {
                         "STATUS" => hub.status_json().await,
@@ -662,12 +744,17 @@ pub async fn run_loopback_agent_bridge(
             let device_name = device_name.clone();
             let permission_tier = permission_tier.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.is_err() || line.trim().is_empty() {
+                let line_res = tokio::time::timeout(Duration::from_secs(10), async {
+                    let mut reader = BufReader::new(&mut stream);
+                    read_line_bounded(&mut reader, 512 * 1024).await
+                })
+                .await;
+                let Ok(Ok(Some(line))) = line_res else {
+                    return;
+                };
+                if line.trim().is_empty() {
                     return;
                 }
-                drop(reader);
                 let resp = handle_agent_bridge_line(
                     line.trim(),
                     &hub,
@@ -856,6 +943,17 @@ mod tests {
         .await;
         assert!(evil_host.starts_with("HTTP/1.1 403 Forbidden"), "{evil_host}");
 
+        // 2b. Missing Host header (HTTP/1.0 DNS-rebinding bypass) -> 403
+        let missing_host = raw_http(
+            addr,
+            &format!("GET /notes.txt HTTP/1.0\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            missing_host.starts_with("HTTP/1.1 403 Forbidden"),
+            "{missing_host}"
+        );
+
         // 3. Path traversal -> 403
         let trav = raw_http(
             addr,
@@ -888,15 +986,28 @@ mod tests {
         assert!(get_ok.starts_with("HTTP/1.1 200 OK"), "{get_ok}");
         assert!(get_ok.ends_with("hello-real-webdav"), "{get_ok}");
 
+        // 6. HEAD returns Content-Length without body
+        let head_ok = raw_http(
+            addr,
+            &format!("HEAD /notes.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(head_ok.starts_with("HTTP/1.1 200 OK"), "{head_ok}");
+        assert!(head_ok.contains("Content-Length: 17"), "{head_ok}");
+        assert!(head_ok.ends_with("\r\n\r\n"), "{head_ok}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn unix_ipc_round_trip_works() {
+        use std::os::unix::fs::PermissionsExt;
         let hub = ContinuityHub::new();
         let sock = std::env::temp_dir().join(format!("ec0d-test-{}.sock", std::process::id()));
         run_ipc_server(&sock, Arc::clone(&hub)).await.unwrap();
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "Unix IPC socket must be owner-only 0600, got {:o}", mode);
         let pong = send_ipc_command(&sock, "PING").await.unwrap();
         assert_eq!(pong, "PONG");
         let _ = send_ipc_command(&sock, "CLIP:hello-hybrid").await.unwrap();

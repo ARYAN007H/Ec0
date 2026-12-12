@@ -34,8 +34,15 @@
 # Hybrid Rust Core JNI Bridge (`libec0_core.so`)
 -keep class ec0.core.engine.nativebridge.RustCoreBridge { *; }
 
-# Post-Quantum NIST FIPS 203 ML-KEM-768 lightweight engine
+# Post-Quantum NIST FIPS 203 ML-KEM-768 + lightweight Ed25519/X25519/ChaCha20-Poly1305 fallbacks
 -keep,includedescriptorclasses class org.bouncycastle.pqc.crypto.mlkem.** { *; }
+-keep,includedescriptorclasses class org.bouncycastle.crypto.params.Ed25519* { *; }
+-keep,includedescriptorclasses class org.bouncycastle.crypto.params.X25519* { *; }
+-keep,includedescriptorclasses class org.bouncycastle.crypto.signers.Ed25519* { *; }
+-keep,includedescriptorclasses class org.bouncycastle.crypto.agreement.X25519* { *; }
+-keep,includedescriptorclasses class org.bouncycastle.crypto.modes.ChaCha20Poly1305 { *; }
+-keep,includedescriptorclasses class org.bouncycastle.math.ec.rfc7748.** { *; }
+-keep,includedescriptorclasses class org.bouncycastle.math.ec.rfc8032.** { *; }
 -dontwarn org.bouncycastle.**
 
 # Ktor CIO HTTP client/server + ServiceLoader providers

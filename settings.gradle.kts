@@ -19,6 +19,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "ec0"
 
+include(":engine-api")
 include(":core")
 include(":desktop")
 include(":android-app")

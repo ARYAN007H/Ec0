@@ -1,37 +1,19 @@
 /*
  * Part of ec0 — SPDX-License-Identifier: GPL-3.0-only
  *
- * Home dashboard — M3 Expressive Connected Device Hero Card, adaptive
- * bento capability cards (mirror, camera studio, media, notifications,
- * clipboard, remote input, files, Find My), URL handoff banner, and
- * nearby LAN peers. Every control reflects live state.
+ * Home dashboard — Blueprint / Daylight architectural surface with
+ * connected device hero, calm Everyday / All tools capability filter,
+ * URL handoff banner, and nearby LAN peers.
  */
 package ec0.ui.panels
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,59 +27,19 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.BatteryStd
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FlashOff
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SensorDoor
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -107,39 +49,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Key
-import ec0.core.localsend.DeviceType
 import ec0.ui.models.AndroidAppUi
-import ec0.ui.models.CameraControlsState
-import ec0.ui.models.ClipboardShelfItemUi
 import ec0.ui.models.ConnectedPeerSummary
-import ec0.ui.models.MediaSessionUi
-import ec0.ui.models.NotificationItem
-import ec0.ui.models.PeerLinkState
-import ec0.ui.models.SettingsState
-import ec0.ui.models.TransferItem
-import ec0.ui.models.TransferState
 import ec0.ui.models.UiBridge
 import ec0.ui.models.UiDevice
-import ec0.ui.theme.Ec0Motion
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.ec0Colors
-import ec0.ui.theme.protocolAccent
-import ec0.ui.widgets.DeviceTypeIcon
-import ec0.ui.widgets.ProtocolChip
 import ec0.ui.widgets.SectionHeader
 import ec0.ui.widgets.TransferStrip
-import ec0.ui.widgets.formatByteSize
+
+private val EVERYDAY_TILE_IDS = setOf("file", "clip", "mirror", "notif")
 
 /** Deduplicates advertised phone apps by packageName and display label (prevents duplicate "Photos | Photos" pills). */
 fun deduplicatePhoneApps(apps: List<AndroidAppUi>): List<AndroidAppUi> {
@@ -202,8 +124,8 @@ fun HomePanel(
         val ec0PairingQr by bridge.pairingQr.collectAsState()
         val bridgeSelectedPeerId by bridge.selectedPeerDeviceId.collectAsState()
         var showPairDeviceQr by remember { mutableStateOf(false) }
+        var showAllTools by remember(settings.powerUserMode) { mutableStateOf(settings.powerUserMode) }
 
-        // Adaptive bento: 3-up on wide windows, 2-up on medium (>= 680dp), 1-up on narrow panes & phones.
         val tileColumns = computeAdaptiveTileColumns(compact = compact, widthDp = maxWidth.value)
 
         val tilePeers = (connectedPeers.map { it.deviceId } + tiles.map { it.deviceId }).distinct()
@@ -232,7 +154,6 @@ fun HomePanel(
                 )
             }
 
-            // Live Continuity Camera streaming banner on Android with 1-tap Stop
             if (compact && cameraState?.startsWith("streaming") == true) {
                 Card(
                     shape = Ec0Shapes.card,
@@ -247,12 +168,12 @@ fun HomePanel(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .background(ec0Colors().success, CircleShape),
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Continuity Camera Active",
+                                "Phone Webcam Active",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -269,7 +190,7 @@ fun HomePanel(
                 }
             }
 
-            // Clean studio header bar: device name + live encrypted link chip + Pair Device + Scan buttons.
+            // Studio header: device name, unboxed link line, and compact actions.
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -318,7 +239,6 @@ fun HomePanel(
                 }
             }
 
-            // Inline multi-device pairing QR panel so users can pair additional phones without unpairing existing ones.
             AnimatedVisibility(visible = showPairDeviceQr && ec0PairingQr != null) {
                 ec0PairingQr?.let { qr ->
                     InlinePairingQrCard(
@@ -329,7 +249,6 @@ fun HomePanel(
                 }
             }
 
-            // Multi-device switcher pills when >1 paired device is available.
             if (tilePeers.size > 1) {
                 MultiDeviceSwitcherRow(
                     tilePeers = tilePeers,
@@ -340,7 +259,6 @@ fun HomePanel(
                 )
             }
 
-            // Connected Device Hero Card — live battery, transport, fingerprint & 1-tap actions.
             activePeerSummary?.let { peer ->
                 ConnectedPeerHeroCard(
                     peer = peer,
@@ -355,12 +273,10 @@ fun HomePanel(
                 )
             }
 
-            // Incoming URL Handoff banner (Apple Handoff-style 1-tap open).
             remoteHandoffUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 HandoffBanner(url = url, onOpen = bridge::openRemoteHandoff)
             }
 
-            // Capability Bento Grid — intrinsic height so controls never clip.
             val activeTiles = tiles.filter { it.deviceId == activeId }
             val latestClip = clipboardShelf.firstOrNull()
             val tileFactories: Map<String, @Composable (Modifier) -> Unit> = mapOf(
@@ -374,14 +290,52 @@ fun HomePanel(
                 "find_my" to { m -> FindMyTile(bridge, findMyRinging, m) },
             )
 
-            // Also render Media tile automatically whenever a live mediaSession arrives,
-            // even if the peer's beacon hasn't refreshed its media bit yet.
-            val tileIds = activeTiles.map { it.capabilityId }.toMutableList()
-            if (mediaSession != null && "media" !in tileIds) {
-                tileIds.add("media")
+            val allTileIds = activeTiles.map { it.capabilityId }.toMutableList()
+            if (mediaSession != null && "media" !in allTileIds) {
+                allTileIds.add("media")
             }
 
-            tileIds.chunked(tileColumns).forEach { rowIds ->
+            val hasSecondaryTools = allTileIds.any { it !in EVERYDAY_TILE_IDS }
+            val visibleTileIds = if (showAllTools || !hasSecondaryTools) {
+                allTileIds
+            } else {
+                val essentials = allTileIds.filter { id ->
+                    id in EVERYDAY_TILE_IDS ||
+                        (id == "cam" && (cameraControls?.streaming == true || cameraState?.startsWith("streaming") == true)) ||
+                        (id == "media" && mediaSession?.playing == true) ||
+                        (id == "find_my" && findMyRinging)
+                }
+                essentials.ifEmpty { allTileIds }
+            }
+
+            if (allTileIds.isNotEmpty() && hasSecondaryTools) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Workspace",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val scopeOptions = listOf("Everyday" to false, "All tools (${allTileIds.size})" to true)
+                    SingleChoiceSegmentedButtonRow {
+                        scopeOptions.forEachIndexed { index, (label, all) ->
+                            SegmentedButton(
+                                selected = showAllTools == all,
+                                onClick = { showAllTools = all },
+                                shape = SegmentedButtonDefaults.itemShape(index, scopeOptions.size),
+                            ) {
+                                Text(label, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            visibleTileIds.chunked(tileColumns).forEach { rowIds ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -399,7 +353,6 @@ fun HomePanel(
                 TransferStrip(transfers.takeLast(3).asReversed())
             }
 
-            // Only show "Nearby devices" when there are unpaired/additional devices OR no paired peer is live yet.
             val hasLivePairedPeer = activePeerSummary?.connected == true
             if (extraNearby.isNotEmpty() || !hasLivePairedPeer) {
                 SectionHeader("Nearby devices", badge = extraNearby.size.toString())
@@ -422,1060 +375,6 @@ fun HomePanel(
             }
 
             Spacer(Modifier.height(12.dp))
-        }
-    }
-}
-
-
-@Composable
-private fun MirrorTile(
-    bridge: UiBridge,
-    running: Boolean,
-    settings: SettingsState,
-    activeDeviceId: String?,
-    phoneApps: List<AndroidAppUi>,
-    modifier: Modifier = Modifier,
-) {
-    var showAdbPair by remember { mutableStateOf(false) }
-    var adbHostPort by remember { mutableStateOf("") }
-    var adbPairCode by remember { mutableStateOf("") }
-
-    val powerMode = settings.powerUserMode
-    DashboardTile(
-        title = if (powerMode) "Screen Mirror" else "Phone Screen",
-        subtitle = if (running) {
-            if (powerMode) {
-                "Live · ${settings.mirrorMaxFps} fps · ${settings.mirrorBitrateMbps} Mbps" +
-                    if (settings.mirrorAudio) " · audio on" else " · muted"
-            } else {
-                "Live · sound " + if (settings.mirrorAudio) "on" else "muted"
-            }
-        } else if (powerMode) {
-            "Zero-ADB instant mirror + automatic USB/Wireless ADB interactive control"
-        } else {
-            "View and control your phone screen right from your desktop"
-        },
-        icon = Icons.Filled.DesktopWindows,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = running,
-        modifier = modifier,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            if (running) {
-                TileButton("Stop mirror", destructive = true) { bridge.stopScreenMirror() }
-            } else {
-                TileButton("Mirror screen") { bridge.startMirrorFor(deviceId = activeDeviceId ?: "") }
-            }
-            TileButton(
-                if (settings.mirrorAudio) "Sound On" else "Muted",
-                subtle = !settings.mirrorAudio,
-            ) { bridge.updateSettings { it.copy(mirrorAudio = !it.mirrorAudio) } }
-            if (powerMode) {
-                TileButton(
-                    if (showAdbPair) "Hide ADB pair" else "Pair Wireless ADB",
-                    subtle = !showAdbPair,
-                ) { showAdbPair = !showAdbPair }
-                TileButton(
-                    if (settings.mirrorTurnScreenOff) "Screen Off" else "Screen On",
-                    subtle = !settings.mirrorTurnScreenOff,
-                ) { bridge.updateSettings { it.copy(mirrorTurnScreenOff = !it.mirrorTurnScreenOff) } }
-            }
-        }
-        if (powerMode && showAdbPair) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Phone: Developer Options → Wireless debugging → Pair device with pairing code",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    OutlinedTextField(
-                        value = adbHostPort,
-                        onValueChange = { adbHostPort = it },
-                        placeholder = { Text("192.168.1.5:37123", style = MaterialTheme.typography.bodySmall) },
-                        singleLine = true,
-                        shape = Ec0Shapes.chip,
-                        modifier = Modifier.weight(1.4f),
-                    )
-                    OutlinedTextField(
-                        value = adbPairCode,
-                        onValueChange = { adbPairCode = it.filter { c -> c.isDigit() }.take(6) },
-                        placeholder = { Text("6-digit", style = MaterialTheme.typography.bodySmall) },
-                        singleLine = true,
-                        shape = Ec0Shapes.chip,
-                        modifier = Modifier.weight(0.9f),
-                    )
-                    TileButton(
-                        "Pair",
-                        enabled = adbHostPort.contains(":") && adbPairCode.length == 6,
-                    ) {
-                        bridge.pairWirelessAdb(adbHostPort.trim(), adbPairCode.trim())
-                        adbPairCode = ""
-                        showAdbPair = false
-                    }
-                }
-            }
-        }
-        if (powerMode) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Text("FPS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                listOf(30, 60).forEach { fps ->
-                    TileButton(
-                        "$fps",
-                        subtle = settings.mirrorMaxFps != fps,
-                    ) { bridge.updateSettings { it.copy(mirrorMaxFps = fps) } }
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                listOf(4, 8, 16).forEach { mbps ->
-                    TileButton(
-                        "${mbps}M",
-                        subtle = settings.mirrorBitrateMbps != mbps,
-                    ) { bridge.updateSettings { it.copy(mirrorBitrateMbps = mbps) } }
-                }
-            }
-        }
-        val uniqueApps = remember(phoneApps) { deduplicatePhoneApps(phoneApps) }
-        if (uniqueApps.isNotEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Icon(
-                    Icons.Filled.Apps,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp),
-                )
-                uniqueApps.take(12).forEach { app ->
-                    TileButton(app.label, subtle = true) {
-                        bridge.launchPhoneApp(app.packageName)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraTile(
-    bridge: UiBridge,
-    cameraState: String?,
-    controls: CameraControlsState?,
-    v4l2Preflight: String?,
-    settings: SettingsState,
-    activeDeviceId: String?,
-    modifier: Modifier = Modifier,
-) {
-    val isLive = controls?.streaming == true || (cameraState != null && cameraState.startsWith("streaming"))
-    val powerMode = settings.powerUserMode
-    val hasDriverIssue = v4l2Preflight != null &&
-        (v4l2Preflight.startsWith("Run:") || v4l2Preflight.contains("failed", ignoreCase = true))
-    DashboardTile(
-        title = if (powerMode) "Continuity Camera" else "Phone Webcam",
-        subtitle = if (isLive) {
-            if (powerMode) {
-                "${controls?.resolution ?: settings.cameraResolution} @ ${controls?.fps ?: settings.cameraFps} fps · ${cameraState ?: "live"}"
-            } else {
-                "Webcam live · ready in Zoom, Meet & Discord"
-            }
-        } else if (powerMode) {
-            cameraState?.takeIf { it != "idle" }
-                ?: "1080p desktop webcam & PipeWire virtual mic"
-        } else {
-            "Use your phone camera & mic for video calls"
-        },
-        icon = Icons.Filled.CameraAlt,
-        iconTint = if (isLive) ec0Colors().success else MaterialTheme.colorScheme.onSurface,
-        live = isLive,
-        modifier = modifier,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            if (isLive) {
-                TileButton("Stop webcam", destructive = true) { bridge.stopCamera() }
-            } else {
-                TileButton("Start webcam") {
-                    if (activeDeviceId != null) bridge.startCameraFor(activeDeviceId)
-                    else bridge.startCamera()
-                }
-            }
-            if (powerMode || hasDriverIssue) {
-                TileButton(if (powerMode) "Check v4l2" else "Fix webcam driver", subtle = true) {
-                    bridge.setupV4l2Loopback()
-                }
-            }
-        }
-
-        // Power Mode capture profile toggles (Resolution · FPS · Codec)
-        if (powerMode) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                listOf("720p", "1080p").forEach { res ->
-                    TileButton(
-                        res,
-                        subtle = settings.cameraResolution != res,
-                    ) { bridge.updateSettings { it.copy(cameraResolution = res) } }
-                }
-                listOf(30, 60).forEach { fps ->
-                    TileButton(
-                        "${fps}fps",
-                        subtle = settings.cameraFps != fps,
-                    ) { bridge.updateSettings { it.copy(cameraFps = fps) } }
-                }
-                listOf("h264" to "H.264", "mjpeg" to "MJPEG").forEach { (codecKey, label) ->
-                    TileButton(
-                        label,
-                        subtle = !settings.cameraCodec.equals(codecKey, ignoreCase = true),
-                    ) { bridge.updateSettings { it.copy(cameraCodec = codecKey) } }
-                }
-            }
-        }
-
-        // Studio Controls strip (Lens, Torch, Virtual Mic, 1×/2×/3× Zoom) — always discoverable, live-interactive when streaming.
-        if (controls != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                FilledTonalIconButton(
-                    onClick = bridge::switchCameraLens,
-                    enabled = isLive,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch lens", modifier = Modifier.size(16.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = { bridge.setCameraFlash(!controls.flashEnabled) },
-                    enabled = isLive,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        if (controls.flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                        contentDescription = "Toggle torch",
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = bridge::toggleVirtualMic,
-                    enabled = isLive,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        if (controls.virtualMicActive) Icons.Filled.Mic else Icons.Filled.MicOff,
-                        contentDescription = "Toggle virtual mic",
-                        tint = if (controls.virtualMicActive && isLive) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                listOf(100 to "1×", 200 to "2×", 300 to "3×").forEach { (zoomVal, label) ->
-                    TileButton(
-                        label,
-                        subtle = controls.zoomX100 != zoomVal,
-                        enabled = isLive,
-                    ) {
-                        bridge.setCameraZoom(zoomVal)
-                    }
-                }
-            }
-        }
-
-        if (v4l2Preflight != null) {
-            Text(
-                v4l2Preflight,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (v4l2Preflight.startsWith("Run:") || v4l2Preflight.contains("failed", ignoreCase = true)) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MediaTile(
-    bridge: UiBridge,
-    session: MediaSessionUi?,
-    modifier: Modifier = Modifier,
-) {
-    DashboardTile(
-        title = "Now Playing",
-        subtitle = if (session != null) {
-            buildString {
-                append(session.title)
-                if (session.artist.isNotBlank()) append(" — ${session.artist}")
-                if (session.playerName.isNotBlank()) append(" · ${session.playerName}")
-            }
-        } else {
-            "Control desktop & phone playback remotely"
-        },
-        icon = Icons.Filled.MusicNote,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = session?.playing == true,
-        clippedSubtitle = true,
-        modifier = modifier,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        ) {
-            FilledTonalIconButton(
-                onClick = { bridge.sendMediaControl("previous") },
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(18.dp))
-            }
-            FilledTonalIconButton(
-                onClick = { bridge.sendMediaControl("play_pause") },
-                modifier = Modifier.size(38.dp),
-            ) {
-                Icon(
-                    if (session?.playing == true) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = "Play/Pause",
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            FilledTonalIconButton(
-                onClick = { bridge.sendMediaControl("next") },
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(Icons.Filled.SkipNext, contentDescription = "Next", modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(4.dp))
-            FilledTonalIconButton(
-                onClick = {
-                    val cur = session?.volumePct ?: 70
-                    bridge.sendMediaControl("set_volume", (cur - 10).coerceAtLeast(0))
-                },
-                modifier = Modifier.size(32.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Volume down", modifier = Modifier.size(17.dp))
-            }
-            session?.volumePct?.let { vol ->
-                Text(
-                    "${vol.coerceIn(0, 100)}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            FilledTonalIconButton(
-                onClick = {
-                    val cur = session?.volumePct ?: 70
-                    bridge.sendMediaControl("set_volume", (cur + 10).coerceAtMost(100))
-                },
-                modifier = Modifier.size(32.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volume up", modifier = Modifier.size(17.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun RemoteInputTile(bridge: UiBridge, modifier: Modifier = Modifier) {
-    val remoteInput = bridge.remoteInput
-    val available = remoteInput?.available?.collectAsState()?.value == true
-    DashboardTile(
-        title = "Remote Input",
-        subtitle = if (available) {
-            "Use this phone as a precision trackpad, keyboard & media remote"
-        } else {
-            "Zero-latency virtual trackpad & keyboard over encrypted link"
-        },
-        icon = Icons.Filled.TouchApp,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = available,
-        modifier = if (available) modifier.clickable { remoteInput?.openTouchpad() } else modifier,
-    ) {
-        if (remoteInput != null) {
-            TileButton("Open trackpad", enabled = available) {
-                remoteInput.openTouchpad()
-            }
-        }
-    }
-}
-
-@Composable
-private fun FindMyTile(
-    bridge: UiBridge,
-    ringing: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val isDesktopHost = bridge.canRingPhone
-    DashboardTile(
-        title = if (isDesktopHost) "Find My Phone" else "Workstation Security",
-        subtitle = when {
-            isDesktopHost && ringing -> "Ringing paired phone at max alarm volume"
-            isDesktopHost -> "Ring your paired phone even in Silent or DND mode"
-            else -> "Lock your paired Linux workstation immediately"
-        },
-        icon = if (isDesktopHost) Icons.Filled.NotificationsActive else Icons.Filled.Lock,
-        iconTint = if (ringing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        live = if (isDesktopHost) ringing else null,
-        modifier = modifier,
-    ) {
-        if (isDesktopHost) {
-            TileButton(
-                label = if (ringing) "Stop ringing" else "Ring phone",
-                destructive = ringing,
-            ) { bridge.triggerFindMyPhone(!ringing) }
-        } else if (bridge.canLockPc) {
-            TileButton("Lock PC") { bridge.lockRemoteWorkstation() }
-        }
-    }
-}
-
-@Composable
-private fun FilesTile(
-    transfers: List<TransferItem>,
-    devices: List<UiDevice>,
-    activeDeviceId: String?,
-    bridge: UiBridge,
-    pickFile: (onPicked: (Any?) -> Unit) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val active = transfers.firstOrNull { it.state == TransferState.RUNNING } ?: transfers.lastOrNull()
-    val failed = transfers.lastOrNull { it.state == TransferState.FAILED }
-    DashboardTile(
-        title = "Fast Share",
-        subtitle = when {
-            active != null && active.state == TransferState.RUNNING -> buildString {
-                append("${active.fileName} · ${active.progressPct}%")
-                active.speedText?.let { append(" · $it") }
-            }
-            active != null && active.state == TransferState.DONE -> "Last: ${active.fileName} (${formatByteSize(active.sizeBytes)})"
-            activeDeviceId != null -> "Encrypted multi-file & folder transfer ready"
-            devices.isEmpty() -> "Listening for nearby ec0 devices on Wi-Fi…"
-            else -> "${devices.size} nearby device(s) ready"
-        },
-        icon = Icons.Filled.ArrowUpward,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = activeDeviceId != null || devices.isNotEmpty(),
-        clippedSubtitle = true,
-        modifier = modifier,
-    ) {
-        if (activeDeviceId != null) {
-            TileButton("Send files") {
-                pickFile { ref -> ref?.let { bridge.sendFileToPairedPeer(it, activeDeviceId) } }
-            }
-        }
-        if (failed != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(
-                    Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    "Failed: ${failed.error ?: "transfer error"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ClipboardTile(
-    bridge: UiBridge,
-    summary: String,
-    latestClip: ClipboardShelfItemUi?,
-    autoSync: Boolean,
-    compact: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val displaySubtitle = when {
-        latestClip != null -> {
-            val tag = when (latestClip.smartKind) {
-                "URL" -> " · Link"
-                "OTP" -> " · 2FA Code"
-                "EMAIL" -> " · Email"
-                "JSON" -> " · JSON"
-                else -> ""
-            }
-            "${latestClip.sourceDevice}$tag"
-        }
-        else -> summary
-    }
-    DashboardTile(
-        title = "Universal Clipboard",
-        subtitle = displaySubtitle,
-        icon = Icons.Filled.ContentPaste,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = autoSync,
-        clippedSubtitle = true,
-        modifier = modifier,
-    ) {
-        if (latestClip != null) {
-            Surface(
-                shape = Ec0Shapes.chip,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        if (latestClip.sensitive) "•••••••• (sensitive · 30s TTL)" else latestClip.preview,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = if (latestClip.smartKind == "OTP" || latestClip.smartKind == "URL") FontFamily.Monospace else FontFamily.SansSerif,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (latestClip.smartKind == "URL" && !latestClip.smartValue.isNullOrBlank() && !latestClip.sensitive) {
-                        IconButton(
-                            onClick = { bridge.sendHandoffUrl(latestClip.smartValue) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Open link on peer",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    } else if (latestClip.smartKind == "OTP" && !latestClip.smartValue.isNullOrBlank()) {
-                        IconButton(
-                            onClick = { bridge.copyOtpCode(latestClip.smartValue) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.Key,
-                                contentDescription = "Copy OTP",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { bridge.copyClipboardShelfEntry(latestClip.id) },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            contentDescription = "Copy to clipboard",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                "Auto-sync",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TileButton("Push", subtle = true) { bridge.pushClipboardNow() }
-            Switch(checked = autoSync, onCheckedChange = { bridge.setAutoSyncClipboard(it) })
-        }
-        if (compact && latestClip == null) {
-            Text(
-                "PC → phone syncs anytime; phone → PC pushes while ec0 is open.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun NotificationsTile(
-    bridge: UiBridge,
-    notifications: List<NotificationItem>,
-    modifier: Modifier = Modifier,
-) {
-    val visibleNotifs = notifications.take(3)
-    val head = visibleNotifs.firstOrNull()
-    val latestReplyable = notifications.firstOrNull { it.canReply }
-    DashboardTile(
-        title = if (notifications.isEmpty()) "Notifications" else "Notifications (${notifications.size})",
-        subtitle = if (head == null) {
-            "Relayed notifications appear here with quick reply & OTP copy"
-        } else {
-            "${head.appName} · ${head.title.ifBlank { head.body }}"
-        },
-        icon = Icons.Filled.Notifications,
-        iconTint = MaterialTheme.colorScheme.onSurface,
-        live = notifications.isNotEmpty(),
-        clippedSubtitle = true,
-        modifier = modifier,
-    ) {
-        if (visibleNotifs.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                visibleNotifs.forEachIndexed { nIdx, item ->
-                    Surface(
-                        shape = Ec0Shapes.chip,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        buildString {
-                                            append(item.appName)
-                                            if (item.title.isNotBlank() && !item.title.equals(item.appName, ignoreCase = true)) {
-                                                append(" · ${item.title}")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (item.body.isNotBlank()) {
-                                        Text(
-                                            item.body,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { bridge.dismissNotification(item.id) },
-                                    modifier = Modifier.size(24.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "Dismiss notification",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                            if (nIdx == 0) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                ) {
-                                    item.otpCode?.takeIf { it.isNotBlank() }?.let { otp ->
-                                        TileButton("Copy $otp") { bridge.copyOtpCode(otp) }
-                                    }
-                                    item.actions.take(3).forEachIndexed { idx, actionLabel ->
-                                        TileButton(actionLabel, subtle = true) {
-                                            bridge.triggerNotificationAction(item.id, idx, actionLabel)
-                                        }
-                                    }
-                                    if (item.appPackage.isNotBlank()) {
-                                        TileButton("Snooze 1h", subtle = true) { bridge.snoozeNotificationApp(item.appPackage, 60) }
-                                        TileButton("Mute", subtle = true) { bridge.muteNotificationApp(item.appPackage) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (latestReplyable != null) {
-            var reply by remember(latestReplyable.id) { mutableStateOf("") }
-            val send = {
-                if (reply.isNotBlank()) {
-                    bridge.sendNotificationReply(latestReplyable.id, reply)
-                    reply = ""
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = reply,
-                    onValueChange = { reply = it },
-                    placeholder = { Text("Reply to ${latestReplyable.appName}…", style = MaterialTheme.typography.bodySmall) },
-                    singleLine = true,
-                    shape = Ec0Shapes.pill,
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                TileButton("Send", enabled = reply.isNotBlank()) { send() }
-            }
-        }
-    }
-}
-
-/** Live-link chip for the dashboard header — connected (green dot) or searching. */
-@Composable
-private fun PeerLinkChip(link: PeerLinkState) {
-    val (container, content, label) = if (link.connected) {
-        Triple(
-            MaterialTheme.colorScheme.tertiaryContainer,
-            MaterialTheme.colorScheme.onTertiaryContainer,
-            link.transport,
-        )
-    } else {
-        Triple(
-            MaterialTheme.colorScheme.surfaceContainerHighest,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "searching for paired device…",
-        )
-    }
-    Surface(shape = Ec0Shapes.pill, color = container, contentColor = content) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .background(
-                        if (link.connected) ec0Colors().success else MaterialTheme.colorScheme.outline,
-                        CircleShape,
-                    ),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-/**
- * M3 Expressive dashboard tile shell — tonal container, oversized corners,
- * live indicator dot, intrinsic height so controls never clip.
- */
-@Composable
-private fun DashboardTile(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    iconTint: Color,
-    live: Boolean?,
-    modifier: Modifier = Modifier,
-    clippedSubtitle: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit = {},
-) {
-    Surface(
-        shape = Ec0Shapes.card,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            1.dp,
-            if (live == true) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (live != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(
-                                if (live) ec0Colors().success else MaterialTheme.colorScheme.outlineVariant,
-                                CircleShape,
-                            ),
-                    )
-                }
-            }
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (clippedSubtitle) 2 else 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            content()
-        }
-    }
-}
-
-@Composable
-internal fun TileButton(
-    label: String,
-    destructive: Boolean = false,
-    subtle: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    FilledTonalButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = Ec0Shapes.pill,
-        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-        colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = when {
-                destructive -> MaterialTheme.colorScheme.errorContainer
-                subtle -> MaterialTheme.colorScheme.surfaceContainerHighest
-                else -> MaterialTheme.colorScheme.primary
-            },
-            contentColor = when {
-                destructive -> MaterialTheme.colorScheme.onErrorContainer
-                subtle -> MaterialTheme.colorScheme.onSurfaceVariant
-                else -> MaterialTheme.colorScheme.onPrimary
-            },
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            disabledContentColor = MaterialTheme.colorScheme.outline,
-        ),
-    ) {
-        Text(label, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
-    }
-}
-
-@Composable
-private fun EmptyNearby(scanning: Boolean) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Ec0Shapes.card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            val transition = rememberInfiniteTransition(label = "pulse")
-            val scale by transition.animateFloat(
-                initialValue = 0.88f,
-                targetValue = 1.08f,
-                infiniteRepeatable(tween(950), RepeatMode.Reverse),
-                label = "pulseScale",
-            )
-            Icon(
-                Icons.Filled.SensorDoor,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                modifier = Modifier.size((48 * scale).dp),
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                if (scanning) "Listening for nearby devices…" else "No nearby devices yet",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                "Devices running ec0 on the same Wi-Fi appear here automatically",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/** Device tile with GPU-accelerated hover lift (zero layout shift) and tap → send flow. */
-@Composable
-fun DeviceCard(
-    device: UiDevice,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val liftPx by animateFloatAsState(
-        targetValue = if (hovered) -6f else 0f,
-        animationSpec = Ec0Motion.snappy(),
-        label = "hoverLift",
-    )
-    val accent = protocolAccent(device.protocol)
-
-    Card(
-        shape = Ec0Shapes.card,
-        interactionSource = interaction,
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer { translationY = liftPx },
-    ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(accent.copy(alpha = 0.16f), Ec0Shapes.tile),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        DeviceTypeIcon.forDevice(device),
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        device.alias,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        device.deviceModel ?: "Nearby device",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                OnlineDot(device.online)
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ProtocolChip(device.protocol, accent)
-                if (device.hostAddress.isNotBlank()) {
-                    Text(
-                        device.hostAddress,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Button(
-                onClick = onClick,
-                shape = Ec0Shapes.pill,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Send files")
-            }
-        }
-    }
-}
-
-@Composable
-fun OnlineDot(online: Boolean) {
-    val color = if (online) ec0Colors().success else MaterialTheme.colorScheme.outlineVariant
-    Box(
-        modifier = Modifier
-            .size(10.dp)
-            .background(color, CircleShape),
-    )
-}
-
-@Composable
-fun deviceIcon(type: DeviceType): ImageVector = when (type) {
-    DeviceType.MOBILE -> Icons.Filled.PhoneAndroid
-    else -> Icons.Filled.Computer
-}
-
-private fun gridHeight(count: Int, compact: Boolean): Dp {
-    val cols = if (compact) 1 else 2
-    val rows = (count + cols - 1) / cols
-    return (rows * 190).dp
-}
-
-/** Incoming-transfer decision card (accept / accept & trust / decline). */
-@Composable
-private fun IncomingRequestCard(
-    request: ec0.ui.models.IncomingRequest,
-    onAccept: () -> Unit,
-    onAcceptTrust: () -> Unit,
-    onDecline: () -> Unit,
-) {
-    val accent = ec0Colors().synergy
-    Card(
-        shape = Ec0Shapes.hero,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Incoming transfer",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "${request.senderAlias} · ${request.files.size} file(s)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                )
-            }
-            request.files.take(4).forEach { f ->
-                Text(
-                    "• ${f.fileName} (${formatByteSize(f.size)})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                Button(onClick = onAccept, shape = Ec0Shapes.pill) {
-                    Text("Accept", maxLines = 1, softWrap = false)
-                }
-                FilledTonalButton(onClick = onAcceptTrust, shape = Ec0Shapes.pill) {
-                    Text("Accept & trust", maxLines = 1, softWrap = false)
-                }
-                FilledTonalButton(onClick = onDecline, shape = Ec0Shapes.pill) {
-                    Text("Decline", maxLines = 1, softWrap = false)
-                }
-            }
-            Text(
-                "Trusted devices are accepted automatically next time",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent.copy(alpha = 0.9f),
-            )
         }
     }
 }

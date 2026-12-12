@@ -599,73 +599,58 @@ private fun DesktopStudioSidebar(
     val connected = peerLink?.connected == true
     Column(
         modifier = Modifier
-            .width(224.dp)
+            .width(240.dp)
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 16.dp),
+            .padding(horizontal = 14.dp, vertical = 18.dp),
     ) {
-        // Wordmark + live status dot
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // Single-element architectural wordmark + real connection state
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
         ) {
-            Surface(
-                shape = Ec0Shapes.chip,
-                color = MaterialTheme.colorScheme.primary,
+            Text(
+                "ec0",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    "ec0",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(
+                            if (connected) ec0Colors().success else MaterialTheme.colorScheme.outline,
+                            CircleShape,
+                        ),
                 )
-            }
-            Column(Modifier.weight(1f)) {
                 Text(
-                    "Continuity",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    if (connected) (peerLink?.transport ?: "Connected") else "Ready to connect",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(
-                                if (connected) ec0Colors().success else MaterialTheme.colorScheme.outline,
-                                CircleShape,
-                            ),
-                    )
-                    Text(
-                        if (connected) (peerLink?.transport ?: "Connected") else "Searching…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // Raycast / Linear Quick Command trigger bar
+        // Quick Command trigger (hairline surface, unboxed shortcut text)
         Surface(
             onClick = onOpenPalette,
-            shape = Ec0Shapes.chip,
+            shape = Ec0Shapes.tile,
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Icon(
                     Icons.Filled.Search,
@@ -675,43 +660,37 @@ private fun DesktopStudioSidebar(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "Commands…",
+                    "Search actions…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                 )
-                Surface(
-                    shape = Ec0Shapes.chip,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(
-                        "Ctrl+K",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
+                Text(
+                    "Ctrl+K",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // Clean Linear-style single-line navigation items
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        // Clean single-line navigation items — zero decorative dots
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Section.entries.forEach { item ->
                 val selected = section == item
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(Ec0Shapes.chip)
+                        .clip(Ec0Shapes.tile)
                         .background(
                             if (selected) MaterialTheme.colorScheme.surfaceContainerHigh
                             else MaterialTheme.colorScheme.surfaceContainerLow,
                         )
                         .clickable { onSelect(item) }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Icon(
                         item.icon,
@@ -730,23 +709,11 @@ private fun DesktopStudioSidebar(
                         modifier = Modifier.weight(1f),
                     )
                     if (item == Section.TRANSFERS && activeTransferCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                        ) {
-                            Text(
-                                activeTransferCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            )
-                        }
-                    } else if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                        Text(
+                            activeTransferCount.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
                 }

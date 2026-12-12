@@ -13,7 +13,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex};
 
@@ -154,22 +154,41 @@ async fn handle_client(
         state: Arc::clone(&state),
     };
 
-    // Read single rendezvous header line with strict timeout and byte bound
-    let mut header_line = String::new();
+    // Read single rendezvous header line with strict 10s timeout AND strict 512-byte cap
+    // directly on `stream` so an attacker cannot OOM memory with an unterminated line and
+    // early pipelined ciphertext bytes after `\n` are never discarded by a temporary BufReader.
+    const MAX_HEADER_BYTES: usize = 512;
+    let mut header_bytes = Vec::with_capacity(128);
     let read_res = tokio::time::timeout(Duration::from_secs(10), async {
-        let mut reader = BufReader::new(&mut stream);
-        let n = reader.read_line(&mut header_line).await?;
-        Ok::<usize, std::io::Error>(n)
+        use tokio::io::AsyncReadExt;
+        let mut byte = [0u8; 1];
+        loop {
+            let n = stream.read(&mut byte).await?;
+            if n == 0 {
+                return Ok::<bool, std::io::Error>(false);
+            }
+            if byte[0] == b'\n' {
+                return Ok::<bool, std::io::Error>(true);
+            }
+            if header_bytes.len() >= MAX_HEADER_BYTES {
+                return Ok::<bool, std::io::Error>(false);
+            }
+            header_bytes.push(byte[0]);
+        }
     })
     .await;
 
-    let Ok(Ok(n)) = read_res else {
+    let Ok(Ok(got_newline)) = read_res else {
         return;
     };
-    if n == 0 || header_line.len() > 512 {
+    if !got_newline || header_bytes.is_empty() {
         let _ = stream.write_all(b"ERR BAD_HEADER\r\n").await;
         return;
     }
+    let Ok(header_line) = String::from_utf8(header_bytes) else {
+        let _ = stream.write_all(b"ERR BAD_HEADER\r\n").await;
+        return;
+    };
 
     let parts: Vec<&str> = header_line.trim().split_whitespace().collect();
     if parts.len() < 3 || parts[0] != "EC0-RELAY-V1" {
@@ -342,7 +361,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
     #[tokio::test]
     async fn relay_pairs_initiator_and_responder_and_pipes_opaque_ciphertext() {
@@ -414,5 +433,29 @@ mod tests {
         r_sock.write_all(b"CIPHERTEXT-REPLY-2").await.unwrap();
         i_sock.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"CIPHERTEXT-REPLY-2");
+    }
+
+    #[tokio::test]
+    async fn relay_rejects_oversized_unterminated_header_without_oom() {
+        let addr = start_relay(RelayConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            auth_token: None,
+            max_rooms: 16,
+            max_per_ip: 8,
+            pair_timeout: Duration::from_secs(5),
+        })
+        .await
+        .expect("bind relay");
+
+        let mut flood = TcpStream::connect(addr).await.unwrap();
+        let payload = vec![b'A'; 1024];
+        let _ = flood.write_all(&payload).await;
+        let mut resp = [0u8; 64];
+        let n = flood.read(&mut resp).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&resp[..n]).contains("ERR BAD_HEADER"),
+            "expected ERR BAD_HEADER, got {:?}",
+            String::from_utf8_lossy(&resp[..n])
+        );
     }
 }

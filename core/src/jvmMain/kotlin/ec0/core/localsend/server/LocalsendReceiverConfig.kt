@@ -47,7 +47,7 @@ data class LocalsendReceiverConfig(
     /** Optional PIN requirement — checked against the `pin` query parameter. */
     val requiredPin: String? = null,
     /** Directory where incoming files are written. */
-    val destination: Path = Path.of(System.getProperty("user.home"), "Downloads"),
+    val destination: Path = java.io.File(System.getProperty("user.home", "."), "Downloads").toPath(),
     /** Offered files for the download API (device → files), keyed by fileId. */
     val offeredFiles: Map<String, java.nio.file.Path> = emptyMap(),
     val acceptPolicy: AcceptPolicy = AcceptPolicy.ASK,

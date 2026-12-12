@@ -238,7 +238,7 @@ class UinputEventSink(
     private val forceChannel: Boolean = false,
     private val openChannel: (String) -> WritableByteChannel = {
         FileChannel.open(
-            java.nio.file.Path.of(it),
+            java.io.File(it).toPath(),
             StandardOpenOption.WRITE,
         )
     },
