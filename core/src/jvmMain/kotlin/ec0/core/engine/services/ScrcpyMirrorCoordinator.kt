@@ -563,7 +563,8 @@ class EmbeddedMirrorFrameReceiver(
                     return@Thread
                 }
 
-                val proc = ProcessBuilder(buildLowLatencyFfmpegArgs(ffmpegBinary)).start()
+                val hwReport = ec0.core.engine.linux.LinuxHardwareVideoDecoderProbe.probe(ffmpegBinary = ffmpegBinary)
+                val proc = ProcessBuilder(buildLowLatencyFfmpegArgs(ffmpegBinary, hwReport)).start()
                 decoderProcess = proc
 
                 // Drain stderr into a bounded buffer so ffmpeg never blocks and errors are surfaced
@@ -645,26 +646,46 @@ class EmbeddedMirrorFrameReceiver(
     companion object {
         /**
          * Builds the low-latency ffmpeg pipeline for decoding raw H.264 Annex-B into
-         * immediately-flushed MJPEG frames for the embedded Compose Desktop viewport.
+         * immediately-flushed MJPEG frames for the embedded Compose Desktop viewport,
+         * prepending VA-API / NVDEC / Vulkan hardware decode flags when detected.
          */
-        fun buildLowLatencyFfmpegArgs(ffmpegBinary: String = "ffmpeg"): List<String> = listOf(
-            ffmpegBinary,
-            "-hide_banner",
-            "-loglevel", "error",
-            "-fflags", "nobuffer",
-            "-flags", "low_delay",
-            "-flags2", "fast",
-            "-threads", "2",
-            "-probesize", "32",
-            "-analyzeduration", "0",
-            "-f", "h264",
-            "-i", "pipe:0",
-            "-flush_packets", "1",
-            "-f", "image2pipe",
-            "-vcodec", "mjpeg",
-            "-q:v", "6",
-            "-",
-        )
+        fun buildLowLatencyFfmpegArgs(
+            ffmpegBinary: String = "ffmpeg",
+            hwReport: ec0.core.engine.linux.HardwareVideoDecoderReport? = null,
+        ): List<String> = buildList {
+            add(ffmpegBinary)
+            add("-hide_banner")
+            add("-loglevel")
+            add("error")
+            if (hwReport != null) {
+                addAll(ec0.core.engine.linux.LinuxHardwareVideoDecoderProbe.buildFfmpegHwDecodeArgs(hwReport))
+            }
+            add("-fflags")
+            add("nobuffer")
+            add("-flags")
+            add("low_delay")
+            add("-flags2")
+            add("fast")
+            add("-threads")
+            add("2")
+            add("-probesize")
+            add("32")
+            add("-analyzeduration")
+            add("0")
+            add("-f")
+            add("h264")
+            add("-i")
+            add("pipe:0")
+            add("-flush_packets")
+            add("1")
+            add("-f")
+            add("image2pipe")
+            add("-vcodec")
+            add("mjpeg")
+            add("-q:v")
+            add("6")
+            add("-")
+        }
     }
 }
 

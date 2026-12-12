@@ -600,6 +600,225 @@ pub async fn send_ipc_command(socket_path: &Path, command: &str) -> std::io::Res
     Ok(reply.trim().to_string())
 }
 
+/// Default path for the authenticated loopback AI Agent Bridge metadata file
+/// (`~/.config/ec0/agent-bridge.json`), wire-compatible with `ec0-mcp`.
+pub fn default_agent_bridge_path() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("ec0").join("agent-bridge.json");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home)
+        .join(".config")
+        .join("ec0")
+        .join("agent-bridge.json")
+}
+
+/// Writes the loopback Agent Bridge descriptor JSON with strict POSIX `0600` permissions.
+pub fn write_agent_bridge_descriptor_0600(
+    path: &Path,
+    port: u16,
+    token: &str,
+    permission_tier: &str,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::json!({
+        "host": "127.0.0.1",
+        "port": port,
+        "token": token,
+        "permissionTier": permission_tier,
+        "pid": std::process::id(),
+        "daemon": "ec0d-rust"
+    });
+    std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Runs an authenticated loopback JSON-line Agent Bridge (`127.0.0.1:0`) wire-compatible
+/// with `ec0-mcp`, enabling headless AI agent continuity at ~5 MB RAM even when the GUI is closed.
+pub async fn run_loopback_agent_bridge(
+    hub: Arc<ContinuityHub>,
+    token: String,
+    device_name: String,
+    permission_tier: String,
+) -> std::io::Result<std::net::SocketAddr> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let hub = Arc::clone(&hub);
+            let token = token.clone();
+            let device_name = device_name.clone();
+            let permission_tier = permission_tier.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() || line.trim().is_empty() {
+                    return;
+                }
+                drop(reader);
+                let resp = handle_agent_bridge_line(
+                    line.trim(),
+                    &hub,
+                    &token,
+                    &device_name,
+                    &permission_tier,
+                )
+                .await;
+                let serialized = format!("{}\n", serde_json::to_string(&resp).unwrap_or_default());
+                let _ = stream.write_all(serialized.as_bytes()).await;
+            });
+        }
+    });
+    Ok(addr)
+}
+
+async fn handle_agent_bridge_line(
+    raw_line: &str,
+    hub: &ContinuityHub,
+    expected_token: &str,
+    device_name: &str,
+    permission_tier: &str,
+) -> serde_json::Value {
+    let Ok(req) = serde_json::from_str::<serde_json::Value>(raw_line) else {
+        return serde_json::json!({"ok": false, "error": "Malformed JSON request"});
+    };
+    let supplied_token = req.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    if !constant_time_eq(supplied_token.as_bytes(), expected_token.as_bytes()) {
+        return serde_json::json!({"ok": false, "error": "Unauthorized bearer token"});
+    }
+    let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let params = req
+        .get("params")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    match action {
+        "ec0_get_status" | "ec0_status" => {
+            let clip_len = hub.shelf.lock().await.len();
+            let dnd = *hub.dnd_enabled.lock().await;
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "engine": "ec0d-rust-headless",
+                    "deviceName": device_name,
+                    "permissionTier": permission_tier,
+                    "clipboardCount": clip_len,
+                    "focusMode": if dnd { "dnd" } else { "off" },
+                    "connectedDevices": 0
+                }
+            })
+        }
+        "ec0_list_devices" => serde_json::json!({
+            "ok": true,
+            "data": {
+                "devices": [],
+                "daemonMode": "headless",
+                "hint": "Open ec0 desktop for live Android WebSocket pairing or control local ec0d shelf/focus."
+            }
+        }),
+        "ec0_get_clipboard" => {
+            let shelf = hub.shelf.lock().await;
+            let entries: Vec<serde_json::Value> = shelf
+                .items()
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "text": if e.sensitive { "[REDACTED_SENSITIVE]" } else { e.text.as_str() },
+                        "origin": e.origin_device,
+                        "timestampMs": e.timestamp_ms,
+                        "sensitive": e.sensitive
+                    })
+                })
+                .collect();
+            let latest = shelf
+                .latest()
+                .map(|e| if e.sensitive { "[REDACTED_SENSITIVE]" } else { e.text.as_str() })
+                .unwrap_or("");
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "latest": latest,
+                    "items": entries
+                }
+            })
+        }
+        "ec0_send_clipboard" => {
+            let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if text.is_empty() || text.len() > 262_144 {
+                return serde_json::json!({"ok": false, "error": "Clipboard text must be 1..262144 bytes"});
+            }
+            let sensitive = params
+                .get("sensitive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            hub.push_clipboard(text.to_string(), "mcp-agent".to_string(), sensitive)
+                .await;
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "stored": true,
+                    "bytes": text.len(),
+                    "sensitive": sensitive
+                }
+            })
+        }
+        "ec0_set_focus_mode" => {
+            let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
+            if !matches!(mode, "off" | "dnd" | "work" | "meeting") {
+                return serde_json::json!({"ok": false, "error": format!("Invalid focus mode '{mode}'")});
+            }
+            let mut dnd = hub.dnd_enabled.lock().await;
+            *dnd = mode != "off";
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "mode": mode,
+                    "dnd": *dnd
+                }
+            })
+        }
+        "ec0_get_focus_mode" => {
+            let dnd = *hub.dnd_enabled.lock().await;
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "mode": if dnd { "dnd" } else { "off" },
+                    "dnd": dnd
+                }
+            })
+        }
+        "ec0_list_notifications" => serde_json::json!({
+            "ok": true,
+            "data": { "notifications": [] }
+        }),
+        "ec0_get_diagnostics" => serde_json::json!({
+            "ok": true,
+            "data": {
+                "daemon": "ec0d-rust",
+                "webdav": "authenticated-loopback",
+                "agentBridge": "authenticated-loopback",
+                "permissionTier": permission_tier
+            }
+        }),
+        other => serde_json::json!({
+            "ok": false,
+            "error": format!("Action '{other}' requires an active paired Android session in ec0 desktop.")
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +903,62 @@ mod tests {
         let status = send_ipc_command(&sock, "STATUS").await.unwrap();
         assert!(status.contains("\"clipboard_items\":1"));
         let _ = std::fs::remove_file(&sock);
+    }
+
+    #[tokio::test]
+    async fn loopback_agent_bridge_authenticates_and_handles_headless_actions() {
+        let hub = ContinuityHub::new();
+        let token = generate_session_token_hex();
+        let addr = run_loopback_agent_bridge(
+            Arc::clone(&hub),
+            token.clone(),
+            "Linux-Test-Host".to_string(),
+            "standard".to_string(),
+        )
+        .await
+        .expect("bind agent bridge");
+
+        async fn call(addr: std::net::SocketAddr, req: serde_json::Value) -> serde_json::Value {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let line = format!("{}\n", serde_json::to_string(&req).unwrap());
+            s.write_all(line.as_bytes()).await.unwrap();
+            let mut reader = BufReader::new(s);
+            let mut out = String::new();
+            reader.read_line(&mut out).await.unwrap();
+            serde_json::from_str(&out).unwrap()
+        }
+
+        // 1. Bad bearer token rejected
+        let bad = call(
+            addr,
+            serde_json::json!({"token": "wrong-token", "action": "ec0_status", "params": {}}),
+        )
+        .await;
+        assert_eq!(bad["ok"], serde_json::json!(false));
+
+        // 2. Push clipboard and read back
+        let push = call(
+            addr,
+            serde_json::json!({"token": token, "action": "ec0_send_clipboard", "params": {"text": "headless-rust-clip"}}),
+        )
+        .await;
+        assert_eq!(push["ok"], serde_json::json!(true));
+
+        let clip = call(
+            addr,
+            serde_json::json!({"token": token, "action": "ec0_get_clipboard", "params": {}}),
+        )
+        .await;
+        assert_eq!(clip["ok"], serde_json::json!(true));
+        assert_eq!(clip["data"]["latest"], serde_json::json!("headless-rust-clip"));
+
+        // 3. Toggle focus mode
+        let focus = call(
+            addr,
+            serde_json::json!({"token": token, "action": "ec0_set_focus_mode", "params": {"mode": "work"}}),
+        )
+        .await;
+        assert_eq!(focus["ok"], serde_json::json!(true));
+        assert_eq!(focus["data"]["dnd"], serde_json::json!(true));
     }
 }

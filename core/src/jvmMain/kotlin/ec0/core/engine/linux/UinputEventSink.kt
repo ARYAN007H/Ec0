@@ -503,6 +503,7 @@ class UinputEventSink(
 class AdaptiveLinuxInputSink(
     uinputSink: UinputEventSink? = UinputEventSink.openWithPersistentHelper(),
     private val fallbackBridge: LinuxInputInjectionBridge = LinuxInputInjectionBridge(),
+    private val waylandPortalSink: WaylandRemoteDesktopPortalSink? = null,
 ) : InputEventSink, AutoCloseable {
 
     @Volatile
@@ -511,8 +512,11 @@ class AdaptiveLinuxInputSink(
     @Volatile
     private var lastAutoUpgradeAttemptMs: Long = 0L
 
+    val usingWaylandPortal: Boolean
+        get() = waylandPortalSink?.isReady == true
+
     val usingDirectUinput: Boolean
-        get() = activeUinputSink?.sinkAvailable == true
+        get() = !usingWaylandPortal && activeUinputSink?.sinkAvailable == true
 
     /**
      * Attempts to hot-open the persistent `/dev/uinput` helper (e.g. immediately after
@@ -541,6 +545,11 @@ class AdaptiveLinuxInputSink(
     }
 
     override fun onPointerEvent(event: InputPointerEvent) {
+        val portal = waylandPortalSink?.takeIf { it.isReady }
+        if (portal != null) {
+            portal.onPointerEvent(event)
+            return
+        }
         val u = ensureLiveUinputOrNull()
         if (u != null) {
             u.onPointerEvent(event)
@@ -550,6 +559,11 @@ class AdaptiveLinuxInputSink(
     }
 
     override fun onKeyEvent(event: InputKeyEvent) {
+        val portal = waylandPortalSink?.takeIf { it.isReady }
+        if (portal != null) {
+            portal.onKeyEvent(event)
+            return
+        }
         val u = ensureLiveUinputOrNull()
         if (u != null) {
             u.onKeyEvent(event)
@@ -559,6 +573,7 @@ class AdaptiveLinuxInputSink(
     }
 
     override fun close() {
+        runCatching { waylandPortalSink?.close() }
         runCatching { activeUinputSink?.close() }
         activeUinputSink = null
     }

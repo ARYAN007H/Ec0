@@ -273,6 +273,10 @@ impl ClipboardShelf {
         self.items.front()
     }
 
+    pub fn items(&self) -> &VecDeque<ClipboardEntry> {
+        &self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

@@ -87,12 +87,15 @@ class BleProximityStateMachine(
     private val farThresholdDbm: Double = -82.0,
     private val lockGraceMs: Long = 15_000L,
     private val emaAlpha: Double = 0.30,
+    private val medianWindowSize: Int = 1,
 ) {
     init {
         require(nearThresholdDbm > farThresholdDbm) { "nearThresholdDbm must be stronger than farThresholdDbm" }
         require(lockGraceMs >= 1_000L) { "lockGraceMs must be >= 1000ms" }
+        require(medianWindowSize in 1..15) { "medianWindowSize must be in 1..15" }
     }
 
+    private val recentSamples = ArrayDeque<Double>()
     private var smoothedRssi: Double? = null
     private var currentZone: ProximityZone = ProximityZone.UNKNOWN
     private var farSinceMs: Long? = null
@@ -103,6 +106,7 @@ class BleProximityStateMachine(
     val smoothedRssiDbm: Double? get() = smoothedRssi
 
     fun reset() {
+        recentSamples.clear()
         smoothedRssi = null
         currentZone = ProximityZone.UNKNOWN
         farSinceMs = null
@@ -113,8 +117,18 @@ class BleProximityStateMachine(
     fun onRssiSample(rssiDbm: Int, nowMs: Long): ProximityEvaluation {
         lastSeenMs = nowMs
         val clamped = rssiDbm.coerceIn(-120, 0).toDouble()
+        val filtered = if (medianWindowSize <= 1) {
+            clamped
+        } else {
+            if (recentSamples.size >= medianWindowSize) {
+                recentSamples.removeFirst()
+            }
+            recentSamples.addLast(clamped)
+            val sorted = recentSamples.sorted()
+            sorted[sorted.size / 2]
+        }
         val prev = smoothedRssi
-        val next = if (prev == null) clamped else (emaAlpha * clamped) + ((1.0 - emaAlpha) * prev)
+        val next = if (prev == null) filtered else (emaAlpha * filtered) + ((1.0 - emaAlpha) * prev)
         smoothedRssi = next
 
         var event = ProximityEvent.NONE

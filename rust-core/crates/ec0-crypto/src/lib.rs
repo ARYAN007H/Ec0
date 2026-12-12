@@ -350,6 +350,162 @@ pub fn sign_ed25519(sk: &SigningKey, msg: &[u8]) -> [u8; 64] {
     sk.sign(msg).to_bytes()
 }
 
+pub const ZERO_RTT_TICKET_AAD: &[u8] = b"ec0-0rtt-ticket-v1";
+pub const ZERO_RTT_TICKET_WIRE_LEN: usize = 12 + 92 + 16; // 12B nonce + 92B payload + 16B Poly1305 tag
+
+/// Decrypted 0-RTT session resumption payload (zeroized on drop).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZeroRttTicketPayload {
+    pub ticket_id: [u8; 16],
+    pub peer_id_hash: [u8; 32],
+    pub epoch: u32,
+    pub expires_at_ms: u64,
+    pub resume_psk: [u8; 32],
+}
+
+impl Drop for ZeroRttTicketPayload {
+    fn drop(&mut self) {
+        self.resume_psk.zeroize();
+    }
+}
+
+/// Bounded single-use anti-replay cache for 0-RTT session resumption tickets.
+pub struct ZeroRttReplayCache {
+    seen: std::collections::HashMap<[u8; 16], u64>,
+    max_entries: usize,
+}
+
+impl ZeroRttReplayCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            seen: std::collections::HashMap::new(),
+            max_entries: max_entries.max(16),
+        }
+    }
+
+    pub fn prune_expired(&mut self, now_ms: u64) {
+        self.seen.retain(|_, exp| *exp > now_ms);
+    }
+
+    /// Returns `true` if `ticket_id` has not been consumed yet and records it until `expires_at_ms`.
+    pub fn check_and_record(&mut self, ticket_id: [u8; 16], expires_at_ms: u64, now_ms: u64) -> bool {
+        self.prune_expired(now_ms);
+        if expires_at_ms <= now_ms {
+            return false;
+        }
+        if self.seen.contains_key(&ticket_id) {
+            return false;
+        }
+        if self.seen.len() >= self.max_entries {
+            if let Some((oldest_id, _)) = self.seen.iter().min_by_key(|(_, exp)| *exp).map(|(k, v)| (*k, *v)) {
+                self.seen.remove(&oldest_id);
+            }
+        }
+        self.seen.insert(ticket_id, expires_at_ms);
+        true
+    }
+}
+
+/// Seals a 0-RTT resumption ticket with ChaCha20-Poly1305 (`nonce12 || ciphertext || tag16`).
+pub fn seal_zero_rtt_ticket(
+    issuer_secret32: &[u8; 32],
+    peer_device_id: &str,
+    epoch: u32,
+    expires_at_ms: u64,
+    resume_psk: &[u8; 32],
+) -> Result<(Vec<u8>, [u8; 16]), CryptoError> {
+    let mut ticket_id = [0u8; 16];
+    OsRng.fill_bytes(&mut ticket_id);
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let peer_hash = sha256_digest(peer_device_id.trim().to_ascii_lowercase().as_bytes());
+    let mut full_plain = Vec::with_capacity(92);
+    full_plain.extend_from_slice(&ticket_id);
+    full_plain.extend_from_slice(&peer_hash);
+    full_plain.extend_from_slice(&epoch.to_be_bytes());
+    full_plain.extend_from_slice(&expires_at_ms.to_be_bytes());
+    full_plain.extend_from_slice(resume_psk);
+
+    let ct = aead_encrypt_raw(issuer_secret32, &nonce, ZERO_RTT_TICKET_AAD, &full_plain)?;
+    full_plain.zeroize();
+
+    let mut wire = Vec::with_capacity(12 + ct.len());
+    wire.extend_from_slice(&nonce);
+    wire.extend_from_slice(&ct);
+    Ok((wire, ticket_id))
+}
+
+/// Authenticates, validates expiry + peer identity, and enforces single-use anti-replay for a 0-RTT ticket.
+pub fn open_zero_rtt_ticket(
+    issuer_secret32: &[u8; 32],
+    wire_ticket: &[u8],
+    expected_peer_device_id: &str,
+    now_ms: u64,
+    replay_cache: &mut ZeroRttReplayCache,
+) -> Result<ZeroRttTicketPayload, CryptoError> {
+    if wire_ticket.len() != ZERO_RTT_TICKET_WIRE_LEN {
+        return Err(CryptoError::InvalidLength {
+            expected: ZERO_RTT_TICKET_WIRE_LEN,
+            actual: wire_ticket.len(),
+        });
+    }
+    let nonce = &wire_ticket[0..12];
+    let ct = &wire_ticket[12..];
+    let mut plain = aead_decrypt_raw(issuer_secret32, nonce, ZERO_RTT_TICKET_AAD, ct)?;
+    if plain.len() != 92 {
+        plain.zeroize();
+        return Err(CryptoError::AeadAuthFailed);
+    }
+
+    let mut ticket_id = [0u8; 16];
+    ticket_id.copy_from_slice(&plain[0..16]);
+    let mut peer_id_hash = [0u8; 32];
+    peer_id_hash.copy_from_slice(&plain[16..48]);
+    let epoch = u32::from_be_bytes([plain[48], plain[49], plain[50], plain[51]]);
+    let expires_at_ms = u64::from_be_bytes([
+        plain[52], plain[53], plain[54], plain[55], plain[56], plain[57], plain[58], plain[59],
+    ]);
+    let mut resume_psk = [0u8; 32];
+    resume_psk.copy_from_slice(&plain[60..92]);
+    plain.zeroize();
+
+    let expected_hash = sha256_digest(expected_peer_device_id.trim().to_ascii_lowercase().as_bytes());
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= peer_id_hash[i] ^ expected_hash[i];
+    }
+    if diff != 0 || now_ms >= expires_at_ms {
+        resume_psk.zeroize();
+        return Err(CryptoError::AeadAuthFailed);
+    }
+    if !replay_cache.check_and_record(ticket_id, expires_at_ms, now_ms) {
+        resume_psk.zeroize();
+        return Err(CryptoError::AeadAuthFailed);
+    }
+
+    Ok(ZeroRttTicketPayload {
+        ticket_id,
+        peer_id_hash,
+        epoch,
+        expires_at_ms,
+        resume_psk,
+    })
+}
+
+/// Derives a dedicated 32-byte 0-RTT early-data ChaCha20-Poly1305 key via HKDF-SHA256.
+pub fn derive_zero_rtt_early_key(
+    resume_psk: &[u8; 32],
+    ticket_id: &[u8; 16],
+    context_info: &[u8],
+) -> Result<[u8; 32], CryptoError> {
+    let hk = Hkdf::<Sha256>::new(Some(ticket_id), resume_psk);
+    let mut key = [0u8; 32];
+    hk.expand(context_info, &mut key)
+        .map_err(|_| CryptoError::HkdfFailed)?;
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +579,35 @@ mod tests {
         let k1 = derive_hybrid_session_keys(&sa, &enc.ss, b"salt", b"info").unwrap();
         let k2 = derive_hybrid_session_keys(&sb, &dec, b"salt", b"info").unwrap();
         assert_eq!(k1, k2);
+    }
+
+    #[test]
+    fn zero_rtt_ticket_seals_opens_and_blocks_replays_and_expiry() {
+        let secret = [0x33u8; 32];
+        let psk = [0x7Au8; 32];
+        let mut cache = ZeroRttReplayCache::new(64);
+
+        let (ticket, tid) = seal_zero_rtt_ticket(&secret, "Pixel-9-Pro", 7, 10_000, &psk).unwrap();
+
+        // Wrong peer rejected without consuming ticket
+        assert!(open_zero_rtt_ticket(&secret, &ticket, "Other-Phone", 5_000, &mut cache).is_err());
+
+        // Expired timestamp rejected
+        assert!(open_zero_rtt_ticket(&secret, &ticket, "pixel-9-pro", 10_000, &mut cache).is_err());
+
+        // Valid first open succeeds
+        let opened = open_zero_rtt_ticket(&secret, &ticket, "pixel-9-pro", 5_000, &mut cache).unwrap();
+        assert_eq!(opened.ticket_id, tid);
+        assert_eq!(opened.epoch, 7);
+        assert_eq!(opened.resume_psk, psk);
+
+        // Immediate replay MUST fail
+        assert!(open_zero_rtt_ticket(&secret, &ticket, "pixel-9-pro", 5_001, &mut cache).is_err());
+
+        // Early-data key derivation is deterministic
+        let ek1 = derive_zero_rtt_early_key(&opened.resume_psk, &opened.ticket_id, b"ec0-early-v1").unwrap();
+        let ek2 = derive_zero_rtt_early_key(&psk, &tid, b"ec0-early-v1").unwrap();
+        assert_eq!(ek1, ek2);
     }
 
     #[test]
