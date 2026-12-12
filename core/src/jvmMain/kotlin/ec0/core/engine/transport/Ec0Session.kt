@@ -171,6 +171,35 @@ class Ec0Session internal constructor(
         return envelope
     }
 
+    private val priorityMultiplexer = PriorityFrameMultiplexer<Pair<Byte, ByteArray>>()
+
+    /** Current priority lane queue depths and dispatch totals. */
+    fun priorityLaneStats(): PriorityMultiplexerStats = priorityMultiplexer.stats()
+
+    /**
+     * Enqueues an outbound frame into its priority lane (`CONTROL_HIGH`, `INPUT_REALTIME`,
+     * or `BULK_FILE`) and immediately drains the highest-priority ready frame under [writeLock].
+     */
+    fun sendPrioritizedFrame(priority: OutboundFramePriority, frameType: Byte, plaintext: ByteArray): Boolean {
+        if (!priorityMultiplexer.enqueue(priority, frameType to plaintext)) return false
+        drainNextPriorityFrame()
+        return true
+    }
+
+    /** Drains one frame according to priority-lane scheduling with anti-starvation fairness. */
+    fun drainNextPriorityFrame(): Boolean {
+        val next = priorityMultiplexer.pollNext() ?: return false
+        val (frameType, plaintext) = next.payload
+        writeLock.withLock {
+            val aeadPacket = handshakeSession.aeadChannel.sealApplicationFrame(
+                frameType = frameType,
+                plaintext = plaintext,
+            )
+            sendRawWsFrameLocked(Ec0WsOpcode.BINARY, aeadPacket)
+        }
+        return true
+    }
+
     /**
      * Encrypts and transmits an already-signed [Ec0Envelope] inside an AEAD `0x02` frame.
      */

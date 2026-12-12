@@ -10,7 +10,10 @@
 //! Note: End-to-end encrypted LAN peer WebSocket/PQ sessions (`ML-KEM-768 + X25519`)
 //! run through `Ec0Server` accelerated via `libec0_core.so`.
 
-use ec0_engine::{generate_session_token_hex, run_loopback_webdav, ContinuityHub, DaemonConfig};
+use ec0_engine::{
+    default_agent_bridge_path, generate_session_token_hex, run_loopback_agent_bridge,
+    run_loopback_webdav, write_agent_bridge_descriptor_0600, ContinuityHub, DaemonConfig,
+};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -25,14 +28,16 @@ USAGE:
     ec0d [OPTIONS]
 
 OPTIONS:
-    --daemon            Run authenticated loopback WebDAV + Unix IPC daemon
-    --status            Query running ec0d daemon over Unix IPC
-    --toggle-dnd        Toggle Focus / Do Not Disturb synchronization
-    --sync-clipboard T  Push clipboard text into the running daemon shelf
-    --webdav-port PORT  Loopback WebDAV port (default: 53320, 0 for ephemeral)
-    --vfs-root DIR      Directory served via authenticated WebDAV (default: ~/Ec0-Phone-Root)
-    --help, -h          Print help information
-    --version, -V       Print version
+    --daemon                Run authenticated loopback WebDAV + Unix IPC + MCP Agent Bridge
+    --status                Query running ec0d daemon over Unix IPC
+    --toggle-dnd            Toggle Focus / Do Not Disturb synchronization
+    --sync-clipboard T      Push clipboard text into the running daemon shelf
+    --webdav-port PORT      Loopback WebDAV port (default: 53320, 0 for ephemeral)
+    --vfs-root DIR          Directory served via authenticated WebDAV (default: ~/Ec0-Phone-Root)
+    --agent-tier TIER       Headless MCP bridge tier: read_only|standard|full_control (default: standard)
+    --agent-bridge-file P   Override ~/.config/ec0/agent-bridge.json descriptor path
+    --help, -h              Print help information
+    --version, -V           Print version
 ";
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -43,6 +48,8 @@ async fn main() -> ExitCode {
     let mut i = 0;
     let mut mode = "help";
     let mut clip_payload: Option<String> = None;
+    let mut agent_tier = "standard".to_string();
+    let mut agent_bridge_file = default_agent_bridge_path();
 
     while i < args.len() {
         match args[i].as_str() {
@@ -51,7 +58,7 @@ async fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" | "-V" => {
-                println!("ec0d 1.0.0 (hybrid-rust-core, authenticated loopback WebDAV + Unix IPC)");
+                println!("ec0d 1.0.0 (hybrid-rust-core, authenticated loopback WebDAV + Unix IPC + MCP Agent Bridge)");
                 return ExitCode::SUCCESS;
             }
             "--daemon" => mode = "daemon",
@@ -71,6 +78,20 @@ async fn main() -> ExitCode {
                     i += 1;
                 }
             }
+            "--agent-tier" => {
+                if let Some(val) = args.get(i + 1) {
+                    if matches!(val.as_str(), "read_only" | "standard" | "full_control") {
+                        agent_tier = val.clone();
+                    }
+                    i += 1;
+                }
+            }
+            "--agent-bridge-file" => {
+                if let Some(val) = args.get(i + 1) {
+                    agent_bridge_file = PathBuf::from(val);
+                    i += 1;
+                }
+            }
             "--sync-clipboard" => {
                 mode = "clip";
                 if let Some(val) = args.get(i + 1) {
@@ -84,7 +105,7 @@ async fn main() -> ExitCode {
     }
 
     match mode {
-        "daemon" => run_daemon(cfg).await,
+        "daemon" => run_daemon(cfg, agent_tier, agent_bridge_file).await,
         "status" => send_cli_cmd(&cfg, "STATUS").await,
         "toggle-dnd" => send_cli_cmd(&cfg, "TOGGLE_DND").await,
         "clip" => {
@@ -111,7 +132,7 @@ fn write_token_file_0600(path: &std::path::Path, token: &str) -> std::io::Result
     Ok(())
 }
 
-async fn run_daemon(cfg: DaemonConfig) -> ExitCode {
+async fn run_daemon(cfg: DaemonConfig, agent_tier: String, agent_bridge_file: PathBuf) -> ExitCode {
     let hub = ContinuityHub::new();
     let token = generate_session_token_hex();
     if let Err(e) = write_token_file_0600(&cfg.token_file_path, &token) {
@@ -135,6 +156,37 @@ async fn run_daemon(cfg: DaemonConfig) -> ExitCode {
         }
     }
 
+    let agent_token = generate_session_token_hex();
+    let mut wrote_agent_descriptor = false;
+    match run_loopback_agent_bridge(
+        std::sync::Arc::clone(&hub),
+        agent_token.clone(),
+        cfg.device_name.clone(),
+        agent_tier.clone(),
+    )
+    .await
+    {
+        Ok(addr) => {
+            if let Err(e) = write_agent_bridge_descriptor_0600(
+                &agent_bridge_file,
+                addr.port(),
+                &agent_token,
+                &agent_tier,
+            ) {
+                eprintln!(
+                    "[ec0d] Warning: could not write Agent Bridge descriptor at {}: {e}",
+                    agent_bridge_file.display()
+                );
+            } else {
+                wrote_agent_descriptor = true;
+                eprintln!(
+                    "[ec0d] Authenticated loopback Agent Bridge listening on {addr} (tier={agent_tier})"
+                );
+            }
+        }
+        Err(e) => eprintln!("[ec0d] Agent Bridge warning: {e}"),
+    }
+
     #[cfg(unix)]
     if let Err(e) = run_ipc_server(&cfg.ipc_socket_path, std::sync::Arc::clone(&hub)).await {
         eprintln!("[ec0d] IPC warning ({}): {e}", cfg.ipc_socket_path.display());
@@ -149,6 +201,9 @@ async fn run_daemon(cfg: DaemonConfig) -> ExitCode {
     {
         let _ = std::fs::remove_file(&cfg.ipc_socket_path);
         let _ = std::fs::remove_file(&cfg.token_file_path);
+    }
+    if wrote_agent_descriptor {
+        let _ = std::fs::remove_file(&agent_bridge_file);
     }
     ExitCode::SUCCESS
 }

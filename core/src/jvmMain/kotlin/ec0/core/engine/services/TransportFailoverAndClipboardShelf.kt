@@ -49,6 +49,12 @@ class TransportFailoverCoordinator(
     private val rng = SecureRandom()
     private val issuedTokens = ConcurrentHashMap<String, SessionResumeTokenInfo>()
 
+    /** ChaCha20-Poly1305 sealed 0-RTT resumption ticket manager with anti-replay cache. */
+    val zeroRttResumptionManager = ec0.core.engine.transport.ZeroRttResumptionManager(
+        issuerSecret32 = localSecretKey32,
+        clockMs = clockMs,
+    )
+
     private val _activeTier = MutableStateFlow(TransportTier.WIFI_LAN_TLS)
     val activeTier: StateFlow<TransportTier> = _activeTier.asStateFlow()
 

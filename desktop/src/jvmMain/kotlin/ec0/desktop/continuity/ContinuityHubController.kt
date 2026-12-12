@@ -291,6 +291,14 @@ class ContinuityHubController(
     val throughputTracker = TransferThroughputTracker()
     val autostartManager = LinuxAutostartManager()
 
+    val edgeDragFileHandoff = ec0.core.engine.services.EdgeDragFileHandoffCoordinator(
+        activePeerIdProvider = { targetPeerDeviceIds().firstOrNull { node.activeSessionFor(it) != null } },
+        onDispatchFiles = { peerId, edge, files ->
+            _statusBanner.value = "Edge-drop (${edge.wireName}) sending ${files.size} file(s) to paired phone"
+            runCatching { sendFilesToConnectedPeers(files, targetDeviceId = peerId) }
+        },
+    )
+
     val screenEdgeWatcher = LinuxScreenEdgeWatcher(
         universalControlService = node.universalControlService,
         activePeerProvider = {
@@ -316,12 +324,24 @@ class ContinuityHubController(
     )
 
     val bleProximityScanner = LinuxBleProximityScanner(
+        stateMachine = ec0.core.engine.protocol.BleProximityStateMachine(
+            nearThresholdDbm = -68.0,
+            farThresholdDbm = -82.0,
+            lockGraceMs = 15_000L,
+            emaAlpha = 0.35,
+            medianWindowSize = 5,
+        ),
         onWalkAwayLock = {
             _statusBanner.value = "Phone moved out of range — locking workstation"
             lockLocalWorkstation()
         },
         onApproachWake = {
-            _statusBanner.value = "Paired phone nearby — proximity link ready"
+            _statusBanner.value = "Paired phone nearby — reconnecting continuity session"
+            if (node.activeSessionFor(pinnedPeers.value.firstOrNull()?.deviceId.orEmpty()) == null &&
+                pinnedPeers.value.isNotEmpty()
+            ) {
+                runCatching { startReconnectSupervisor() }
+            }
         },
         targetDeviceNameProvider = { pinnedPeers.value.firstOrNull()?.alias },
     )

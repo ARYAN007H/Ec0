@@ -124,3 +124,19 @@ You have live access to the user's paired Android phones and tablets through the
 - `phone_triage_and_reply` — Summarize unread notifications & SMS safely before replying
 - `focus_workspace` — Switch desktop + all paired devices into Work / DND / Meeting Focus
 - `pull_latest_phone_photos` — Browse `/DCIM/Camera` and download requested photos locally
+
+---
+
+## 5. Headless Mode (`ec0d` Native Rust Daemon)
+
+If you want `ec0-mcp` and authenticated loopback WebDAV available at ~5 MB RAM even when the desktop GUI window is closed, enable the bundled systemd user unit:
+
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+cp ec0d ~/.local/bin/ec0d && chmod +x ~/.local/bin/ec0d
+cp packaging/systemd/ec0d.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ec0d.service
+```
+
+`ec0d --daemon` binds strictly to `127.0.0.1`, writes `~/.config/ec0/agent-bridge.json` with POSIX `0600` permissions, and responds to `ec0-mcp` immediately.
