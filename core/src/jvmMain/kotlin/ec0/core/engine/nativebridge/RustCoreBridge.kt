@@ -47,7 +47,7 @@ object RustCoreBridge {
                     engineBackendLabel = info
                     isNativeAvailable = true
                 }
-            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
                 isNativeAvailable = false
             }
         }
@@ -56,9 +56,7 @@ object RustCoreBridge {
     private fun trySystemLoadLibrary(): Boolean = try {
         System.loadLibrary(LIB_NAME)
         true
-    } catch (_: UnsatisfiedLinkError) {
-        false
-    } catch (_: SecurityException) {
+    } catch (_: Throwable) {
         false
     }
 
@@ -137,12 +135,30 @@ object RustCoreBridge {
         postQuantum: Boolean,
     ): String?
 
+    @JvmStatic
+    private external fun nativeEd25519Keygen(): ByteArray?
+
+    @JvmStatic
+    private external fun nativeEd25519PublicFromSeed(seed32: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeEd25519Sign(seed32: ByteArray, message: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeEd25519Verify(pub32: ByteArray, message: ByteArray, sig64: ByteArray): Boolean
+
+    @JvmStatic
+    private external fun nativeX25519Keygen(): ByteArray?
+
+    @JvmStatic
+    private external fun nativeX25519DiffieHellman(scalar32: ByteArray, peerPub32: ByteArray): ByteArray?
+
     // ---- Safe Kotlin typed wrappers ----
 
     /** Returns Pair(ek[1184], dk[2400]) or null if native engine unavailable. */
     fun mlKem768Keygen(): Pair<ByteArray, ByteArray>? {
         if (!isNativeAvailable) return null
-        val combined = nativeMlKem768Keygen() ?: return null
+        val combined = runCatching { nativeMlKem768Keygen() }.getOrNull() ?: return null
         if (combined.size != 1184 + 2400) return null
         val ek = combined.copyOfRange(0, 1184)
         val dk = combined.copyOfRange(1184, 1184 + 2400)
@@ -153,7 +169,7 @@ object RustCoreBridge {
     /** Returns Pair(ct[1088], ss[32]) or null on malformed key / native unavailable. */
     fun mlKem768Encaps(ek1184: ByteArray): Pair<ByteArray, ByteArray>? {
         if (!isNativeAvailable) return null
-        val combined = nativeMlKem768Encaps(ek1184) ?: return null
+        val combined = runCatching { nativeMlKem768Encaps(ek1184) }.getOrNull() ?: return null
         if (combined.size != 1088 + 32) return null
         val ct = combined.copyOfRange(0, 1088)
         val ss = combined.copyOfRange(1088, 1088 + 32)
@@ -164,7 +180,7 @@ object RustCoreBridge {
     /** Returns 32-byte shared secret or null on error / native unavailable. */
     fun mlKem768Decaps(dk2400: ByteArray, ct1088: ByteArray): ByteArray? {
         if (!isNativeAvailable) return null
-        val ss = nativeMlKem768Decaps(dk2400, ct1088) ?: return null
+        val ss = runCatching { nativeMlKem768Decaps(dk2400, ct1088) }.getOrNull() ?: return null
         return if (ss.size == 32) ss else null
     }
 
@@ -175,7 +191,7 @@ object RustCoreBridge {
         plaintext: ByteArray,
     ): ByteArray? {
         if (!isNativeAvailable) return null
-        return nativeAeadEncryptRaw(key32, nonce12, aad, plaintext)
+        return runCatching { nativeAeadEncryptRaw(key32, nonce12, aad, plaintext) }.getOrNull()
     }
 
     fun aeadDecryptRaw(
@@ -185,22 +201,22 @@ object RustCoreBridge {
         ciphertextWithTag: ByteArray,
     ): ByteArray? {
         if (!isNativeAvailable) return null
-        return nativeAeadDecryptRaw(key32, nonce12, aad, ciphertextWithTag)
+        return runCatching { nativeAeadDecryptRaw(key32, nonce12, aad, ciphertextWithTag) }.getOrNull()
     }
 
     fun sha256(data: ByteArray): ByteArray? {
         if (!isNativeAvailable) return null
-        return nativeSha256(data)
+        return runCatching { nativeSha256(data) }.getOrNull()
     }
 
     fun extractOtp(title: String, body: String): String? {
         if (!isNativeAvailable) return null
-        return nativeExtractOtp(title, body)
+        return runCatching { nativeExtractOtp(title, body) }.getOrNull()
     }
 
     fun vfsIsInsideRoot(canonicalRoot: String, canonicalCandidate: String): Boolean? {
         if (!isNativeAvailable) return null
-        return nativeVfsIsInsideRoot(canonicalRoot, canonicalCandidate)
+        return runCatching { nativeVfsIsInsideRoot(canonicalRoot, canonicalCandidate) }.getOrNull()
     }
 
     fun computeSafetyNumber(
@@ -210,6 +226,60 @@ object RustCoreBridge {
         postQuantum: Boolean,
     ): String? {
         if (!isNativeAvailable) return null
-        return nativeComputeSafetyNumber(localPub32, peerPub32, sessionId32, postQuantum)
+        return runCatching {
+            nativeComputeSafetyNumber(localPub32, peerPub32, sessionId32, postQuantum)
+        }.getOrNull()
+    }
+
+    /** Returns Pair(seed32, pub32) via Rust `ed25519-dalek`, or null if unavailable. */
+    fun ed25519Keygen(): Pair<ByteArray, ByteArray>? {
+        if (!isNativeAvailable) return null
+        val combined = runCatching { nativeEd25519Keygen() }.getOrNull() ?: return null
+        if (combined.size != 64) {
+            combined.fill(0)
+            return null
+        }
+        val seed = combined.copyOfRange(0, 32)
+        val pub = combined.copyOfRange(32, 64)
+        combined.fill(0)
+        return seed to pub
+    }
+
+    fun ed25519PublicFromSeed(seed32: ByteArray): ByteArray? {
+        if (!isNativeAvailable || seed32.size != 32) return null
+        val pub = runCatching { nativeEd25519PublicFromSeed(seed32) }.getOrNull() ?: return null
+        return if (pub.size == 32) pub else null
+    }
+
+    fun ed25519Sign(seed32: ByteArray, message: ByteArray): ByteArray? {
+        if (!isNativeAvailable || seed32.size != 32) return null
+        val sig = runCatching { nativeEd25519Sign(seed32, message) }.getOrNull() ?: return null
+        return if (sig.size == 64) sig else null
+    }
+
+    fun ed25519Verify(pub32: ByteArray, message: ByteArray, sig64: ByteArray): Boolean? {
+        if (!isNativeAvailable || pub32.size != 32 || sig64.size != 64) return null
+        return runCatching { nativeEd25519Verify(pub32, message, sig64) }.getOrNull()
+    }
+
+    /** Returns Pair(scalar32, pub32) via Rust `x25519-dalek`, or null if unavailable. */
+    fun x25519Keygen(): Pair<ByteArray, ByteArray>? {
+        if (!isNativeAvailable) return null
+        val combined = runCatching { nativeX25519Keygen() }.getOrNull() ?: return null
+        if (combined.size != 64) {
+            combined.fill(0)
+            return null
+        }
+        val scalar = combined.copyOfRange(0, 32)
+        val pub = combined.copyOfRange(32, 64)
+        combined.fill(0)
+        return scalar to pub
+    }
+
+    /** Performs RFC 7748 X25519 DH via Rust `x25519-dalek`. Returns null if unavailable OR low-order/all-zero. */
+    fun x25519DiffieHellman(scalar32: ByteArray, peerPub32: ByteArray): ByteArray? {
+        if (!isNativeAvailable || scalar32.size != 32 || peerPub32.size != 32) return null
+        val shared = runCatching { nativeX25519DiffieHellman(scalar32, peerPub32) }.getOrNull() ?: return null
+        return if (shared.size == 32) shared else null
     }
 }

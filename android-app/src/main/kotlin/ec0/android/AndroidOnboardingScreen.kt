@@ -108,29 +108,12 @@ fun AndroidOnboardingScreen(
             .padding(horizontal = 22.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Eyebrow + Hero header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                shape = Ec0Shapes.pill,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-                Text(
-                    text = "SETUP · PHONE COMPANION",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                )
-            }
-            Text(
-                text = settings.alias,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        // Clean unboxed metadata header (zero pill clutter)
+        Text(
+            text = "Phone setup · ${settings.alias}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         Text(
             text = "Connect to PC.",
@@ -143,9 +126,8 @@ fun AndroidOnboardingScreen(
         )
 
         Text(
-            text = "Paste the pairing URI shown on your desktop's onboarding screen " +
-                "(ec0pair://… or ec0://pair?…). Once paired, your PC and phone pin " +
-                "each other with mutual Ed25519 keys and reconnect automatically on LAN.",
+            text = "Scan the QR code on your computer (or paste its pairing link). " +
+                "Once connected, your phone and PC stay end-to-end encrypted and reconnect automatically.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -187,18 +169,29 @@ fun AndroidOnboardingScreen(
                     }
                     Column {
                         Text(
-                            text = "Step 1 · Pairing link",
+                            text = "Step 1 · Scan or paste pairing code",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Paste the one-time URI from your desktop",
+                            text = "Point your camera at the QR code on your PC, or paste the link below",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+
+                // Primary 1-tap path for everyday users: scan the desktop's pairing QR
+                QrScannerCard(
+                    onDecoded = { uri ->
+                        uriInput = uri
+                        if (pairingState is PairingStepState.Failed) {
+                            state.resetPairingState()
+                        }
+                        state.pairWithUri(uri)
+                    },
+                )
 
                 OutlinedTextField(
                     value = uriInput,
@@ -280,19 +273,6 @@ fun AndroidOnboardingScreen(
                     }
                 }
 
-                // Feature 2: in-app QR scanner — decode the desktop's pairing QR
-                // straight into the URI field and start pairing (paste stays as
-                // the fallback above).
-                QrScannerCard(
-                    onDecoded = { uri ->
-                        uriInput = uri
-                        if (pairingState is PairingStepState.Failed) {
-                            state.resetPairingState()
-                        }
-                        state.pairWithUri(uri)
-                    },
-                )
-
                 // Live Pairing State feedback banner
                 PairingStatusBanner(
                     pairingState = pairingState,
@@ -305,20 +285,20 @@ fun AndroidOnboardingScreen(
             }
         }
 
-        // One-time setup section header
+        // One-time setup section header (editorial title case, no all-caps shouting)
         Text(
-            text = "ONE-TIME ANDROID SETUP",
-            style = MaterialTheme.typography.labelSmall,
+            text = "Optional permissions",
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(top = 6.dp),
         )
 
-        // Setup Card 1: ColorOS Battery Exemption & Auto-launch
+        // Setup Card 1: Background Battery Exemption & Auto-launch
         SetupPermissionCard(
             icon = Icons.Outlined.BatteryChargingFull,
-            title = "Background battery exemption",
-            subtitle = "Prevents ColorOS HansManager & OplusQualityProtect from freezing ec0 when your screen turns off.",
+            title = "Keep running in background",
+            subtitle = "Stops your phone's battery saver from pausing clipboard sync and file transfers when your screen turns off.",
             isGranted = batteryExempted,
             grantedLabel = "Unrestricted",
             pendingLabel = "Recommended",
@@ -327,7 +307,7 @@ fun AndroidOnboardingScreen(
                 state.requestBatteryOptimizationExemption()
                 batteryExempted = state.isBatteryOptimizationIgnored()
             },
-            secondaryButtonLabel = "ColorOS Auto-launch",
+            secondaryButtonLabel = "Auto-launch settings",
             onSecondaryClick = {
                 state.openColorOsAutoLaunchSettings()
             },
@@ -336,12 +316,12 @@ fun AndroidOnboardingScreen(
         // Setup Card 2: Notification Listener Access
         SetupPermissionCard(
             icon = Icons.Outlined.Notifications,
-            title = "Notification relay access",
-            subtitle = "Mirrors phone notifications to your Linux desktop with inline RemoteInput quick-replies.",
+            title = "Mirror phone notifications",
+            subtitle = "See phone messages on your PC and reply directly from your desktop without picking up your phone.",
             isGranted = notifGranted,
-            grantedLabel = "Relay active",
-            pendingLabel = "Enable relay",
-            primaryButtonLabel = if (notifGranted) "Manage listener access" else "Grant notification access",
+            grantedLabel = "Active",
+            pendingLabel = "Optional",
+            primaryButtonLabel = if (notifGranted) "Manage notification access" else "Allow notifications",
             onPrimaryClick = {
                 state.requestNotificationListenerAccess()
                 notifGranted = state.isNotificationListenerAccessGranted()
@@ -503,7 +483,7 @@ private fun PairingStatusBanner(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(
-                        text = "Parsing pairing URI and verifying Ed25519 key fingerprint…",
+                        text = "Checking pairing link…",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -523,7 +503,7 @@ private fun PairingStatusBanner(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(
-                        text = "Pinned ${pairingState.payload.alias} (TRUSTED_QR) · Starting endpoint walk…",
+                        text = "Saved ${pairingState.payload.alias} · Reaching your PC…",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -531,7 +511,6 @@ private fun PairingStatusBanner(
         }
 
         is PairingStepState.Connecting -> {
-            val hostPreview = pairingState.payload.ips.firstOrNull() ?: "mDNS"
             Surface(
                 shape = Ec0Shapes.tile,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -550,7 +529,7 @@ private fun PairingStatusBanner(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Walking $hostPreview:${pairingState.payload.port} (${pairingState.connectionState.name}) — this can take a few seconds",
+                            text = "Setting up your encrypted link — this takes a few seconds",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -578,12 +557,12 @@ private fun PairingStatusBanner(
                     )
                     Column {
                         Text(
-                            text = "Paired & connected to ${pairingState.payload.alias}",
+                            text = "Connected to ${pairingState.payload.alias}",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Pinned as TRUSTED_QR (${pairingState.payload.deviceId.take(12)}…)",
+                            text = "Encrypted and saved — tap Continue below to start",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -614,9 +593,9 @@ private fun PairingStatusBanner(
                         )
                         Text(
                             text = if (pinned != null) {
-                                "Pinned ${pinned.alias} (TRUSTED_QR), but initial dial timed out"
+                                "Saved ${pinned.alias}, but couldn't connect yet"
                             } else {
-                                "Invalid pairing URI"
+                                "Couldn't read that pairing link"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -694,22 +673,12 @@ private fun SetupPermissionCard(
                     )
                 }
 
-                Surface(
-                    shape = Ec0Shapes.pill,
-                    color = if (isGranted) {
-                        semanticColors.success.copy(alpha = 0.18f)
-                    } else {
-                        semanticColors.warning.copy(alpha = 0.18f)
-                    },
-                ) {
-                    Text(
-                        text = if (isGranted) grantedLabel else pendingLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isGranted) semanticColors.success else semanticColors.warning,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
+                Text(
+                    text = if (isGranted) grantedLabel else pendingLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isGranted) semanticColors.success else semanticColors.warning,
+                )
             }
 
             Text(

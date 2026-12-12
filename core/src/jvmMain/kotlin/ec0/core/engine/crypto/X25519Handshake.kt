@@ -23,24 +23,41 @@ import ec0.core.engine.EngineEncoding.toHex
 import ec0.core.engine.EngineIdentity
 import ec0.core.engine.HkdfSha256
 import ec0.core.engine.SessionKeyMaterial
+import ec0.core.engine.nativebridge.RustCoreBridge
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.bouncycastle.crypto.agreement.X25519Agreement
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import java.security.GeneralSecurityException
-import java.security.InvalidKeyException
 import java.security.KeyFactory
-import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
-import javax.crypto.KeyAgreement
 
 class HandshakeSecurityException(message: String, cause: Throwable? = null) :
     GeneralSecurityException(message, cause)
+
+private class RawX25519PrivateKey(
+    private val pkcs8Der: ByteArray,
+) : PrivateKey {
+    override fun getAlgorithm(): String = "X25519"
+    override fun getFormat(): String = "PKCS#8"
+    override fun getEncoded(): ByteArray = pkcs8Der.copyOf()
+}
+
+private class RawX25519PublicKey(
+    private val spkiDer: ByteArray,
+) : PublicKey {
+    override fun getAlgorithm(): String = "X25519"
+    override fun getFormat(): String = "X.509"
+    override fun getEncoded(): ByteArray = spkiDer.copyOf()
+}
 
 class X25519KeyPair internal constructor(
     private val privateScalarBytes: ByteArray,
@@ -154,9 +171,6 @@ object X25519Handshake {
      */
     val PKCS8_PREFIX: ByteArray = "302e020100300506032b656e04220420".decodeHex()
 
-    /** RFC 7748 §4.1 Curve25519 base point `u = 9` (32 bytes little-endian). */
-    private val BASE_POINT_U9: ByteArray = ByteArray(32).apply { this[0] = 9 }
-
     internal val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -166,13 +180,19 @@ object X25519Handshake {
     private val secureRandom = SecureRandom()
 
     fun generateEphemeralKeyPair(): X25519KeyPair {
-        val kpg = KeyPairGenerator.getInstance("X25519")
-        val kp = kpg.generateKeyPair()
-        val pkcs8 = kp.private.encoded
-        val spki = kp.public.encoded
-        val privRaw = pkcs8.copyOfRange(PKCS8_PREFIX.size, PKCS8_PREFIX.size + EngineConstants.X25519_KEY_BYTES)
-        val pubRaw = spki.copyOfRange(SPKI_PREFIX.size, SPKI_PREFIX.size + EngineConstants.X25519_KEY_BYTES)
-        return X25519KeyPair(privRaw, pubRaw, kp.private, kp.public)
+        val nativePair = RustCoreBridge.x25519Keygen()
+        if (nativePair != null) {
+            val (scalar, pub) = nativePair
+            return wrapKeyPair(scalar, pub)
+        }
+        return generateEphemeralKeyPairBouncyCastle()
+    }
+
+    internal fun generateEphemeralKeyPairBouncyCastle(): X25519KeyPair {
+        val privParams = X25519PrivateKeyParameters(secureRandom)
+        val scalar = privParams.encoded
+        val pub = privParams.generatePublicKey().encoded
+        return wrapKeyPair(scalar, pub)
     }
 
     /**
@@ -183,19 +203,16 @@ object X25519Handshake {
         require(scalarRaw32.size == EngineConstants.X25519_KEY_BYTES) {
             "X25519 private scalar must be 32 bytes (got ${scalarRaw32.size})"
         }
-        val kf = KeyFactory.getInstance("X25519")
-        val privKey = kf.generatePrivate(PKCS8EncodedKeySpec(PKCS8_PREFIX + scalarRaw32))
-        val pubRaw32 = computeSharedSecret(privKey, BASE_POINT_U9)
-        val pubKey = kf.generatePublic(X509EncodedKeySpec(SPKI_PREFIX + pubRaw32))
-        return X25519KeyPair(scalarRaw32.copyOf(), pubRaw32, privKey, pubKey)
+        val pubRaw32 = X25519PrivateKeyParameters(scalarRaw32, 0).generatePublicKey().encoded
+        return wrapKeyPair(scalarRaw32.copyOf(), pubRaw32)
     }
 
     fun publicKeyFromRaw(publicKeyRaw32: ByteArray): PublicKey {
         require(publicKeyRaw32.size == EngineConstants.X25519_KEY_BYTES) {
             "X25519 public key must be 32 bytes (got ${publicKeyRaw32.size})"
         }
-        val kf = KeyFactory.getInstance("X25519")
-        return kf.generatePublic(X509EncodedKeySpec(SPKI_PREFIX + publicKeyRaw32))
+        val spki = SPKI_PREFIX + publicKeyRaw32
+        return tryJcaPublicKey(spki) ?: RawX25519PublicKey(spki)
     }
 
     /**
@@ -203,29 +220,87 @@ object X25519Handshake {
      * Rejects low-order points / all-zero shared secrets with [HandshakeSecurityException].
      */
     fun computeSharedSecret(privateKey: PrivateKey, peerPublicRaw32: ByteArray): ByteArray {
+        val scalar32 = decodeScalarFromPrivateKey(privateKey)
+        return try {
+            computeSharedSecret(scalar32, peerPublicRaw32)
+        } finally {
+            scalar32.fill(0)
+        }
+    }
+
+    fun computeSharedSecret(privateScalarRaw32: ByteArray, peerPublicRaw32: ByteArray): ByteArray {
+        if (privateScalarRaw32.size != EngineConstants.X25519_KEY_BYTES) {
+            throw HandshakeSecurityException("X25519 private scalar must be 32 bytes")
+        }
         if (peerPublicRaw32.size != EngineConstants.X25519_KEY_BYTES) {
             throw HandshakeSecurityException("X25519 peer public key must be 32 bytes")
         }
-        val secret = try {
-            val peerPub = publicKeyFromRaw(peerPublicRaw32)
-            val ka = KeyAgreement.getInstance("X25519")
-            ka.init(privateKey)
-            ka.doPhase(peerPub, true)
-            ka.generateSecret()
-        } catch (e: InvalidKeyException) {
-            throw HandshakeSecurityException("X25519 rejected low-order or invalid peer public key", e)
-        } catch (e: GeneralSecurityException) {
+        if (RustCoreBridge.isNativeAvailable) {
+            val nativeShared = RustCoreBridge.x25519DiffieHellman(privateScalarRaw32, peerPublicRaw32)
+                ?: throw HandshakeSecurityException("X25519 rejected low-order or invalid peer public key")
+            if (nativeShared.size != EngineConstants.X25519_KEY_BYTES || nativeShared.all { it == 0.toByte() }) {
+                throw HandshakeSecurityException("All-zero X25519 shared secret rejected")
+            }
+            return nativeShared
+        }
+        return computeSharedSecretBouncyCastle(privateScalarRaw32, peerPublicRaw32)
+    }
+
+    internal fun computeSharedSecretBouncyCastle(
+        privateScalarRaw32: ByteArray,
+        peerPublicRaw32: ByteArray,
+    ): ByteArray {
+        if (privateScalarRaw32.size != EngineConstants.X25519_KEY_BYTES ||
+            peerPublicRaw32.size != EngineConstants.X25519_KEY_BYTES
+        ) {
+            throw HandshakeSecurityException("X25519 keys must be 32 bytes")
+        }
+        val secret = ByteArray(EngineConstants.X25519_KEY_BYTES)
+        try {
+            val agreement = X25519Agreement()
+            agreement.init(X25519PrivateKeyParameters(privateScalarRaw32, 0))
+            agreement.calculateAgreement(X25519PublicKeyParameters(peerPublicRaw32, 0), secret, 0)
+        } catch (e: Exception) {
             throw HandshakeSecurityException("X25519 key agreement failed", e)
         }
-        if (secret.size != EngineConstants.X25519_KEY_BYTES || secret.all { it == 0.toByte() }) {
+        if (secret.all { it == 0.toByte() }) {
             throw HandshakeSecurityException("All-zero X25519 shared secret rejected")
         }
         return secret
     }
 
-    fun computeSharedSecret(privateScalarRaw32: ByteArray, peerPublicRaw32: ByteArray): ByteArray {
-        val kp = fromPrivateScalar(privateScalarRaw32)
-        return computeSharedSecret(kp.privateKey, peerPublicRaw32)
+    private fun wrapKeyPair(scalarRaw32: ByteArray, pubRaw32: ByteArray): X25519KeyPair {
+        val pkcs8 = PKCS8_PREFIX + scalarRaw32
+        val spki = SPKI_PREFIX + pubRaw32
+        val privKey = tryJcaPrivateKey(pkcs8) ?: RawX25519PrivateKey(pkcs8)
+        val pubKey = tryJcaPublicKey(spki) ?: RawX25519PublicKey(spki)
+        return X25519KeyPair(scalarRaw32, pubRaw32, privKey, pubKey)
+    }
+
+    private fun decodeScalarFromPrivateKey(privateKey: PrivateKey): ByteArray {
+        val pkcs8 = privateKey.encoded
+            ?: throw HandshakeSecurityException("X25519 private key has no PKCS#8 encoding")
+        if (pkcs8.size < PKCS8_PREFIX.size + EngineConstants.X25519_KEY_BYTES) {
+            throw HandshakeSecurityException("Invalid X25519 PKCS#8 length: ${pkcs8.size}")
+        }
+        for (i in PKCS8_PREFIX.indices) {
+            if (pkcs8[i] != PKCS8_PREFIX[i]) {
+                throw HandshakeSecurityException("Invalid X25519 PKCS#8 ASN.1 header")
+            }
+        }
+        return pkcs8.copyOfRange(PKCS8_PREFIX.size, PKCS8_PREFIX.size + EngineConstants.X25519_KEY_BYTES)
+    }
+
+    private fun tryJcaPrivateKey(pkcs8Der: ByteArray): PrivateKey? = try {
+        KeyFactory.getInstance("X25519").generatePrivate(PKCS8EncodedKeySpec(pkcs8Der))
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun tryJcaPublicKey(spkiDer: ByteArray): PublicKey? = try {
+        KeyFactory.getInstance("X25519").generatePublic(X509EncodedKeySpec(spkiDer))
+    } catch (_: Throwable) {
+        null
     }
 
     fun randomNonce16(): ByteArray = ByteArray(EngineConstants.HANDSHAKE_NONCE_BYTES).also {

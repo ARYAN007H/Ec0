@@ -133,7 +133,7 @@ jobs:
           EC0_REQUIRE_NATIVE_RUST: "1"
         run: |
           set -euo pipefail
-          gradle :ui:jvmTest :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
+          gradle :engine-api:jvmTest :ui:jvmTest :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --no-daemon --stacktrace
           node --test web/core-logic.test.mjs
 
       - name: Prepare Release Android Keystore (if configured)
@@ -149,7 +149,8 @@ jobs:
 
       - name: Build Linux (.deb/.rpm) & Android (Direct APK + Play AAB) + Smoke Checks
         env:
-          EC0_REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          EC0_REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && 'true' || 'false' }}
+          EC0_RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           EC0_RELEASE_STORE_PASSWORD: ${{ secrets.EC0_RELEASE_STORE_PASSWORD }}
           EC0_RELEASE_KEY_ALIAS: ${{ secrets.EC0_RELEASE_KEY_ALIAS }}
           EC0_RELEASE_KEY_PASSWORD: ${{ secrets.EC0_RELEASE_KEY_PASSWORD }}
@@ -195,8 +196,10 @@ jobs:
           printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
           cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
           mkdir -p desktop/build/compose/binaries/main-release/appimage
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$TAG_VER" ] || [ "$TAG_VER" = "main" ]; then TAG_VER="0.1.0-alpha"; fi
           ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
-            "$APPDIR" desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage
+            "$APPDIR" "desktop/build/compose/binaries/main-release/appimage/ec0-${TAG_VER}-x86_64.AppImage"
 
       - name: Collect Release Artifacts, Generate SHA256SUMS & Sign with Keyless Cosign
         run: |
@@ -228,5 +231,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: ec0 ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: release-artifacts/*

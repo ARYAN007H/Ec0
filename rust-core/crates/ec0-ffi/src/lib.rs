@@ -264,3 +264,165 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeCo
         Err(_) => ptr::null_mut(),
     }
 }
+
+/// Generates an Ed25519 keypair: returns `seed[32] || pub[32]` (64 bytes) or `null`.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEd25519Keygen<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jbyteArray {
+    let (mut seed, pub_key) = ec0_crypto::ed25519_keygen_raw();
+    let mut out = [0u8; 64];
+    out[..32].copy_from_slice(&seed);
+    out[32..].copy_from_slice(&pub_key);
+    seed.zeroize();
+    let res = match env.byte_array_from_slice(&out) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    out.zeroize();
+    res
+}
+
+/// Derives 32-byte Ed25519 public key from 32-byte seed.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEd25519PublicFromSeed<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    seed_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let Ok(mut seed_vec) = env.convert_byte_array(&seed_arr) else {
+        return ptr::null_mut();
+    };
+    let Ok(mut seed32): Result<[u8; 32], _> = seed_vec.as_slice().try_into() else {
+        seed_vec.zeroize();
+        return ptr::null_mut();
+    };
+    seed_vec.zeroize();
+    let pub32 = ec0_crypto::ed25519_public_from_seed(&seed32);
+    seed32.zeroize();
+    match env.byte_array_from_slice(&pub32) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Signs `msg` using 32-byte Ed25519 seed. Returns 64-byte signature or `null`.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEd25519Sign<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    seed_arr: JByteArray<'local>,
+    msg_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let Ok(mut seed_vec) = env.convert_byte_array(&seed_arr) else {
+        return ptr::null_mut();
+    };
+    let Ok(msg) = env.convert_byte_array(&msg_arr) else {
+        seed_vec.zeroize();
+        return ptr::null_mut();
+    };
+    let Ok(mut seed32): Result<[u8; 32], _> = seed_vec.as_slice().try_into() else {
+        seed_vec.zeroize();
+        return ptr::null_mut();
+    };
+    seed_vec.zeroize();
+    let sig = ec0_crypto::ed25519_sign_raw(&seed32, &msg);
+    seed32.zeroize();
+    match env.byte_array_from_slice(&sig) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Verifies a 64-byte Ed25519 signature against `pub32` and `msg`.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEd25519Verify<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pub_arr: JByteArray<'local>,
+    msg_arr: JByteArray<'local>,
+    sig_arr: JByteArray<'local>,
+) -> jboolean {
+    let (Ok(pub_vec), Ok(msg), Ok(sig_vec)) = (
+        env.convert_byte_array(&pub_arr),
+        env.convert_byte_array(&msg_arr),
+        env.convert_byte_array(&sig_arr),
+    ) else {
+        return JNI_FALSE;
+    };
+    let (Ok(pub32), Ok(sig64)): (Result<[u8; 32], _>, Result<[u8; 64], _>) = (
+        pub_vec.as_slice().try_into(),
+        sig_vec.as_slice().try_into(),
+    ) else {
+        return JNI_FALSE;
+    };
+    if ec0_crypto::verify_ed25519_signature(&pub32, &msg, &sig64).is_ok() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Generates an ephemeral X25519 keypair: returns `scalar[32] || pub[32]` (64 bytes) or `null`.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeX25519Keygen<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jbyteArray {
+    let (mut scalar, pub_key) = ec0_crypto::x25519_keygen_raw();
+    let mut out = [0u8; 64];
+    out[..32].copy_from_slice(&scalar);
+    out[32..].copy_from_slice(&pub_key);
+    scalar.zeroize();
+    let res = match env.byte_array_from_slice(&out) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    out.zeroize();
+    res
+}
+
+/// Performs RFC 7748 X25519 Diffie-Hellman. Returns 32-byte shared secret or `null` on low-order point.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeX25519DiffieHellman<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    scalar_arr: JByteArray<'local>,
+    peer_pub_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let Ok(mut scalar_vec) = env.convert_byte_array(&scalar_arr) else {
+        return ptr::null_mut();
+    };
+    let Ok(peer_vec) = env.convert_byte_array(&peer_pub_arr) else {
+        scalar_vec.zeroize();
+        return ptr::null_mut();
+    };
+    let (Ok(mut scalar32), Ok(peer32)): (Result<[u8; 32], _>, Result<[u8; 32], _>) = (
+        scalar_vec.as_slice().try_into(),
+        peer_vec.as_slice().try_into(),
+    ) else {
+        scalar_vec.zeroize();
+        return ptr::null_mut();
+    };
+    scalar_vec.zeroize();
+    let dh_res = ec0_crypto::x25519_diffie_hellman_raw(&scalar32, &peer32);
+    scalar32.zeroize();
+    let Ok(mut shared) = dh_res else {
+        return ptr::null_mut();
+    };
+    let res = match env.byte_array_from_slice(&shared) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    shared.zeroize();
+    res
+}

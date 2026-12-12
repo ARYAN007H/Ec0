@@ -336,6 +336,55 @@ pub fn generate_ed25519_identity() -> (SigningKey, [u8; 32]) {
     (sk, pk)
 }
 
+/// Generates a fresh Ed25519 identity as `(seed32, pub32)` raw bytes for FFI/JNI.
+pub fn ed25519_keygen_raw() -> ([u8; 32], [u8; 32]) {
+    let sk = SigningKey::generate(&mut OsRng);
+    let seed = sk.to_bytes();
+    let pk = sk.verifying_key().to_bytes();
+    (seed, pk)
+}
+
+/// Derives the 32-byte RFC 8032 Ed25519 public key from a 32-byte secret seed.
+pub fn ed25519_public_from_seed(seed32: &[u8; 32]) -> [u8; 32] {
+    let sk = SigningKey::from_bytes(seed32);
+    sk.verifying_key().to_bytes()
+}
+
+/// Signs `message` using a 32-byte RFC 8032 Ed25519 secret seed.
+pub fn ed25519_sign_raw(seed32: &[u8; 32], message: &[u8]) -> [u8; 64] {
+    let sk = SigningKey::from_bytes(seed32);
+    sk.sign(message).to_bytes()
+}
+
+/// Generates an ephemeral RFC 7748 X25519 keypair as `(scalar32, pub32)` raw bytes.
+pub fn x25519_keygen_raw() -> ([u8; 32], [u8; 32]) {
+    let secret = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+    let public = X25519PublicKey::from(&secret);
+    let scalar = secret.to_bytes();
+    (scalar, public.to_bytes())
+}
+
+/// Derives the 32-byte X25519 public u-coordinate from a 32-byte private scalar.
+pub fn x25519_public_from_scalar(scalar32: &[u8; 32]) -> [u8; 32] {
+    let secret = x25519_dalek::StaticSecret::from(*scalar32);
+    X25519PublicKey::from(&secret).to_bytes()
+}
+
+/// Performs RFC 7748 X25519 Diffie-Hellman and rejects all-zero / low-order shared secrets.
+pub fn x25519_diffie_hellman_raw(
+    scalar32: &[u8; 32],
+    peer_pub32: &[u8; 32],
+) -> Result<[u8; 32], CryptoError> {
+    let secret = x25519_dalek::StaticSecret::from(*scalar32);
+    let peer_pub = X25519PublicKey::from(*peer_pub32);
+    let shared = secret.diffie_hellman(&peer_pub);
+    let bytes = shared.to_bytes();
+    if bytes.iter().all(|&b| b == 0) {
+        return Err(CryptoError::AeadAuthFailed);
+    }
+    Ok(bytes)
+}
+
 pub fn run_x25519_pair_exchange() -> ([u8; 32], [u8; 32]) {
     let a = EphemeralSecret::random_from_rng(OsRng);
     let b = EphemeralSecret::random_from_rng(OsRng);
@@ -640,5 +689,26 @@ mod tests {
                 let _ = ml_kem_768_decaps(&buf, &buf);
             }
         }
+    }
+
+    #[test]
+    fn ed25519_and_x25519_raw_ffi_primitives_work_and_reject_low_order_points() {
+        let (seed, pub_key) = ed25519_keygen_raw();
+        assert_eq!(ed25519_public_from_seed(&seed), pub_key);
+        let msg = b"ec0-android-rust-ed25519-verify";
+        let sig = ed25519_sign_raw(&seed, msg);
+        assert!(verify_ed25519_signature(&pub_key, msg, &sig).is_ok());
+        let mut bad_sig = sig;
+        bad_sig[0] ^= 0x80;
+        assert!(verify_ed25519_signature(&pub_key, msg, &bad_sig).is_err());
+
+        let (sa, pa) = x25519_keygen_raw();
+        let (sb, pb) = x25519_keygen_raw();
+        assert_eq!(x25519_public_from_scalar(&sa), pa);
+        let z1 = x25519_diffie_hellman_raw(&sa, &pb).expect("dh a->b");
+        let z2 = x25519_diffie_hellman_raw(&sb, &pa).expect("dh b->a");
+        assert_eq!(z1, z2);
+        // All-zero low-order Curve25519 point MUST be rejected
+        assert!(x25519_diffie_hellman_raw(&sa, &[0u8; 32]).is_err());
     }
 }

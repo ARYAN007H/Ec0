@@ -95,51 +95,39 @@ fun formatByteSize(bytes: Long): String = when {
 
 @Composable
 fun ProtocolChip(protocol: ProtocolFamily, accent: Color) {
-    Surface(
-        shape = Ec0Shapes.chip,
-        color = accent.copy(alpha = 0.15f),
-    ) {
-        Text(
-            // Self-contained ec0 UX: never expose third-party/upstream tool names in chips.
-            when (protocol) {
-                ProtocolFamily.LOCALSEND -> "Direct LAN"
-                ProtocolFamily.SYNERGY -> "ec0 Link"
-                ProtocolFamily.KDECONNECT -> "LAN Peer"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
+    // Zero-pill metadata discipline: crisp unboxed semantic typography, no capsule clutter.
+    Text(
+        when (protocol) {
+            ProtocolFamily.LOCALSEND -> "Direct LAN"
+            ProtocolFamily.SYNERGY -> "ec0 Link"
+            ProtocolFamily.KDECONNECT -> "LAN Peer"
+        },
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = accent,
+    )
 }
 
 @Composable
 fun SectionHeader(title: String, badge: String? = null, trailing: @Composable (() -> Unit)? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (badge != null) {
-            Spacer(Modifier.width(10.dp))
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Text(
-                    badge,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "· $badge",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Spacer(Modifier.weight(1f))
         trailing?.invoke()

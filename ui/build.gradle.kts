@@ -18,6 +18,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            api(project(":engine-api"))
             api(compose.runtime)
             api(compose.foundation)
             // M3 Expressive APIs (MaterialExpressiveTheme, MotionScheme, ButtonGroup…) —

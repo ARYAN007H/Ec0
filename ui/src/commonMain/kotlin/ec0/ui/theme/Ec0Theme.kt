@@ -38,13 +38,13 @@ object Ec0Motion {
     fun <T> gentle() = spring<T>(dampingRatio = 0.92f, stiffness = Spring.StiffnessLow)
 }
 
-// ---- Shapes: crisp monochrome studio geometry (Linear / Raycast) ----
+// ---- Shapes: crisp architectural drafting geometry (Blueprint / Daylight) ----
 object Ec0Shapes {
-    val hero = RoundedCornerShape(14.dp)
-    val card = RoundedCornerShape(12.dp)
-    val tile = RoundedCornerShape(10.dp)
-    val chip = RoundedCornerShape(8.dp)
-    val pill = RoundedCornerShape(8.dp)
+    val hero = RoundedCornerShape(10.dp)
+    val card = RoundedCornerShape(8.dp)
+    val tile = RoundedCornerShape(6.dp)
+    val chip = RoundedCornerShape(4.dp)
+    val pill = RoundedCornerShape(6.dp)
 }
 
 // ---- Expressive Typography: crisp display scale, generous weight contrast, tabular figures ----
@@ -132,8 +132,9 @@ val Ec0Typography: Typography = Typography(
     ),
 )
 
-/** Curated studio & M3 seeds. [id] is what [ec0.ui.models.SettingsState.themeSeed] stores. */
+/** Curated architectural & studio seeds. [id] is what [ec0.ui.models.SettingsState.themeSeed] stores. */
 enum class Ec0Seed(val id: String, val label: String, val swatch: Color) {
+    ARCHITECTURAL("blueprint", "Blueprint & Daylight", Color(0xFF0B213B)),
     STUDIO("studio", "Monochrome Studio", Color(0xFFE5E7EB)),
     AMBER("amber", "Warm Amber", Color(0xFFFFB947)),
     VIOLET("violet", "Electric Violet", Color(0xFFD0BCFF)),
@@ -141,7 +142,10 @@ enum class Ec0Seed(val id: String, val label: String, val swatch: Color) {
     COBALT("cobalt", "Cobalt Spark", Color(0xFF8AB4F8));
 
     companion object {
-        fun fromId(id: String?): Ec0Seed = entries.firstOrNull { it.id == id?.lowercase() } ?: STUDIO
+        fun fromId(id: String?): Ec0Seed = when (id?.lowercase()) {
+            null, "", "blueprint", "daylight", "architectural" -> ARCHITECTURAL
+            else -> entries.firstOrNull { it.id == id.lowercase() } ?: ARCHITECTURAL
+        }
     }
 }
 
@@ -238,7 +242,34 @@ private fun lightScheme(
     outline = outline, outlineVariant = outlineVariant,
 )
 
-// ---- Monochrome Studio (default): Linear × Raycast obsidian & crisp pure white ----
+// ---- Architectural Default: Blueprint (Prussian Cyanotype) & Daylight (Warm Vellum + Forest Ink) ----
+private val BlueprintDark = darkScheme(
+    primary = Color(0xFFE7F2FF), onPrimary = Color(0xFF0A1E36),
+    primaryContainer = Color(0xFF173A63), onPrimaryContainer = Color(0xFFEDF5FF),
+    secondary = Color(0xFFB7D0EA), onSecondary = Color(0xFF0B213B),
+    secondaryContainer = Color(0xFF133154), onSecondaryContainer = Color(0xFFEDF5FF),
+    tertiary = Color(0xFFE66B4C), onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFF3E2226), onTertiaryContainer = Color(0xFFFFDAD1),
+    surface = Color(0xFF0B213B), onSurface = Color(0xFFEDF5FF), onSurfaceVariant = Color(0xFF9BBBE0),
+    outline = Color(0xFF4A739E), outlineVariant = Color(0xFF1D4168),
+    containerLowest = Color(0xFF07182C), containerLow = Color(0xFF0D2542),
+    container = Color(0xFF0F2948), containerHigh = Color(0xFF133154), containerHighest = Color(0xFF193C66),
+)
+
+private val DaylightLight = lightScheme(
+    primary = Color(0xFF1B3A2B), onPrimary = Color(0xFFF8F5EC),
+    primaryContainer = Color(0xFFE5DFCE), onPrimaryContainer = Color(0xFF172E22),
+    secondary = Color(0xFF324F40), onSecondary = Color(0xFFFAF6EC),
+    secondaryContainer = Color(0xFFEEE7D7), onSecondaryContainer = Color(0xFF172E22),
+    tertiary = Color(0xFFB84A2D), onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFF5DDD4), onTertiaryContainer = Color(0xFF5A1D0D),
+    surface = Color(0xFFF3EEE2), onSurface = Color(0xFF172E22), onSurfaceVariant = Color(0xFF4A6457),
+    outline = Color(0xFF8FA296), outlineVariant = Color(0xFFD5CEBD),
+    containerLowest = Color(0xFFFAF6EC), containerLow = Color(0xFFF7F2E7),
+    container = Color(0xFFEEE7D7), containerHigh = Color(0xFFE6DEC9), containerHighest = Color(0xFFDDD4BC),
+)
+
+// ---- Monochrome Studio: Linear × Raycast obsidian & crisp pure white ----
 private val StudioDark = darkScheme(
     primary = Color(0xFFFAFAFA), onPrimary = Color(0xFF09090B),
     primaryContainer = Color(0xFF1F1F26), onPrimaryContainer = Color(0xFFFAFAFA),
@@ -386,11 +417,12 @@ private val Ec0ShapeScale = Shapes(
 @Composable
 fun Ec0Theme(
     dark: Boolean,
-    seed: Ec0Seed = Ec0Seed.STUDIO,
+    seed: Ec0Seed = Ec0Seed.ARCHITECTURAL,
     dynamicColorScheme: ColorScheme? = null,
     content: @Composable () -> Unit,
 ) {
     val scheme = dynamicColorScheme ?: when (seed) {
+        Ec0Seed.ARCHITECTURAL -> if (dark) BlueprintDark else DaylightLight
         Ec0Seed.STUDIO -> if (dark) StudioDark else StudioLight
         Ec0Seed.AMBER -> if (dark) AmberDark else AmberLight
         Ec0Seed.VIOLET -> if (dark) VioletDark else VioletLight

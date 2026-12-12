@@ -9,6 +9,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            api(project(":engine-api"))
             // Shared UI-model enums (DeviceType/ProtocolType) moved to :ui
             api(project(":ui"))
             implementation(libs.kotlinx.coroutines.core)

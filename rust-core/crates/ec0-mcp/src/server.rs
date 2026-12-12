@@ -19,14 +19,64 @@ impl<T: BridgeTransport> McpServer<T> {
         Self { transport }
     }
 
-    /// Runs the standard MCP stdio JSON-RPC 2.0 newline-delimited message loop.
+    /// Runs the standard MCP stdio JSON-RPC 2.0 newline-delimited message loop
+    /// with a strict 4 MiB per-message byte cap to prevent unbounded memory DoS.
     pub fn run_stdio(&self) -> io::Result<()> {
+        const MAX_STDIO_LINE_BYTES: usize = 4 * 1024 * 1024;
         let stdin = io::stdin();
         let stdout = io::stdout();
+        let mut reader = io::BufReader::new(stdin.lock());
         let mut out = io::BufWriter::new(stdout.lock());
+        let mut buf = Vec::with_capacity(4096);
 
-        for line_res in stdin.lock().lines() {
-            let line = line_res?;
+        loop {
+            buf.clear();
+            let mut exceeded = false;
+            loop {
+                let available = reader.fill_buf()?;
+                if available.is_empty() {
+                    if buf.is_empty() {
+                        return Ok(());
+                    }
+                    break;
+                }
+                if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+                    let take_len = nl_pos;
+                    if buf.len() + take_len <= MAX_STDIO_LINE_BYTES {
+                        buf.extend_from_slice(&available[..take_len]);
+                    } else {
+                        exceeded = true;
+                    }
+                    reader.consume(nl_pos + 1);
+                    break;
+                } else {
+                    let chunk_len = available.len();
+                    if !exceeded && buf.len() + chunk_len <= MAX_STDIO_LINE_BYTES {
+                        buf.extend_from_slice(available);
+                    } else {
+                        exceeded = true;
+                    }
+                    reader.consume(chunk_len);
+                }
+            }
+            if exceeded {
+                let err_resp = JsonRpcResponse::err(
+                    Value::Null,
+                    -32600,
+                    "Request line exceeds 4 MiB maximum size",
+                );
+                let encoded = serde_json::to_string(&err_resp).unwrap_or_default();
+                writeln!(out, "{}", encoded)?;
+                out.flush()?;
+                continue;
+            }
+            let Ok(line) = String::from_utf8(buf.clone()) else {
+                let err_resp = JsonRpcResponse::err(Value::Null, -32700, "Invalid UTF-8 request");
+                let encoded = serde_json::to_string(&err_resp).unwrap_or_default();
+                writeln!(out, "{}", encoded)?;
+                out.flush()?;
+                continue;
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -38,7 +88,6 @@ impl<T: BridgeTransport> McpServer<T> {
                 out.flush()?;
             }
         }
-        Ok(())
     }
 
     /// Handles a single JSON-RPC request line. Returns `None` for notifications (no `id`).
