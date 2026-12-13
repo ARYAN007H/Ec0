@@ -18,3 +18,7 @@ gpui = "0.2.2"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# xattr 0.2.3 (transitive via gpui 0.2.2) uses libc::ENOATTR which libc 0.2.190+ removed on Linux.
+libc = ">=0.2.155, <=0.2.189"
