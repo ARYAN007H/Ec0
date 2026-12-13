@@ -205,6 +205,16 @@ jobs:
           cp native-handoff/libec0_core_android_x86_64.so android-app/src/main/jniLibs/x86_64/libec0_core.so
           chmod +x native-handoff/ec0 native-handoff/ec0d native-handoff/ec0-mcp native-handoff/ec0-relay
 
+      - name: Install Linux GPUI runtime libraries for AppImage smoke check
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libfontconfig1-dev libfreetype6-dev \
+            libvulkan-dev libasound2-dev libx11-dev libxcursor-dev libxi-dev
+
       - name: Build Pure Rust + GPUI Linux AppImage (Zero JVM)
         run: |
           set -euo pipefail
