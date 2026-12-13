@@ -106,6 +106,8 @@ interface AndroidPlatformCallbacks {
     fun onFocusStateChanged(state: FocusStateInfo) = Unit
     /** Feature #7: Received desktop Browser Tab / YouTube timestamp handoff. */
     fun onBrowserTabReceived(info: BrowserTabHandoffInfo) = Unit
+    /** Received direct URL handoff (`CMD_HANDOFF_OPEN`) from desktop or MCP. */
+    fun onHandoffOpenUrl(url: String, title: String = "") = Unit
     /** Feature #11: Received desktop Continuity Camera Studio Effects update. */
     fun onCameraEffectsUpdated(command: CameraEffectsCommand) = Unit
     fun queryPhonePresence(): PresenceBeaconInfo = PresenceBeaconInfo(
@@ -265,6 +267,9 @@ class AndroidCompanionRuntime(
         }
         node.browserTabHandoffService.onRemoteTabReceivedHandler = { info ->
             callbacks.onBrowserTabReceived(info)
+        }
+        node.handoffAndProximityService.onHandoffOpenHandler = { cmd ->
+            callbacks.onHandoffOpenUrl(cmd.url, cmd.title)
         }
         node.cameraStudioEffectsController.onEffectsReceivedHandler = { cmd ->
             callbacks.onCameraEffectsUpdated(cmd)

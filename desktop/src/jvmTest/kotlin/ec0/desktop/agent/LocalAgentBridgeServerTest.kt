@@ -51,8 +51,14 @@ class LocalAgentBridgeServerTest {
             ),
         )
         override val focusMode = MutableStateFlow("off")
+        override val pairingQr = MutableStateFlow<ec0.ui.models.PairingQr?>(
+            ec0.ui.models.PairingQr("ec0://pair?host=127.0.0.1&port=42090&pin=123456", 1, listOf(true)),
+        )
+        override val sidecarActive = MutableStateFlow(false)
         val lastTouchAction = AtomicReference<String?>(null)
         val lastHandoffUrl = AtomicReference<String?>(null)
+        val lastCaptureMode = AtomicReference<String?>(null)
+        val audioToggles = AtomicReference<String?>(null)
 
         override fun startScan() {}
         override fun cancelTransfer(id: String) {}
@@ -65,6 +71,21 @@ class LocalAgentBridgeServerTest {
         }
         override fun sendHandoffUrl(url: String) {
             lastHandoffUrl.set(url)
+        }
+        override fun toggleSidecarDisplay() {
+            sidecarActive.value = !sidecarActive.value
+        }
+        override fun setUniversalControlEdge(edge: String) {
+            settings.value = settings.value.copy(universalControlEdge = edge)
+        }
+        override fun requestPhoneCapture(mode: String) {
+            lastCaptureMode.set(mode)
+        }
+        override fun togglePhoneAudioSink() {
+            audioToggles.set("phone_audio")
+        }
+        override fun toggleCallAudioHandoff() {
+            audioToggles.set("call_audio")
         }
         override fun sendPhoneTouch(
             action: String,
@@ -124,14 +145,18 @@ class LocalAgentBridgeServerTest {
             assertFalse(unauth["ok"]!!.jsonPrimitive.boolean)
             assertTrue(unauth["error"]!!.jsonPrimitive.content.contains("UNAUTHORIZED"))
 
-            // 2. Valid token lists live paired devices
+            // 2. Valid token lists live paired devices + pairing QR
             val devicesResp = rpc(token, "ec0_list_devices")
             assertTrue(devicesResp["ok"]!!.jsonPrimitive.boolean)
             val paired = devicesResp["data"]!!.jsonObject["pairedDevices"]!!.jsonArray
             assertEquals(1, paired.size)
             assertEquals("Pixel 9 Pro", paired[0].jsonObject["alias"]!!.jsonPrimitive.content)
 
-            // 3. Standard tier allows clipboard push + focus mode sync
+            val qrResp = rpc(token, "ec0_get_pairing_qr")
+            assertTrue(qrResp["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(qrResp["data"]!!.jsonObject["pairingUri"]!!.jsonPrimitive.content.startsWith("ec0://pair"))
+
+            // 3. Standard tier allows clipboard push, focus mode, sidecar, universal control, capture & audio
             val clipResp = rpc(token, "ec0_send_clipboard", buildJsonObject { put("text", "synced via mcp") })
             assertTrue(clipResp["ok"]!!.jsonPrimitive.boolean)
             assertEquals("synced via mcp", copiedClipboard.get())
@@ -139,6 +164,22 @@ class LocalAgentBridgeServerTest {
             val focusResp = rpc(token, "ec0_set_focus_mode", buildJsonObject { put("mode", "work") })
             assertTrue(focusResp["ok"]!!.jsonPrimitive.boolean)
             assertEquals("work", fakeBridge.focusMode.value)
+
+            val sidecarResp = rpc(token, "ec0_sidecar_control", buildJsonObject { put("action", "start") })
+            assertTrue(sidecarResp["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(fakeBridge.sidecarActive.value)
+
+            val ucResp = rpc(token, "ec0_universal_control", buildJsonObject { put("edge", "right") })
+            assertTrue(ucResp["ok"]!!.jsonPrimitive.boolean)
+            assertEquals("right", fakeBridge.settings.value.universalControlEdge)
+
+            val capResp = rpc(token, "ec0_capture_from_phone", buildJsonObject { put("mode", "document_scan") })
+            assertTrue(capResp["ok"]!!.jsonPrimitive.boolean)
+            assertEquals("document_scan", fakeBridge.lastCaptureMode.get())
+
+            val audResp = rpc(token, "ec0_audio_control", buildJsonObject { put("action", "toggle_phone_audio") })
+            assertTrue(audResp["ok"]!!.jsonPrimitive.boolean)
+            assertEquals("phone_audio", fakeBridge.audioToggles.get())
 
             // 4. Blocks unsafe javascript: URL and path traversal
             val badUrl = rpc(token, "ec0_handoff_url", buildJsonObject { put("url", "javascript:alert(1)") })

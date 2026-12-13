@@ -95,6 +95,7 @@ pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
     match tool_name {
         // Read-only inspection tools
         "ec0_get_status"
+        | "ec0_get_pairing_qr"
         | "ec0_list_devices"
         | "ec0_get_clipboard"
         | "ec0_list_notifications"
@@ -115,6 +116,10 @@ pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
         | "ec0_ring_device"
         | "ec0_camera_control"
         | "ec0_screen_mirror_control"
+        | "ec0_sidecar_control"
+        | "ec0_universal_control"
+        | "ec0_capture_from_phone"
+        | "ec0_audio_control"
         | "ec0_rotate_session_keys" => Some(Standard),
 
         // High-impact automation actions requiring explicit opt-in
@@ -133,10 +138,21 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "ec0_get_status",
-            "description": "Get live status of the ec0 continuity engine: active transport, connected device count, security suite, focus mode, mirror/camera state, and current AI permission tier.",
+            "description": "Get live status of the ec0 continuity engine: active transport, connected device count, security suite, focus mode, mirror/sidecar/universal-control/camera state, and current AI permission tier.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_get_pairing_qr",
+            "description": "Retrieve (or rotate) the single-use encrypted ec0://pair?... QR URI for pairing a phone or tablet without needing the desktop GUI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "refresh": { "type": "boolean", "default": false, "description": "Rotate a fresh single-use pairing nonce before returning." }
+                },
                 "additionalProperties": false
             }
         },
@@ -373,6 +389,53 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "action": { "type": "string", "enum": ["start", "stop", "screenshot"] },
                     "device_id": { "type": "string", "description": "Optional target paired device_id." }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_sidecar_control",
+            "description": "Start, stop, or toggle Extended Sidecar wireless secondary display on the paired phone/tablet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "stop", "toggle"] }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_universal_control",
+            "description": "Configure Universal Control screen-edge cursor handoff ('off', 'left', 'right', 'top', 'bottom') or immediately return the cursor back to the laptop.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge": { "type": "string", "enum": ["off", "left", "right", "top", "bottom"] },
+                    "return_cursor": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_capture_from_phone",
+            "description": "Trigger Continuity Capture ('Insert from Phone') to capture a photo, document scan, or sketch directly into the desktop clipboard.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["photo", "document_scan", "sketch"], "default": "photo" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_audio_control",
+            "description": "Toggle Phone-to-PC audio sink streaming or full-duplex call audio handoff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["toggle_phone_audio", "toggle_call_audio"] }
                 },
                 "required": ["action"],
                 "additionalProperties": false

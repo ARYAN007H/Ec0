@@ -785,10 +785,11 @@ class Ec0EngineNode(
         peerDeviceId: String,
         item: ClipboardItem,
         timestampMs: Long = clockMs(),
+        forcePush: Boolean = false,
     ): ClipboardPushOutcome {
         val session = activeSessionFor(peerDeviceId)
         if (session != null) {
-            return clipboardService.pushLocalClipboard(item, session, timestampMs)
+            return clipboardService.pushLocalClipboard(item, session, timestampMs, forcePush = forcePush)
         }
         // Offline outbox queuing for inline items
         return clipboardService.pushLocalClipboard(
@@ -808,6 +809,8 @@ class Ec0EngineNode(
                 )
                 outboxQueue.enqueue(peerDeviceId, signed, timestampMs)
             },
+            peerKey = peerDeviceId.lowercase(),
+            forcePush = forcePush,
         )
     }
 

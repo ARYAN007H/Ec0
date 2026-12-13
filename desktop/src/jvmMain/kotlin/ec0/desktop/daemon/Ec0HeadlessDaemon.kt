@@ -28,9 +28,12 @@ object Ec0HeadlessDaemon {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val shutdownLatch = CountDownLatch(1)
         var hub: ContinuityHubController? = null
+        var appState: ec0.desktop.state.AppState? = null
+        var bridge: ec0.desktop.ui.DesktopBridge? = null
 
         Runtime.getRuntime().addShutdownHook(
             Thread({
+                runCatching { bridge?.closeAgentBridge() }
                 runCatching { hub?.close() }
                 scope.cancel()
                 shutdownLatch.countDown()
@@ -38,14 +41,27 @@ object Ec0HeadlessDaemon {
         )
 
         try {
+            val state = ec0.desktop.state.AppState(scope = scope)
+            appState = state
             hub = ContinuityHubController(scope = scope)
             hub.start(startMdns = true)
+            val headlessBridge = ec0.desktop.ui.DesktopBridge(
+                appState = state,
+                hub = hub,
+                uiScope = scope,
+            )
+            bridge = headlessBridge
             watchdog.recordHealthyStart()
+            val mcpStatus = headlessBridge.mcpBridgeStatus.value
             println("ec0d headless continuity daemon started (port ${hub.node.boundServerPort})")
+            if (mcpStatus.running) {
+                println("ec0d MCP loopback bridge listening on 127.0.0.1:${mcpStatus.port} (${mcpStatus.bridgeFilePath})")
+            }
             shutdownLatch.await()
         } catch (t: Throwable) {
             val backoff = watchdog.recordFailure()
             System.err.println("ec0d fatal error (backoff=${backoff}ms): ${t.message}")
+            runCatching { bridge?.closeAgentBridge() }
             runCatching { hub?.close() }
             scope.cancel()
             throw t

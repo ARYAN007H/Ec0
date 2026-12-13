@@ -175,41 +175,61 @@ internal class HardwareH264Encoder(
     private fun configure(width: Int, height: Int): Boolean {
         releaseCodec()
         val cfg = HardwareH264Config.forProfile(width, height, fps)
-        return runCatching {
+
+        fun tryConfigure(strictLowLatency: Boolean): MediaCodec {
             val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, cfg.width, cfg.height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrateBps)
-                setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.iFrameIntervalSec)
-                setInteger(
-                    MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
-                )
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+            try {
+                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, cfg.width, cfg.height).apply {
+                    setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                    )
+                    setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrateBps)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.iFrameIntervalSec)
+                    if (strictLowLatency) {
+                        setInteger(
+                            MediaFormat.KEY_BITRATE_MODE,
+                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                        )
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            setInteger(MediaFormat.KEY_LATENCY, 0)
+                        }
+                    }
                 }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    setInteger(MediaFormat.KEY_LATENCY, 0)
-                }
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                encoder.start()
+                return encoder
+            } catch (e: Exception) {
+                runCatching { encoder.release() }
+                throw e
             }
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
-            codec = encoder
-            configuredWidth = cfg.width
-            configuredHeight = cfg.height
-            spsPpsHeader = null
-            frameIndex = 0L
-            true
-        }.getOrElse {
-            android.util.Log.w("ec0.camera", "Hardware H.264 encoder unavailable (${cfg.width}x${cfg.height}): ${it.message}")
-            releaseCodec()
-            false
         }
+
+        val encoder = runCatching { tryConfigure(strictLowLatency = true) }
+            .recoverCatching { firstErr ->
+                android.util.Log.w(
+                    "ec0.camera",
+                    "Retrying H.264 encoder without CBR/latency flags (${cfg.width}x${cfg.height}): ${firstErr.message}",
+                )
+                tryConfigure(strictLowLatency = false)
+            }
+            .getOrElse {
+                android.util.Log.w("ec0.camera", "Hardware H.264 encoder unavailable (${cfg.width}x${cfg.height}): ${it.message}")
+                releaseCodec()
+                return false
+            }
+
+        codec = encoder
+        configuredWidth = cfg.width
+        configuredHeight = cfg.height
+        spsPpsHeader = null
+        frameIndex = 0L
+        return true
     }
 
     /**

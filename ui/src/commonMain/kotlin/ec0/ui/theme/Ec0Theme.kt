@@ -143,8 +143,9 @@ enum class Ec0Seed(val id: String, val label: String, val swatch: Color) {
 
     companion object {
         fun fromId(id: String?): Ec0Seed = when (id?.lowercase()) {
-            null, "", "blueprint", "daylight", "architectural" -> ARCHITECTURAL
-            else -> entries.firstOrNull { it.id == id.lowercase() } ?: ARCHITECTURAL
+            null, "", "studio" -> STUDIO
+            "blueprint", "daylight", "architectural" -> ARCHITECTURAL
+            else -> entries.firstOrNull { it.id == id.lowercase() } ?: STUDIO
         }
     }
 }
@@ -417,7 +418,7 @@ private val Ec0ShapeScale = Shapes(
 @Composable
 fun Ec0Theme(
     dark: Boolean,
-    seed: Ec0Seed = Ec0Seed.ARCHITECTURAL,
+    seed: Ec0Seed = Ec0Seed.STUDIO,
     dynamicColorScheme: ColorScheme? = null,
     content: @Composable () -> Unit,
 ) {

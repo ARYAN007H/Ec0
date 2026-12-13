@@ -141,6 +141,8 @@ fun MirrorViewportOverlay(
                 }
 
                 // Interactive Phone Frame Surface
+                val contentW = bitmap?.width ?: 0
+                val contentH = bitmap?.height ?: 0
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -148,16 +150,20 @@ fun MirrorViewportOverlay(
                         .clip(Ec0Shapes.tile)
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .onSizeChanged { viewportSize = it }
-                        .pointerInput(Unit) {
+                        .pointerInput(contentW, contentH) {
                             detectTapGestures { pos ->
-                                val w = viewportSize.width.coerceAtLeast(1)
-                                val h = viewportSize.height.coerceAtLeast(1)
-                                val xP = ((pos.x / w) * 1000f).toInt().coerceIn(0, 1000)
-                                val yP = ((pos.y / h) * 1000f).toInt().coerceIn(0, 1000)
-                                bridge.sendPhoneTouch("tap", xP, yP, xP, yP, 50, null)
+                                val mapped = mapPointToFittedPermille(
+                                    pointX = pos.x,
+                                    pointY = pos.y,
+                                    viewportWidth = viewportSize.width,
+                                    viewportHeight = viewportSize.height,
+                                    contentWidth = contentW,
+                                    contentHeight = contentH,
+                                ) ?: return@detectTapGestures
+                                bridge.sendPhoneTouch("tap", mapped.first, mapped.second, mapped.first, mapped.second, 50, null)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(contentW, contentH) {
                             detectDragGestures(
                                 onDragStart = { start ->
                                     dragStart = start
@@ -167,13 +173,25 @@ fun MirrorViewportOverlay(
                                     dragEnd = change.position
                                 },
                                 onDragEnd = {
-                                    val w = viewportSize.width.coerceAtLeast(1)
-                                    val h = viewportSize.height.coerceAtLeast(1)
-                                    val sx = ((dragStart.x / w) * 1000f).toInt().coerceIn(0, 1000)
-                                    val sy = ((dragStart.y / h) * 1000f).toInt().coerceIn(0, 1000)
-                                    val ex = ((dragEnd.x / w) * 1000f).toInt().coerceIn(0, 1000)
-                                    val ey = ((dragEnd.y / h) * 1000f).toInt().coerceIn(0, 1000)
-                                    bridge.sendPhoneTouch("swipe", sx, sy, ex, ey, 180, null)
+                                    val s = mapPointToFittedPermille(
+                                        pointX = dragStart.x,
+                                        pointY = dragStart.y,
+                                        viewportWidth = viewportSize.width,
+                                        viewportHeight = viewportSize.height,
+                                        contentWidth = contentW,
+                                        contentHeight = contentH,
+                                        clampOutside = true,
+                                    ) ?: return@detectDragGestures
+                                    val e = mapPointToFittedPermille(
+                                        pointX = dragEnd.x,
+                                        pointY = dragEnd.y,
+                                        viewportWidth = viewportSize.width,
+                                        viewportHeight = viewportSize.height,
+                                        contentWidth = contentW,
+                                        contentHeight = contentH,
+                                        clampOutside = true,
+                                    ) ?: return@detectDragGestures
+                                    bridge.sendPhoneTouch("swipe", s.first, s.second, e.first, e.second, 180, null)
                                 },
                             )
                         },
@@ -265,4 +283,48 @@ fun MirrorViewportOverlay(
             }
         }
     }
+}
+
+/**
+ * Maps a pointer coordinate inside a [ContentScale.Fit] viewport box into normalized
+ * `0..1000` permille coordinates of the underlying mirrored phone frame, ignoring letterbox bars.
+ * Returns `null` if the click lands inside the letterbox area (unless [clampOutside] is true).
+ */
+internal fun mapPointToFittedPermille(
+    pointX: Float,
+    pointY: Float,
+    viewportWidth: Int,
+    viewportHeight: Int,
+    contentWidth: Int,
+    contentHeight: Int,
+    clampOutside: Boolean = false,
+): Pair<Int, Int>? {
+    if (viewportWidth <= 0 || viewportHeight <= 0) return null
+    val imgLeft: Float
+    val imgTop: Float
+    val imgW: Float
+    val imgH: Float
+    if (contentWidth > 0 && contentHeight > 0) {
+        val scale = minOf(
+            viewportWidth.toFloat() / contentWidth.toFloat(),
+            viewportHeight.toFloat() / contentHeight.toFloat(),
+        )
+        imgW = contentWidth * scale
+        imgH = contentHeight * scale
+        imgLeft = (viewportWidth - imgW) / 2f
+        imgTop = (viewportHeight - imgH) / 2f
+    } else {
+        imgLeft = 0f
+        imgTop = 0f
+        imgW = viewportWidth.toFloat()
+        imgH = viewportHeight.toFloat()
+    }
+    if (!clampOutside) {
+        if (pointX < imgLeft || pointX > imgLeft + imgW || pointY < imgTop || pointY > imgTop + imgH) {
+            return null
+        }
+    }
+    val xP = (((pointX - imgLeft) / imgW.coerceAtLeast(1f)) * 1000f).toInt().coerceIn(0, 1000)
+    val yP = (((pointY - imgTop) / imgH.coerceAtLeast(1f)) * 1000f).toInt().coerceIn(0, 1000)
+    return xP to yP
 }

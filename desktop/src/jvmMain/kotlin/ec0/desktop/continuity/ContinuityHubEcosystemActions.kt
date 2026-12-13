@@ -165,6 +165,24 @@ internal fun ContinuityHubController.requestPhoneCaptureImpl(mode: String, autoP
     }
 }
 
+internal fun ContinuityHubController.resolveRoutedLocalIpForPeer(peerIp: String?): String {
+    if (!peerIp.isNullOrBlank()) {
+        runCatching {
+            java.net.DatagramSocket().use { sock ->
+                sock.connect(java.net.InetAddress.getByName(peerIp), 9)
+                val addr = sock.localAddress?.hostAddress
+                if (!addr.isNullOrBlank() && !addr.startsWith("127.") && addr != "0.0.0.0") {
+                    return addr
+                }
+            }
+        }
+    }
+    val all = ec0.core.engine.discovery.MulticastMdnsTransport.detectLocalIpv4Addresses()
+    return all.firstOrNull { ip ->
+        !ip.startsWith("127.") && !ip.startsWith("172.17.") && !ip.startsWith("172.18.") && !ip.startsWith("100.")
+    } ?: all.firstOrNull { !it.startsWith("127.") } ?: "127.0.0.1"
+}
+
 internal fun ContinuityHubController.toggleSidecarDisplayImpl(width: Int, height: Int, fps: Int) {
     scope.launch(Dispatchers.IO) {
         val session = activeSessionOrNull()
@@ -176,14 +194,33 @@ internal fun ContinuityHubController.toggleSidecarDisplayImpl(width: Int, height
                 _statusBanner.value = "Connect your paired Android tablet/phone first to start Sidecar"
                 return@launch
             }
+            val peerHost = session.peerRemoteIp
+                ?: node.discoveredPeers.value
+                    .firstOrNull { it.deviceId.equals(session.peerDeviceId, ignoreCase = true) }
+                    ?.addresses?.firstOrNull()
+            val localHost = resolveRoutedLocalIpForPeer(peerHost)
+            val tokenBytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+            val tokenHex = tokenBytes.joinToString("") { "%02x".format(it) }
             val state = node.sidecarDisplayService.startSidecar(
-                cmd = SidecarStartCommand(width = width, height = height, fps = fps),
+                cmd = SidecarStartCommand(
+                    width = width,
+                    height = height,
+                    fps = fps,
+                    streamHost = localHost,
+                    streamTokenHex = tokenHex,
+                ),
                 session = session,
+                launchEncoder = true,
             )
             _statusBanner.value = if (state.active) {
-                "Sidecar second display active (${width}x${height}@${fps}fps)"
+                val modeTag = when (state.virtualDisplayMode) {
+                    "extended-hyprland" -> "Extended virtual display"
+                    "desktop-capture" -> "Desktop display stream"
+                    else -> "Second display"
+                }
+                "Sidecar $modeTag active (${width}x${height}@${fps}fps on $localHost:${state.streamPort})"
             } else {
-                "Sidecar requires ffmpeg + connected Android tablet/phone"
+                "Sidecar failed: ${state.errorDetail ?: "install ffmpeg + connect Android device"}"
             }
         }
     }

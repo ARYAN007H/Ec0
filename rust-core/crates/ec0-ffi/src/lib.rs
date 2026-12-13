@@ -4,7 +4,7 @@
 //! Target Kotlin class: `ec0.core.engine.nativebridge.RustCoreBridge`
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::ptr;
 use zeroize::Zeroize;
@@ -425,4 +425,54 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeX2
     };
     shared.zeroize();
     res
+}
+
+/// Zero-allocation Annex-B H.264/HEVC keyframe & parameter-set detector.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeIsAnnexBKeyOrConfig<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data_arr: JByteArray<'local>,
+) -> jboolean {
+    let Ok(data) = env.convert_byte_array(&data_arr) else {
+        return JNI_FALSE;
+    };
+    if ec0_protocol::is_annexb_key_or_config(&data) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Finds the first complete JPEG (`FF D8 .. FF D9`) frame bounds packed into a `jlong`:
+/// `(start << 32) | (end & 0xFFFFFFFF)`, or `-1` if no complete frame is present.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeFindJpegFrameBounds<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data_arr: JByteArray<'local>,
+) -> jlong {
+    let Ok(data) = env.convert_byte_array(&data_arr) else {
+        return -1;
+    };
+    match ec0_protocol::find_jpeg_frame_bounds(&data) {
+        Some((start, end)) => ((start as jlong) << 32) | ((end as jlong) & 0xFFFF_FFFF),
+        None => -1,
+    }
+}
+
+/// Returns the opposite Universal Control screen edge (0=LEFT, 1=RIGHT, 2=TOP, 3=BOTTOM).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeUniversalControlOppositeEdge<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    edge_ordinal: jint,
+) -> jint {
+    ec0_protocol::universal_control_opposite_edge(edge_ordinal.clamp(0, 3) as u8) as jint
 }

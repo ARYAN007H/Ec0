@@ -283,6 +283,52 @@ pub fn enforce_tool_policy(
                 )));
             }
         }
+        "ec0_sidecar_control" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(action, "start" | "stop" | "toggle") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid sidecar action '{}'",
+                    action
+                )));
+            }
+        }
+        "ec0_universal_control" => {
+            if let Some(edge) = params.get("edge").and_then(Value::as_str) {
+                if !matches!(edge, "off" | "left" | "right" | "top" | "bottom") {
+                    return Err(BridgeError::InvalidArgument(format!(
+                        "Invalid universal control edge '{}'",
+                        edge
+                    )));
+                }
+            }
+        }
+        "ec0_capture_from_phone" => {
+            let mode = params
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("photo");
+            if !matches!(mode, "photo" | "document_scan" | "sketch") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid capture mode '{}'",
+                    mode
+                )));
+            }
+        }
+        "ec0_audio_control" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(action, "toggle_phone_audio" | "toggle_call_audio") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid audio control action '{}'",
+                    action
+                )));
+            }
+        }
         _ => {}
     }
 

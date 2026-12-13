@@ -273,6 +273,7 @@ class HandoffAndProximityService(
      * `CMD_FIND_MY_RING` commands trigger the device ringtone / siren.
      */
     var onFindMyRingRequested: (FindMyRingCommand) -> Unit = {},
+    var onHandoffOpenHandler: ((HandoffOpenCommand) -> Unit)? = null,
 ) {
     private val _remoteHandoffActivity = MutableStateFlow<HandoffActivityInfo?>(null)
     val remoteHandoffActivity: StateFlow<HandoffActivityInfo?> = _remoteHandoffActivity.asStateFlow()
@@ -373,9 +374,24 @@ class HandoffAndProximityService(
             }
             HandoffProtocol.CMD_HANDOFF_OPEN -> {
                 val cmd = HandoffOpenCommand.fromJsonObject(body)
-                onHandoffOpenRequested(cmd)
-                runCatching {
-                    launcher.runBlockingCommand(buildXdgOpenCommand(cmd.url), timeoutMs = 3_000L)
+                val safeUrl = runCatching { HandoffProtocol.validateSafeHandoffUrl(cmd.url) }.getOrNull() ?: return false
+                _remoteHandoffActivity.value = HandoffActivityInfo(
+                    activityId = "handoff-${envelope.seq}",
+                    title = cmd.title,
+                    url = safeUrl,
+                    sourceApp = "Handoff",
+                    scrollPermille = cmd.scrollPermille,
+                    timestampMs = envelope.timestamp,
+                )
+                val safeCmd = cmd.copy(url = safeUrl)
+                onHandoffOpenRequested(safeCmd)
+                val customHandler = onHandoffOpenHandler
+                if (customHandler != null) {
+                    customHandler(safeCmd)
+                } else {
+                    runCatching {
+                        launcher.runBlockingCommand(buildXdgOpenCommand(safeUrl), timeoutMs = 3_000L)
+                    }
                 }
                 true
             }

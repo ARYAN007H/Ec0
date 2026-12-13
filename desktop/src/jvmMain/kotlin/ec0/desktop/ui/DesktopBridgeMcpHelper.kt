@@ -53,14 +53,10 @@ internal fun DesktopBridge.setupV4l2LoopbackImpl() {
 
 internal fun DesktopBridge.createAgentBridgeServerImpl(): LocalAgentBridgeServer? {
     val h = hubRef ?: return null
+    val envTier = System.getenv("EC0_MCP_TIER")?.takeIf { it.isNotBlank() }
     return LocalAgentBridgeServer(
         uiBridge = this,
-        pushClipboardText = { text ->
-            runCatching {
-                val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
-                cb.setContents(java.awt.datatransfer.StringSelection(text), null)
-            }.isSuccess
-        },
+        pushClipboardText = { text -> h.pushClipboardTextDirect(text) },
         reconnectDevices = { targetId ->
             val targets = if (targetId.isNullOrBlank() || targetId.equals("all", ignoreCase = true)) {
                 h.pinnedPeers.value.map { it.deviceId }
@@ -74,7 +70,7 @@ internal fun DesktopBridge.createAgentBridgeServerImpl(): LocalAgentBridgeServer
             }
             targets.size
         },
-        initialTier = AgentPermissionTier.parse(settings.value.mcpPermissionTier),
+        initialTier = AgentPermissionTier.parse(envTier ?: settings.value.mcpPermissionTier),
     ).also { srv ->
         if (settings.value.mcpBridgeEnabled) {
             runCatching { srv.start() }

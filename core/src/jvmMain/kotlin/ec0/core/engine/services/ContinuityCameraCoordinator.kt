@@ -314,7 +314,9 @@ class ContinuityCameraCoordinator(
                     streamToken = streamToken,
                     v4l2DevicePath = v4l2DevicePath,
                     codec = codec,
+                    resolution = resolution,
                     fps = fps,
+                    audio = audio,
                     frontCamera = frontCamera,
                 )
             } else {
@@ -353,7 +355,9 @@ class ContinuityCameraCoordinator(
         streamToken: String,
         v4l2DevicePath: String,
         codec: String,
+        resolution: String,
         fps: Int,
+        audio: Boolean,
         frontCamera: Boolean,
     ): CameraStatusInfo {
         val receiver = camDroidReceiverFactory()
@@ -363,6 +367,8 @@ class ContinuityCameraCoordinator(
             streamToken = streamToken,
             requestedFps = fps,
             requestedCodec = codec,
+            requestedResolution = resolution,
+            requestedAudio = audio,
         )
         if (snapshot.state != CamDroidReceiverState.STREAMING) {
             runCatching { receiver.close() }
@@ -390,9 +396,9 @@ class ContinuityCameraCoordinator(
                 port = port,
                 v4l2DevicePath = v4l2DevicePath,
                 codec = config?.codec ?: "mjpeg",
-                resolution = config?.let { "${it.width}x${it.height}" } ?: "640x480",
+                resolution = config?.let { "${it.width}x${it.height}" } ?: resolution,
                 fps = config?.fps ?: fps,
-                audioEnabled = false,
+                audioEnabled = audio,
                 frontCamera = frontCamera,
             ),
         )

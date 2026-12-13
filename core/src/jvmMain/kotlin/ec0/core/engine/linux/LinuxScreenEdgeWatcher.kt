@@ -20,6 +20,7 @@ import ec0.core.engine.services.UniversalControlService
 import ec0.core.engine.transport.Ec0Session
 import java.awt.GraphicsEnvironment
 import java.awt.MouseInfo
+import java.awt.Robot
 import java.io.Closeable
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -42,6 +43,7 @@ class LinuxScreenEdgeWatcher(
     private val pointerSampler: () -> ScreenPointerSample? = { defaultPointerSample() },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val pollIntervalMs: Long = 16L,
+    private val pointerWarper: ((x: Int, y: Int) -> Boolean)? = { x, y -> defaultPointerWarp(x, y) },
 ) : Closeable {
 
     private val running = AtomicBoolean(false)
@@ -49,6 +51,18 @@ class LinuxScreenEdgeWatcher(
     private var scheduler: ScheduledExecutorService? = null
     private var lastX: Int? = null
     private var lastY: Int? = null
+
+    // Anchor-warp state (active on real desktops where pointerWarper succeeds).
+    private var warpCaptureActive: Boolean = false
+    private var anchorX: Int = 0
+    private var anchorY: Int = 0
+    private var lastScreenWidth: Int = 1920
+    private var lastScreenHeight: Int = 1080
+    private var entryReturnX: Int = 0
+    private var entryReturnY: Int = 0
+    private var virtualRemoteX: Float = 0f
+    private var virtualRemoteY: Float = 0f
+    private var virtualRemoteEdge: ScreenEdge = ScreenEdge.LEFT
 
     val currentEdge: ScreenEdge?
         get() = enabledEdge.get()
@@ -77,12 +91,60 @@ class LinuxScreenEdgeWatcher(
         if (universalControlService.activeRemotePeerId.value != null) {
             val cmd = universalControlService.returnCursorToLocal(
                 session = peer?.second,
+                positionPermille = computeReturnPermille(),
                 nowMs = clockMs(),
             )
+            restoreLocalCursorOnReturn(cmd.positionPermille)
             onHandoffChanged(cmd)
         }
+        clearTrackingState()
+    }
+
+    /**
+     * Called when the remote phone explicitly hands the cursor back (`ACTION_LEAVE`)
+     * after the user pushes back across the phone's entry edge.
+     */
+    fun onRemoteReturnedToLocal(command: CursorHandoffCommand) {
+        if (command.action != CursorHandoffCommand.ACTION_LEAVE) return
+        restoreLocalCursorOnReturn(command.positionPermille)
+        clearTrackingState()
+        onHandoffChanged(command)
+    }
+
+    private fun clearTrackingState() {
         lastX = null
         lastY = null
+        warpCaptureActive = false
+    }
+
+    private fun computeReturnPermille(): Int {
+        val edge = enabledEdge.get() ?: ScreenEdge.RIGHT
+        return when (edge) {
+            ScreenEdge.LEFT, ScreenEdge.RIGHT ->
+                ((virtualRemoteY / VIRTUAL_REMOTE_HEIGHT) * 1000f).toInt().coerceIn(0, 1000)
+            ScreenEdge.TOP, ScreenEdge.BOTTOM ->
+                ((virtualRemoteX / VIRTUAL_REMOTE_WIDTH) * 1000f).toInt().coerceIn(0, 1000)
+        }
+    }
+
+    private fun restoreLocalCursorOnReturn(positionPermille: Int) {
+        if (!warpCaptureActive) return
+        val edge = enabledEdge.get() ?: return
+        val ratio = positionPermille.coerceIn(0, 1000) / 1000f
+        val w = lastScreenWidth.coerceAtLeast(100)
+        val h = lastScreenHeight.coerceAtLeast(100)
+        val margin = 36
+        val targetX = when (edge) {
+            ScreenEdge.LEFT -> margin.coerceAtMost(w - 1)
+            ScreenEdge.RIGHT -> (w - 1 - margin).coerceAtLeast(0)
+            ScreenEdge.TOP, ScreenEdge.BOTTOM -> (ratio * (w - 1)).toInt().coerceIn(margin, (w - 1 - margin).coerceAtLeast(margin))
+        }
+        val targetY = when (edge) {
+            ScreenEdge.TOP -> margin.coerceAtMost(h - 1)
+            ScreenEdge.BOTTOM -> (h - 1 - margin).coerceAtLeast(0)
+            ScreenEdge.LEFT, ScreenEdge.RIGHT -> (ratio * (h - 1)).toInt().coerceIn(margin, (h - 1 - margin).coerceAtLeast(margin))
+        }
+        runCatching { pointerWarper?.invoke(targetX, targetY) }
     }
 
     /** Single deterministic tick — exposed as `internal` for unit testing without AWT threads. */
@@ -91,13 +153,17 @@ class LinuxScreenEdgeWatcher(
         val peer = activePeerProvider() ?: run {
             if (isRemoteActive) {
                 universalControlService.returnCursorToLocal(session = null, nowMs = clockMs())
+                clearTrackingState()
             }
             return
         }
         val sample = pointerSampler() ?: return
+        lastScreenWidth = sample.screenWidth
+        lastScreenHeight = sample.screenHeight
         val now = clockMs()
 
         if (universalControlService.activeRemotePeerId.value == null) {
+            warpCaptureActive = false
             val entered = universalControlService.evaluateLocalPointerAtEdge(
                 x = sample.x,
                 y = sample.y,
@@ -110,9 +176,79 @@ class LinuxScreenEdgeWatcher(
             if (entered != null) {
                 lastX = sample.x
                 lastY = sample.y
+                entryReturnX = sample.x
+                entryReturnY = sample.y
+                virtualRemoteEdge = entered.edge
+                val ratio = entered.positionPermille.coerceIn(0, 1000) / 1000f
+                when (entered.edge) {
+                    ScreenEdge.LEFT -> {
+                        virtualRemoteX = 8f
+                        virtualRemoteY = ratio * VIRTUAL_REMOTE_HEIGHT
+                    }
+                    ScreenEdge.RIGHT -> {
+                        virtualRemoteX = VIRTUAL_REMOTE_WIDTH - 8f
+                        virtualRemoteY = ratio * VIRTUAL_REMOTE_HEIGHT
+                    }
+                    ScreenEdge.TOP -> {
+                        virtualRemoteX = ratio * VIRTUAL_REMOTE_WIDTH
+                        virtualRemoteY = 8f
+                    }
+                    ScreenEdge.BOTTOM -> {
+                        virtualRemoteX = ratio * VIRTUAL_REMOTE_WIDTH
+                        virtualRemoteY = VIRTUAL_REMOTE_HEIGHT - 8f
+                    }
+                }
+                val cx = (sample.screenWidth / 2).coerceAtLeast(1)
+                val cy = (sample.screenHeight / 2).coerceAtLeast(1)
+                val warped = runCatching { pointerWarper?.invoke(cx, cy) == true }.getOrDefault(false)
+                if (warped) {
+                    warpCaptureActive = true
+                    anchorX = cx
+                    anchorY = cy
+                    lastX = cx
+                    lastY = cy
+                }
                 onHandoffChanged(entered)
             }
+        } else if (warpCaptureActive) {
+            // Anchor-warp mode: measure relative delta from center anchor so the desktop edge
+            // never clamps mouse movement into the phone screen!
+            val rawDx = sample.x - anchorX
+            val rawDy = sample.y - anchorY
+            if (rawDx == 0 && rawDy == 0) return
+
+            val dx = rawDx.coerceIn(-256, 256)
+            val dy = rawDy.coerceIn(-256, 256)
+
+            // Re-center local pointer so subsequent mouse travel never hits desktop borders.
+            runCatching { pointerWarper?.invoke(anchorX, anchorY) }
+
+            val nextX = virtualRemoteX + dx
+            val nextY = virtualRemoteY + dy
+            val crossedBackToDesktop = when (virtualRemoteEdge) {
+                ScreenEdge.LEFT -> nextX < -RETURN_EDGE_OVERSHOOT_PX && dx < 0
+                ScreenEdge.RIGHT -> nextX > VIRTUAL_REMOTE_WIDTH + RETURN_EDGE_OVERSHOOT_PX && dx > 0
+                ScreenEdge.TOP -> nextY < -RETURN_EDGE_OVERSHOOT_PX && dy < 0
+                ScreenEdge.BOTTOM -> nextY > VIRTUAL_REMOTE_HEIGHT + RETURN_EDGE_OVERSHOOT_PX && dy > 0
+            }
+
+            if (crossedBackToDesktop) {
+                val returnPermille = computeReturnPermille()
+                val leftCmd = universalControlService.returnCursorToLocal(
+                    session = peer.second,
+                    positionPermille = returnPermille,
+                    nowMs = now,
+                )
+                restoreLocalCursorOnReturn(returnPermille)
+                clearTrackingState()
+                onHandoffChanged(leftCmd)
+            } else {
+                virtualRemoteX = nextX.coerceIn(0f, VIRTUAL_REMOTE_WIDTH)
+                virtualRemoteY = nextY.coerceIn(0f, VIRTUAL_REMOTE_HEIGHT)
+                onRemotePointerDelta(dx, dy)
+            }
         } else {
+            // Non-warping fallback (headless / Wayland without warp permission).
             val prevX = lastX ?: sample.x
             val prevY = lastY ?: sample.y
             val dx = (sample.x - prevX).coerceIn(-256, 256)
@@ -120,7 +256,6 @@ class LinuxScreenEdgeWatcher(
             lastX = sample.x
             lastY = sample.y
 
-            // If user pulls cursor cleanly back away from the active edge by > 24 px, return local.
             val pulledBack = when (edge) {
                 ScreenEdge.LEFT -> sample.x > 24
                 ScreenEdge.RIGHT -> sample.x < sample.screenWidth - 25
@@ -133,8 +268,7 @@ class LinuxScreenEdgeWatcher(
                     nowMs = now,
                 )
                 onHandoffChanged(leftCmd)
-                lastX = null
-                lastY = null
+                clearTrackingState()
             } else if (dx != 0 || dy != 0) {
                 onRemotePointerDelta(dx, dy)
             }
@@ -167,16 +301,42 @@ class LinuxScreenEdgeWatcher(
     }
 
     companion object {
+        private const val VIRTUAL_REMOTE_WIDTH = 1080f
+        private const val VIRTUAL_REMOTE_HEIGHT = 2400f
+        private const val RETURN_EDGE_OVERSHOOT_PX = 18f
+
         @Volatile
         private var cachedHyprMonitorBounds: Pair<Int, Int>? = null
         @Volatile
         private var cachedHyprMonitorAtMs: Long = 0L
+        @Volatile
+        private var cachedRobot: Robot? = null
 
         fun defaultPointerSample(): ScreenPointerSample? {
             if (!System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) {
                 hyprlandPointerSample()?.let { return it }
             }
             return defaultAwtPointerSample()
+        }
+
+        fun defaultPointerWarp(x: Int, y: Int): Boolean {
+            if (!System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) {
+                val res = runCatching {
+                    SystemBinaryCommandExecutor.execute(
+                        listOf("hyprctl", "dispatch", "movecursor", x.toString(), y.toString()),
+                        timeoutMs = 250L,
+                    )
+                }.getOrNull()
+                if (res != null && res.exitCode == 0) return true
+            }
+            if (GraphicsEnvironment.isHeadless()) return false
+            return runCatching {
+                val pointer = MouseInfo.getPointerInfo() ?: return false
+                val bounds = pointer.device.defaultConfiguration.bounds
+                val robot = cachedRobot ?: Robot().also { cachedRobot = it }
+                robot.mouseMove(bounds.x + x, bounds.y + y)
+                true
+            }.getOrDefault(false)
         }
 
         internal fun parseHyprlandCursorPos(output: String, screenWidth: Int, screenHeight: Int): ScreenPointerSample? {

@@ -155,12 +155,7 @@ internal fun ContinuityHubController.startScreenMirrorImpl(
                     _embeddedMirrorFrame.value = null
                     node.scrcpyCoordinator.startZeroAdbMirrorReceiver(windowTitle = title)
                 }
-                val localHost = MulticastMdnsTransport.detectLocalIpv4Addresses()
-                    .firstOrNull { ip ->
-                        peerIp != null && ip.substringBeforeLast('.') == peerIp.substringBeforeLast('.')
-                    }
-                    ?: MulticastMdnsTransport.detectLocalIpv4Addresses().firstOrNull()
-                    ?: "127.0.0.1"
+                val localHost = resolveRoutedLocalIpForPeer(peerIp)
                 activeSession.sendCmd(
                     cmdType = "mirror_projection_start",
                     cmdBody = buildJsonObject {
@@ -275,9 +270,10 @@ internal fun ContinuityHubController.startContinuityCameraImpl(
         cameraToggleLock.lock()
         try {
             val session = activeSessionOrNull()
-            val camAdvertised = node.peerPresence.value.values.any { beacon ->
-                EngineCapability.CAMERA in beacon.capabilities
-            }
+            val selectedPresence = session?.let { node.peerPresence.value[it.peerDeviceId.lowercase()] }
+            // Check the selected peer's presence beacon; if the peer just connected and hasn't sent a
+            // beacon yet, allow arming rather than falsely blocking a valid camera start.
+            val camAdvertised = selectedPresence == null || EngineCapability.CAMERA in selectedPresence.capabilities
             val preflight = node.cameraCoordinator.streamPreflight(
                 sessionConnected = session != null,
                 phoneCameraAdvertised = camAdvertised,

@@ -335,7 +335,7 @@ internal fun ContinuityHubController.startClipboardWatchLoopImpl() {
     clipboardWatchJob?.cancel()
     clipboardWatchJob = scope.launch(Dispatchers.IO) {
         while (isActive) {
-            delay(1_200L)
+            delay(400L)
             if (_autoSyncClipboard.value) {
                 val changed = clipboardBridge.pollLocalClipboardForChange()
                 if (changed != null) {

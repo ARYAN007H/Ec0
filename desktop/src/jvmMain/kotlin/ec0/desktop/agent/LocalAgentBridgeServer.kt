@@ -233,12 +233,31 @@ class LocalAgentBridgeServer(
                 put("activeDeviceId", uiBridge.selectedPeerDeviceId.value ?: peers.firstOrNull { it.connected }?.deviceId ?: "")
                 put("focusMode", uiBridge.focusMode.value)
                 put("mirrorRunning", uiBridge.mirrorRunning.value)
+                put("sidecarActive", uiBridge.sidecarActive.value)
+                put("universalControlEdge", uiBridge.settings.value.universalControlEdge)
+                put("universalControlActive", uiBridge.universalControlHud.value.active)
                 put("cameraState", uiBridge.cameraStateText.value ?: "idle")
                 put("postQuantumActive", sec.postQuantumActive)
                 put("cipherSuite", sec.cipherSuite)
                 put("rekeyEpoch", sec.rekeyEpoch)
                 put("permissionTier", tierRef.get().wireName)
                 put("powerUserMode", uiBridge.settings.value.powerUserMode)
+            }
+        }
+
+        "ec0_get_pairing_qr" -> {
+            if (uiBridge.pairingQr.value == null || params.bool("refresh") == true) {
+                uiBridge.refreshPairingQr()
+                val deadline = System.currentTimeMillis() + 500L
+                while (uiBridge.pairingQr.value == null && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(15L)
+                }
+            }
+            val qr = uiBridge.pairingQr.value
+            buildJsonObject {
+                put("available", qr != null)
+                put("uri", qr?.uri ?: "")
+                put("pairingUri", qr?.uri ?: "")
             }
         }
 
@@ -329,11 +348,13 @@ class LocalAgentBridgeServer(
             if (target != "all") {
                 resolvePeerId(target)?.let { uiBridge.selectActivePeer(it) }
             }
-            val copied = pushClipboardText(text)
-            uiBridge.pushClipboardNow()
+            val synced = pushClipboardText(text)
+            if (!synced) {
+                uiBridge.pushClipboardNow()
+            }
             buildJsonObject {
                 put("synced", true)
-                put("localClipboardUpdated", copied)
+                put("localClipboardUpdated", synced)
                 put("target", target)
                 put("byteLength", text.toByteArray(Charsets.UTF_8).size)
             }
@@ -400,8 +421,23 @@ class LocalAgentBridgeServer(
 
         "ec0_list_remote_files" -> {
             val remotePath = validateSafeRemotePath(params.str("remote_path") ?: "/")
+            val previous = uiBridge.vfsBrowseState.value
             uiBridge.vfsBrowse(remotePath)
-            val state = uiBridge.vfsBrowseState.value
+            val deadline = System.currentTimeMillis() + 3_000L
+            var state = uiBridge.vfsBrowseState.value
+            while (System.currentTimeMillis() < deadline) {
+                val cur = uiBridge.vfsBrowseState.value
+                if (cur != null && cur !== previous && (cur.path == remotePath || cur.error != null)) {
+                    state = cur
+                    break
+                }
+                if (cur != null && cur.path == remotePath && cur.entries.isNotEmpty()) {
+                    state = cur
+                    break
+                }
+                Thread.sleep(20L)
+                state = uiBridge.vfsBrowseState.value
+            }
             buildJsonObject {
                 put("requestedPath", remotePath)
                 put("currentPath", state?.path ?: remotePath)
@@ -425,11 +461,25 @@ class LocalAgentBridgeServer(
 
         "ec0_read_remote_file" -> {
             val remotePath = validateSafeRemotePath(params.str("remote_path") ?: error("Missing 'remote_path'"))
+            val prevPath = uiBridge.vfsBrowseState.value?.lastDownloadedPath
             uiBridge.vfsDownload(remotePath)
+            val deadline = System.currentTimeMillis() + 5_000L
+            var downloaded = uiBridge.vfsBrowseState.value?.lastDownloadedPath
+            while (System.currentTimeMillis() < deadline) {
+                val cur = uiBridge.vfsBrowseState.value?.lastDownloadedPath
+                if (!cur.isNullOrBlank() && cur != prevPath) {
+                    downloaded = cur
+                    break
+                }
+                if (uiBridge.vfsBrowseState.value?.error != null) break
+                Thread.sleep(25L)
+                downloaded = uiBridge.vfsBrowseState.value?.lastDownloadedPath
+            }
             buildJsonObject {
                 put("downloadStarted", true)
                 put("remotePath", remotePath)
-                put("lastDownloadedPath", uiBridge.vfsBrowseState.value?.lastDownloadedPath ?: "")
+                put("lastDownloadedPath", downloaded ?: "")
+                uiBridge.vfsBrowseState.value?.error?.let { put("error", it) }
             }
         }
 
@@ -575,7 +625,7 @@ class LocalAgentBridgeServer(
             val mirrorAction = params.str("action") ?: error("Missing 'action'")
             val target = params.str("device_id") ?: uiBridge.selectedPeerDeviceId.value ?: ""
             when (mirrorAction) {
-                "start" -> uiBridge.startMirrorFor(target)
+                "start" -> if (target.isNotBlank()) uiBridge.startMirrorFor(target) else uiBridge.startScreenMirror()
                 "stop" -> uiBridge.stopScreenMirror()
                 "screenshot" -> uiBridge.saveMirrorScreenshot()
                 else -> error("Invalid mirror action '$mirrorAction'")
@@ -583,6 +633,66 @@ class LocalAgentBridgeServer(
             buildJsonObject {
                 put("action", mirrorAction)
                 put("mirrorRunning", uiBridge.mirrorRunning.value)
+            }
+        }
+
+        "ec0_sidecar_control" -> {
+            val sidecarAction = params.str("action") ?: error("Missing 'action'")
+            val currentlyActive = uiBridge.sidecarActive.value
+            when (sidecarAction) {
+                "start" -> if (!currentlyActive) uiBridge.toggleSidecarDisplay()
+                "stop" -> if (currentlyActive) uiBridge.toggleSidecarDisplay()
+                "toggle" -> uiBridge.toggleSidecarDisplay()
+                else -> error("Invalid sidecar action '$sidecarAction'")
+            }
+            buildJsonObject {
+                put("action", sidecarAction)
+                put("sidecarActive", uiBridge.sidecarActive.value)
+            }
+        }
+
+        "ec0_universal_control" -> {
+            val edge = params.str("edge")?.lowercase()
+            val returnCursor = params.bool("return_cursor") == true
+            if (edge != null) {
+                require(edge in setOf("off", "left", "right", "top", "bottom")) {
+                    "Invalid Universal Control edge '$edge'"
+                }
+                uiBridge.setUniversalControlEdge(edge)
+            }
+            if (returnCursor) {
+                uiBridge.returnUniversalControlCursor()
+            }
+            buildJsonObject {
+                put("edge", uiBridge.settings.value.universalControlEdge)
+                put("active", uiBridge.universalControlHud.value.active)
+                put("returnedCursor", returnCursor)
+            }
+        }
+
+        "ec0_capture_from_phone" -> {
+            val mode = params.str("mode")?.lowercase() ?: "photo"
+            require(mode in setOf("photo", "document_scan", "sketch")) {
+                "Invalid capture mode '$mode'"
+            }
+            uiBridge.requestPhoneCapture(mode)
+            buildJsonObject {
+                put("requested", true)
+                put("mode", mode)
+            }
+        }
+
+        "ec0_audio_control" -> {
+            val audioAction = params.str("action")?.lowercase() ?: error("Missing 'action'")
+            when (audioAction) {
+                "toggle_phone_audio" -> uiBridge.togglePhoneAudioSink()
+                "toggle_call_audio" -> uiBridge.toggleCallAudioHandoff()
+                else -> error("Invalid audio action '$audioAction'")
+            }
+            buildJsonObject {
+                put("action", audioAction)
+                put("audioSinkActive", uiBridge.audioSinkActive.value)
+                put("callAudioOnPc", uiBridge.callAudioOnPc.value)
             }
         }
 
@@ -662,6 +772,7 @@ class LocalAgentBridgeServer(
         val TOOL_REQUIRED_TIERS: Map<String, AgentPermissionTier> = mapOf(
             // Read-only
             "ec0_get_status" to AgentPermissionTier.READ_ONLY,
+            "ec0_get_pairing_qr" to AgentPermissionTier.READ_ONLY,
             "ec0_list_devices" to AgentPermissionTier.READ_ONLY,
             "ec0_get_clipboard" to AgentPermissionTier.READ_ONLY,
             "ec0_list_notifications" to AgentPermissionTier.READ_ONLY,
@@ -681,6 +792,10 @@ class LocalAgentBridgeServer(
             "ec0_ring_device" to AgentPermissionTier.STANDARD,
             "ec0_camera_control" to AgentPermissionTier.STANDARD,
             "ec0_screen_mirror_control" to AgentPermissionTier.STANDARD,
+            "ec0_sidecar_control" to AgentPermissionTier.STANDARD,
+            "ec0_universal_control" to AgentPermissionTier.STANDARD,
+            "ec0_capture_from_phone" to AgentPermissionTier.STANDARD,
+            "ec0_audio_control" to AgentPermissionTier.STANDARD,
             "ec0_rotate_session_keys" to AgentPermissionTier.STANDARD,
             // Full Control
             "ec0_remote_input" to AgentPermissionTier.FULL_CONTROL,
@@ -691,6 +806,8 @@ class LocalAgentBridgeServer(
         )
 
         fun defaultDescriptorFile(): File {
+            val envOverride = System.getenv("EC0_AGENT_BRIDGE_FILE")?.trim()?.takeIf { it.isNotEmpty() }
+            if (envOverride != null) return File(envOverride)
             val xdg = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
             val base = if (xdg != null) File(xdg) else File(System.getProperty("user.home", "."), ".config")
             return File(File(base, "ec0"), "agent-bridge.json")

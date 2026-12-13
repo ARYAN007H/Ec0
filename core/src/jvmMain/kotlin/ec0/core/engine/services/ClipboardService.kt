@@ -47,6 +47,7 @@ class ClipboardService(
 ) {
     private val streamIdCounter = AtomicInteger(10_000)
     private val recentAppliedRemoteHashes = ConcurrentHashMap<String, Long>()
+    private val lastSentShaByPeer = ConcurrentHashMap<String, String>()
 
     @Volatile
     var lastAppliedRemoteSha256: String? = null
@@ -73,6 +74,7 @@ class ClipboardService(
         item: ClipboardItem,
         session: Ec0Session,
         timestampMs: Long = System.currentTimeMillis(),
+        forcePush: Boolean = false,
     ): ClipboardPushOutcome = pushLocalClipboard(
         item = item,
         sendControl = { payloadJson ->
@@ -84,6 +86,8 @@ class ClipboardService(
             )
         },
         sendChunk = { chunk -> session.sendBulkChunk(chunk) },
+        peerKey = session.peerDeviceId.lowercase(),
+        forcePush = forcePush,
     )
 
     /**
@@ -93,6 +97,8 @@ class ClipboardService(
         item: ClipboardItem,
         sendControl: (JsonObject) -> Unit,
         sendChunk: (BulkStreamFrame) -> Unit = {},
+        peerKey: String? = null,
+        forcePush: Boolean = false,
     ): ClipboardPushOutcome {
         if (privateMode || item.isSensitive) {
             return ClipboardPushOutcome.SUPPRESSED_PRIVATE_OR_SENSITIVE
@@ -106,19 +112,23 @@ class ClipboardService(
 
         val sha = item.sha256Hex.lowercase()
         val now = clockMs()
-        val recentAppliedAt = recentAppliedRemoteHashes[sha]
-        if (sha == lastAppliedRemoteSha256 || (recentAppliedAt != null && (now - recentAppliedAt) <= echoCooldownMs)) {
-            // The local OS clipboard watcher just fired (immediately or delayed) for a remote item we wrote
-            return ClipboardPushOutcome.SUPPRESSED_LOOPBACK_ECHO
-        }
-        if (sha == lastSentLocalSha256) {
-            return ClipboardPushOutcome.SUPPRESSED_DUPLICATE_LOCAL
+        if (!forcePush) {
+            val recentAppliedAt = recentAppliedRemoteHashes[sha]
+            if (sha == lastAppliedRemoteSha256 || (recentAppliedAt != null && (now - recentAppliedAt) <= echoCooldownMs)) {
+                // The local OS clipboard watcher just fired (immediately or delayed) for a remote item we wrote
+                return ClipboardPushOutcome.SUPPRESSED_LOOPBACK_ECHO
+            }
+            val lastForTarget = if (peerKey != null) lastSentShaByPeer[peerKey] else lastSentLocalSha256
+            if (sha == lastForTarget) {
+                return ClipboardPushOutcome.SUPPRESSED_DUPLICATE_LOCAL
+            }
         }
 
         return if (item.bytes.size <= inlineThresholdBytes) {
             val payload = ClipboardSyncPayload.fromInlineItem(item)
             sendControl(payload.toJsonObject())
             lastSentLocalSha256 = sha
+            if (peerKey != null) lastSentShaByPeer[peerKey] = sha
             ClipboardPushOutcome.SENT_INLINE
         } else {
             val streamId = streamIdCounter.incrementAndGet()
@@ -152,6 +162,7 @@ class ClipboardService(
                 chunkIndex++
             }
             lastSentLocalSha256 = sha
+            if (peerKey != null) lastSentShaByPeer[peerKey] = sha
             ClipboardPushOutcome.SENT_STREAMED
         }
     }
@@ -252,6 +263,8 @@ class ClipboardService(
             )
         }
         lastAppliedRemoteSha256 = actualShaHex
+        lastSentLocalSha256 = null
+        lastSentShaByPeer.clear()
         val now = clockMs()
         if (recentAppliedRemoteHashes.size >= 32) {
             recentAppliedRemoteHashes.entries.removeIf { (now - it.value) > echoCooldownMs }

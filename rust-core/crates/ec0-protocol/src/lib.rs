@@ -286,6 +286,118 @@ impl ClipboardShelf {
     }
 }
 
+/// Zero-allocation Annex-B H.264 / HEVC NAL scanner returning `true` when [data]
+/// contains a parameter set (H.264 SPS=7, PPS=8; HEVC VPS=32, SPS=33, PPS=34)
+/// or instantaneous decoder refresh keyframe (H.264 IDR=5; HEVC IDR=19/20).
+pub fn is_annexb_key_or_config(data: &[u8]) -> bool {
+    let len = data.len();
+    if len < 4 {
+        return false;
+    }
+    let mut i = 0usize;
+    while i + 3 < len {
+        if data[i] == 0 && data[i + 1] == 0 {
+            let start_len = if data[i + 2] == 1 {
+                3
+            } else if i + 4 < len && data[i + 2] == 0 && data[i + 3] == 1 {
+                4
+            } else {
+                0
+            };
+            if start_len > 0 {
+                let nal_idx = i + start_len;
+                if nal_idx < len {
+                    let b = data[nal_idx];
+                    let h264_type = b & 0x1F;
+                    if h264_type == 5 || h264_type == 7 || h264_type == 8 {
+                        return true;
+                    }
+                    let hevc_type = (b >> 1) & 0x3F;
+                    if matches!(hevc_type, 19 | 20 | 32 | 33 | 34) {
+                        return true;
+                    }
+                }
+                i = nal_idx;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Fast byte scanner finding the first complete JPEG (`FF D8 .. FF D9`) frame bounds
+/// `(start_inclusive, end_exclusive)` inside a streaming MJPEG buffer.
+pub fn find_jpeg_frame_bounds(data: &[u8]) -> Option<(usize, usize)> {
+    let len = data.len();
+    if len < 4 {
+        return None;
+    }
+    let mut soi: Option<usize> = None;
+    let mut i = 0usize;
+    while i + 1 < len {
+        if data[i] == 0xFF {
+            let next = data[i + 1];
+            if soi.is_none() && next == 0xD8 {
+                soi = Some(i);
+                i += 2;
+                continue;
+            } else if let Some(start) = soi {
+                if next == 0xD9 {
+                    return Some((start, i + 2));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Screen edge encoding matching Kotlin `ScreenEdge`:
+/// 0 = LEFT, 1 = RIGHT, 2 = TOP, 3 = BOTTOM.
+#[inline]
+pub fn universal_control_opposite_edge(edge: u8) -> u8 {
+    match edge {
+        0 => 1, // LEFT -> RIGHT
+        1 => 0, // RIGHT -> LEFT
+        2 => 3, // TOP -> BOTTOM
+        3 => 2, // BOTTOM -> TOP
+        _ => 0,
+    }
+}
+
+/// Deterministic Universal Control remote pointer step.
+/// Returns `(clamped_x, clamped_y, crossed_return_edge)`.
+pub fn universal_control_step(
+    x: i32,
+    y: i32,
+    dx: i32,
+    dy: i32,
+    width: i32,
+    height: i32,
+    entry_edge: u8,
+    overshoot_px: i32,
+) -> (i32, i32, bool) {
+    let safe_w = width.clamp(1, 8192);
+    let safe_h = height.clamp(1, 8192);
+    let cdx = dx.clamp(-4000, 4000);
+    let cdy = dy.clamp(-4000, 4000);
+    let raw_x = x.saturating_add(cdx);
+    let raw_y = y.saturating_add(cdy);
+    let max_x = safe_w - 1;
+    let max_y = safe_h - 1;
+    let overshoot = overshoot_px.clamp(0, 256);
+
+    let crossed = match entry_edge {
+        0 => raw_x < -overshoot && cdx < 0,           // entered LEFT, pushed back left
+        1 => raw_x > max_x + overshoot && cdx > 0,    // entered RIGHT, pushed back right
+        2 => raw_y < -overshoot && cdy < 0,           // entered TOP, pushed back up
+        3 => raw_y > max_y + overshoot && cdy > 0,    // entered BOTTOM, pushed back down
+        _ => false,
+    };
+    (raw_x.clamp(0, max_x), raw_y.clamp(0, max_y), crossed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +514,42 @@ mod tests {
         // Oversized envelope must always be rejected
         let huge = vec![b'a'; MAX_WIRE_ENVELOPE_BYTES + 1];
         assert_eq!(parse_wire_envelope(&huge), Err(EnvelopeParseError::TooLarge));
+    }
+
+    #[test]
+    fn annexb_and_jpeg_scanners_handle_keyframes_and_boundaries() {
+        // 4-byte start code + H.264 SPS (0x67 -> type 7)
+        assert!(is_annexb_key_or_config(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E]));
+        // 3-byte start code + H.264 IDR (0x65 -> type 5)
+        assert!(is_annexb_key_or_config(&[0, 0, 1, 0x65, 0x88, 0x84]));
+        // Non-IDR P-slice (0x41 -> type 1)
+        assert!(!is_annexb_key_or_config(&[0, 0, 0, 1, 0x41, 0x9A, 0x00]));
+        // Tiny/empty input never panics
+        assert!(!is_annexb_key_or_config(&[]));
+        assert!(!is_annexb_key_or_config(&[0, 0, 1]));
+
+        let stream = [0x00, 0x11, 0xFF, 0xD8, 0xAA, 0xBB, 0xFF, 0xD9, 0xCC];
+        assert_eq!(find_jpeg_frame_bounds(&stream), Some((2, 8)));
+        assert_eq!(find_jpeg_frame_bounds(&[0xFF, 0xD8, 0xAA]), None);
+    }
+
+    #[test]
+    fn universal_control_opposite_edge_and_return_detection() {
+        assert_eq!(universal_control_opposite_edge(1), 0); // desktop RIGHT -> phone LEFT
+        assert_eq!(universal_control_opposite_edge(0), 1); // desktop LEFT -> phone RIGHT
+        assert_eq!(universal_control_opposite_edge(2), 3); // desktop TOP -> phone BOTTOM
+        assert_eq!(universal_control_opposite_edge(3), 2); // desktop BOTTOM -> phone TOP
+
+        // Entered phone on LEFT edge (0), moving right stays inside phone
+        let (nx, ny, back) = universal_control_step(4, 1200, 120, 0, 1080, 2400, 0, 14);
+        assert_eq!((nx, ny, back), (124, 1200, false));
+
+        // Moving left inside phone does NOT return prematurely
+        let (nx2, ny2, back2) = universal_control_step(124, 1200, -50, 0, 1080, 2400, 0, 14);
+        assert_eq!((nx2, ny2, back2), (74, 1200, false));
+
+        // Pushing past phone's LEFT entry edge signals return to desktop
+        let (nx3, ny3, back3) = universal_control_step(4, 1200, -30, 0, 1080, 2400, 0, 14);
+        assert_eq!((nx3, ny3, back3), (0, 1200, true));
     }
 }

@@ -95,8 +95,8 @@ class DesktopIntegrationRegressionTest {
                 effectsProvider = { fx },
             )
             val argv = receiver.buildFfmpegArgv(config)
-            assertTrue(argv.contains("-probesize") && argv.contains("32"), "h264 must avoid probe stall: $argv")
-            assertTrue(argv.contains("-analyzeduration") && argv.contains("0"), "h264 must avoid analyze stall: $argv")
+            assertTrue(argv.contains("-probesize") && argv.contains("32768"), "h264 must probe SPS/PPS reliably without stall: $argv")
+            assertTrue(argv.contains("-analyzeduration") && argv.contains("100000"), "h264 must bound analyze duration: $argv")
             val vfIdx = argv.indexOf("-vf")
             assertTrue(vfIdx > 0 && vfIdx + 1 < argv.size, "must emit -vf filter chain for $fx")
             val vf = argv[vfIdx + 1]

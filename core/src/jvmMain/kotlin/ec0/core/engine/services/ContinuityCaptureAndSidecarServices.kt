@@ -183,7 +183,206 @@ data class SidecarSessionState(
     val codec: String = "h264",
     val extendMode: Boolean = true,
     val streamPort: Int = 49892,
+    val streamHost: String? = null,
+    val virtualDisplayMode: String = "mirror",
+    val clientConnected: Boolean = false,
+    val errorDetail: String? = null,
+    val offsetX: Int = 0,
+    val offsetY: Int = 0,
 )
+
+/**
+ * Token-authenticated TCP server (`EC0S` magic + 16-byte one-shot token) that reads
+ * Annex-B H.264/HEVC frames from a desktop encoder process stdout and streams them
+ * directly to the paired Android phone/tablet acting as a Sidecar display.
+ */
+internal class SidecarStreamServer(
+    private val requestedPort: Int,
+    private val expectedToken: ByteArray,
+    private val encoderArgv: List<String>,
+    private val onClientConnectionChanged: (Boolean) -> Unit = {},
+) : Closeable {
+
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var serverSocket: java.net.ServerSocket? = null
+    private var encoderProcess: Process? = null
+    private var acceptThread: Thread? = null
+    private var pumpThread: Thread? = null
+    private val clientLock = Any()
+
+    @Volatile
+    private var clientSocket: java.net.Socket? = null
+
+    @Volatile
+    private var clientOutput: java.io.OutputStream? = null
+
+    @Volatile
+    private var cachedParameterSets: ByteArray? = null
+
+    val boundPort: Int
+        get() = serverSocket?.localPort ?: requestedPort
+
+    fun start(): Int {
+        if (!running.compareAndSet(false, true)) return boundPort
+        val ss = runCatching {
+            java.net.ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress("0.0.0.0", requestedPort), 4)
+            }
+        }.getOrElse {
+            java.net.ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress("0.0.0.0", 0), 4)
+            }
+        }
+        serverSocket = ss
+
+        val proc = ProcessBuilder(encoderArgv)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+        encoderProcess = proc
+
+        acceptThread = Thread({ acceptLoop(ss) }, "ec0-sidecar-accept").apply {
+            isDaemon = true
+            start()
+        }
+        pumpThread = Thread({ pumpLoop(proc) }, "ec0-sidecar-pump").apply {
+            isDaemon = true
+            start()
+        }
+        return ss.localPort
+    }
+
+    private fun acceptLoop(ss: java.net.ServerSocket) {
+        while (running.get() && !ss.isClosed) {
+            val sock = try {
+                ss.accept()
+            } catch (_: Exception) {
+                break
+            }
+            runCatching {
+                sock.tcpNoDelay = true
+                sock.soTimeout = 5_000
+                val input = sock.getInputStream()
+                val header = ByteArray(20)
+                var read = 0
+                while (read < header.size) {
+                    val n = input.read(header, read, header.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                val validMagic = read == 20 &&
+                    header[0] == 'E'.code.toByte() &&
+                    header[1] == 'C'.code.toByte() &&
+                    header[2] == '0'.code.toByte() &&
+                    header[3] == 'S'.code.toByte()
+                val tokenSlice = if (read == 20) header.copyOfRange(4, 20) else ByteArray(0)
+                val validToken = validMagic &&
+                    java.security.MessageDigest.isEqual(tokenSlice, expectedToken)
+                if (!validToken) {
+                    sock.close()
+                    return@runCatching
+                }
+                sock.soTimeout = 0
+                val out = java.io.BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+                synchronized(clientLock) {
+                    runCatching { clientSocket?.close() }
+                    clientSocket = sock
+                    clientOutput = out
+                    cachedParameterSets?.let { params ->
+                        runCatching {
+                            out.write(params)
+                            out.flush()
+                        }
+                    }
+                }
+                onClientConnectionChanged(true)
+            }.onFailure {
+                runCatching { sock.close() }
+            }
+        }
+    }
+
+    private fun pumpLoop(proc: Process) {
+        val buf = ByteArray(32 * 1024)
+        try {
+            proc.inputStream.use { stdout ->
+                while (running.get()) {
+                    val n = stdout.read(buf)
+                    if (n <= 0) break
+                    val chunk = buf.copyOf(n)
+                    if (containsAnnexBConfigNal(chunk) && chunk.size <= 128 * 1024) {
+                        cachedParameterSets = chunk
+                    }
+                    val out = synchronized(clientLock) { clientOutput }
+                    if (out != null) {
+                        val ok = runCatching {
+                            out.write(chunk)
+                            out.flush()
+                            true
+                        }.getOrDefault(false)
+                        if (!ok) {
+                            synchronized(clientLock) {
+                                runCatching { clientSocket?.close() }
+                                clientSocket = null
+                                clientOutput = null
+                            }
+                            onClientConnectionChanged(false)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Encoder exited cleanly or was stopped.
+        }
+    }
+
+    override fun close() {
+        running.set(false)
+        synchronized(clientLock) {
+            runCatching { clientSocket?.close() }
+            clientSocket = null
+            clientOutput = null
+        }
+        onClientConnectionChanged(false)
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { encoderProcess?.destroyForcibly() }
+        encoderProcess = null
+        runCatching { acceptThread?.interrupt() }
+        runCatching { pumpThread?.interrupt() }
+        acceptThread = null
+        pumpThread = null
+    }
+
+    companion object {
+        internal fun containsAnnexBConfigNal(data: ByteArray): Boolean {
+            var i = 0
+            while (i + 4 < data.size) {
+                if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
+                    val startLen = when {
+                        data[i + 2] == 1.toByte() -> 3
+                        i + 4 < data.size && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
+                        else -> 0
+                    }
+                    if (startLen > 0) {
+                        val nalIdx = i + startLen
+                        if (nalIdx < data.size) {
+                            val h264Type = data[nalIdx].toInt() and 0x1F
+                            if (h264Type == 7 || h264Type == 8) return true
+                            val hevcType = (data[nalIdx].toInt() ushr 1) and 0x3F
+                            if (hevcType == 32 || hevcType == 33 || hevcType == 34) return true
+                        }
+                        i = nalIdx
+                        continue
+                    }
+                }
+                i++
+            }
+            return false
+        }
+    }
+}
 
 /**
  * Coordinates Feature #4: Wireless Second Display ("Sidecar") for Android tablets/phones.
@@ -198,6 +397,8 @@ class SidecarDisplayService(
     private val lock = java.util.concurrent.locks.ReentrantLock()
     private val touchRateLimiter = TokenBucketRateLimiter(capacityPerPeer = 480L, refillPerSecond = 240L, clockMs = clockMs)
     private var encoderProcess: RunningProcessHandle? = null
+    private var streamServer: SidecarStreamServer? = null
+    private var createdHyprHeadlessOutput: String? = null
 
     @Volatile
     var onTouchInputInjectedHandler: ((SidecarTouchInputEvent) -> Unit)? = null
@@ -226,7 +427,7 @@ class SidecarDisplayService(
 
     /**
      * Builds a strictly validated argv-only `ffmpeg` pipeline capturing the desktop or
-     * virtual display (`x11grab` or PipeWire) into low-latency Annex-B H.264/HEVC over TCP.
+     * virtual display (`x11grab`) into low-latency Annex-B H.264/HEVC over TCP.
      */
     fun buildSidecarEncoderArgv(
         cmd: SidecarStartCommand,
@@ -247,10 +448,163 @@ class SidecarDisplayService(
             "-c:v", encoder,
             "-preset", "ultrafast",
             "-tune", "zerolatency",
+            "-pix_fmt", "yuv420p",
             "-b:v", "${cmd.bitrateKbps}k",
             "-f", if (cmd.codec == "hevc") "hevc" else "h264",
             "tcp://$listenHost:${cmd.streamPort}?listen=1",
         )
+    }
+
+    /**
+     * Builds a low-latency Annex-B H.264/HEVC stdout pipe encoder (`pipe:1`) served
+     * through [SidecarStreamServer] with one-shot token authentication.
+     */
+    fun buildSidecarPipeEncoderArgv(
+        cmd: SidecarStartCommand,
+        displaySource: String = detectActiveX11Display(),
+        captureWidth: Int = cmd.width,
+        captureHeight: Int = cmd.height,
+        offsetX: Int = 0,
+        offsetY: Int = 0,
+    ): List<String> {
+        val safeDisplay = displaySource.takeIf { SAFE_DISPLAY_REGEX.matches(it) } ?: ":0.0"
+        val safeW = captureWidth.coerceIn(320, 7680)
+        val safeH = captureHeight.coerceIn(240, 4320)
+        val safeOx = offsetX.coerceIn(0, 15360)
+        val safeOy = offsetY.coerceIn(0, 8640)
+        val inputSpec = if (safeOx > 0 || safeOy > 0) "$safeDisplay+$safeOx,$safeOy" else safeDisplay
+        val isHevc = cmd.codec == "hevc"
+        val encoder = if (isHevc) "libx265" else "libx264"
+        val gop = cmd.fps.coerceIn(15, 120)
+        return buildList {
+            add("ffmpeg")
+            add("-hide_banner")
+            add("-loglevel"); add("error")
+            add("-f"); add("x11grab")
+            add("-draw_mouse"); add("1")
+            add("-framerate"); add(cmd.fps.toString())
+            add("-video_size"); add("${safeW}x${safeH}")
+            add("-i"); add(inputSpec)
+            if (safeW != cmd.width || safeH != cmd.height) {
+                add("-vf"); add("scale=${cmd.width}:${cmd.height}:flags=fast_bilinear")
+            }
+            add("-c:v"); add(encoder)
+            add("-preset"); add("ultrafast")
+            add("-tune"); add("zerolatency")
+            add("-pix_fmt"); add("yuv420p")
+            if (!isHevc) {
+                add("-profile:v"); add("baseline")
+                add("-x264-params"); add("repeat-headers=1:scenecut=0")
+            }
+            add("-g"); add(gop.toString())
+            add("-keyint_min"); add(gop.toString())
+            add("-bf"); add("0")
+            add("-b:v"); add("${cmd.bitrateKbps}k")
+            add("-maxrate"); add("${cmd.bitrateKbps}k")
+            add("-bufsize"); add("${(cmd.bitrateKbps / 2).coerceAtLeast(500)}k")
+            add("-f"); add(if (isHevc) "hevc" else "h264")
+            add("pipe:1")
+        }
+    }
+
+    /**
+     * Builds a strictly validated argv-only Wayland screen recorder pipeline (`wf-recorder` or
+     * `wl-screenrec`) outputting raw Annex-B H.264/HEVC directly to `/dev/stdout` for a specific
+     * Wayland/Hyprland headless output (e.g. `ec0-sidecar`).
+     */
+    fun buildSidecarWaylandEncoderArgv(
+        cmd: SidecarStartCommand,
+        outputName: String?,
+        tool: String = "wf-recorder",
+    ): List<String> {
+        val safeOutput = outputName?.takeIf { SAFE_OUTPUT_NAME_REGEX.matches(it) }
+        val isHevc = cmd.codec == "hevc"
+        val fps = cmd.fps.coerceIn(15, 120)
+        return when (tool) {
+            "wl-screenrec" -> buildList {
+                add("wl-screenrec")
+                if (safeOutput != null) {
+                    add("-o"); add(safeOutput)
+                }
+                add("--codec"); add(if (isHevc) "hevc" else "avc")
+                add("--encode-pixfmt"); add("yuv420p")
+                add("--bitrate"); add("${cmd.bitrateKbps}k")
+                add("--low-power"); add("off")
+                add("-f"); add("/dev/stdout")
+            }
+            else -> buildList {
+                add("wf-recorder")
+                if (safeOutput != null) {
+                    add("-o"); add(safeOutput)
+                }
+                add("-c"); add(if (isHevc) "libx265" else "libx264")
+                add("-p"); add("preset=ultrafast")
+                add("-p"); add("tune=zerolatency")
+                add("-p"); add("pix_fmt=yuv420p")
+                if (!isHevc) {
+                    add("-p"); add("profile=baseline")
+                    add("-p"); add("x264-params=repeat-headers=1:scenecut=0")
+                }
+                add("-p"); add("b=${cmd.bitrateKbps}k")
+                add("-r"); add(fps.toString())
+                add("-m"); add(if (isHevc) "hevc" else "h264")
+                add("-f"); add("/dev/stdout")
+            }
+        }
+    }
+
+    private fun detectAvailableWaylandRecorder(): String? {
+        for (tool in listOf("wf-recorder", "wl-screenrec")) {
+            val probe = runCatching {
+                launcher.runBlockingCommand(listOf("which", tool), timeoutMs = 1_500L)
+            }.getOrNull()
+            if (probe != null && probe.exitCode == 0 && probe.stdout.isNotBlank()) {
+                return tool
+            }
+        }
+        return null
+    }
+
+    private fun tryCreateHyprlandVirtualDisplay(cmd: SidecarStartCommand): String? {
+        if (!cmd.extendMode) return null
+        if (System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) return null
+        val name = "ec0-sidecar"
+        val created = runCatching {
+            launcher.runBlockingCommand(listOf("hyprctl", "output", "create", "headless", name), timeoutMs = 2_000L)
+        }.getOrNull()
+        if (created == null || created.exitCode != 0) return null
+        runCatching {
+            launcher.runBlockingCommand(
+                listOf("hyprctl", "keyword", "monitor", "$name,${cmd.width}x${cmd.height}@${cmd.fps},auto,1"),
+                timeoutMs = 2_000L,
+            )
+        }
+        return name
+    }
+
+    private fun queryHyprlandMonitorOffset(outputName: String): Pair<Int, Int>? {
+        val res = runCatching {
+            launcher.runBlockingCommand(listOf("hyprctl", "monitors"), timeoutMs = 2_000L)
+        }.getOrNull() ?: return null
+        if (res.exitCode != 0) return null
+        return parseHyprlandMonitorOffset(res.stdout, outputName)
+    }
+
+    private fun tryRemoveHyprlandVirtualDisplay(name: String) {
+        runCatching {
+            launcher.runBlockingCommand(listOf("hyprctl", "output", "remove", name), timeoutMs = 2_000L)
+        }
+    }
+
+    private fun detectDesktopScreenBounds(): Pair<Int, Int> {
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            runCatching {
+                val b = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .defaultScreenDevice.defaultConfiguration.bounds
+                if (b.width in 320..7680 && b.height in 240..4320) return b.width to b.height
+            }
+        }
+        return 1920 to 1080
     }
 
     fun startSidecar(
@@ -273,25 +627,134 @@ class SidecarDisplayService(
                 return current
             }
             stopSidecarLocked(session = null, nowMs = nowMs)
+
+            var effectiveCmd = cmd
+            var displayMode = if (cmd.extendMode) "extended" else "mirror"
+            var launchError: String? = null
+            var monitorOffsetX = 0
+            var monitorOffsetY = 0
+
             if (launchEncoder) {
-                runCatching {
-                    encoderProcess = launcher.spawnProcess(buildSidecarEncoderArgv(cmd))
+                val hyprOutput = tryCreateHyprlandVirtualDisplay(cmd)
+                if (hyprOutput != null) {
+                    createdHyprHeadlessOutput = hyprOutput
+                    displayMode = "extended-hyprland"
+                    queryHyprlandMonitorOffset(hyprOutput)?.let { (ox, oy) ->
+                        monitorOffsetX = ox
+                        monitorOffsetY = oy
+                    }
+                }
+
+                val tokenHex = effectiveCmd.streamTokenHex ?: run {
+                    val raw = ByteArray(16)
+                    java.security.SecureRandom().nextBytes(raw)
+                    raw.joinToString("") { "%02x".format(it) }
+                }
+                val tokenBytes = hexToBytes(tokenHex)
+                val (desktopW, desktopH) = detectDesktopScreenBounds()
+                if (hyprOutput != null && monitorOffsetX == 0 && monitorOffsetY == 0) {
+                    monitorOffsetX = desktopW
+                }
+
+                val isWayland = !System.getenv("WAYLAND_DISPLAY").isNullOrBlank()
+                val waylandRecorder = if (hyprOutput != null || isWayland) detectAvailableWaylandRecorder() else null
+                val pipeArgv = if (waylandRecorder != null) {
+                    if (hyprOutput == null) {
+                        displayMode = "wayland-capture"
+                    }
+                    buildSidecarWaylandEncoderArgv(
+                        cmd = effectiveCmd,
+                        outputName = hyprOutput,
+                        tool = waylandRecorder,
+                    )
+                } else {
+                    val captureW = desktopW.coerceAtMost(cmd.width.coerceAtLeast(desktopW))
+                    val captureH = desktopH.coerceAtMost(cmd.height.coerceAtLeast(desktopH))
+                    buildSidecarPipeEncoderArgv(
+                        cmd = effectiveCmd,
+                        displaySource = detectActiveX11Display(),
+                        captureWidth = captureW,
+                        captureHeight = captureH,
+                    )
+                }
+
+                val serverResult = runCatching {
+                    val srv = SidecarStreamServer(
+                        requestedPort = effectiveCmd.streamPort,
+                        expectedToken = tokenBytes,
+                        encoderArgv = pipeArgv,
+                        onClientConnectionChanged = { connected ->
+                            _state.value = _state.value.copy(clientConnected = connected)
+                        },
+                    )
+                    val boundPort = srv.start()
+                    streamServer = srv
+                    boundPort
+                }
+
+                if (serverResult.isSuccess) {
+                    val boundPort = serverResult.getOrThrow()
+                    effectiveCmd = effectiveCmd.copy(
+                        streamPort = boundPort,
+                        streamTokenHex = tokenHex,
+                    )
+                    if (hyprOutput == null && waylandRecorder == null && cmd.extendMode) {
+                        displayMode = "desktop-capture"
+                    }
+                } else {
+                    // Fallback to launcher.spawnProcess if direct server failed (e.g. unit tests with fake launcher)
+                    val fallback = runCatching {
+                        encoderProcess = launcher.spawnProcess(
+                            buildSidecarEncoderArgv(
+                                cmd = effectiveCmd,
+                                displaySource = detectActiveX11Display(),
+                                listenHost = "0.0.0.0",
+                            ),
+                        )
+                    }
+                    if (fallback.isFailure) {
+                        launchError = serverResult.exceptionOrNull()?.message
+                            ?: fallback.exceptionOrNull()?.message
+                            ?: "Could not start Sidecar encoder (install wf-recorder or ffmpeg)"
+                        val failed = SidecarSessionState(
+                            active = false,
+                            width = effectiveCmd.width,
+                            height = effectiveCmd.height,
+                            fps = effectiveCmd.fps,
+                            codec = effectiveCmd.codec,
+                            extendMode = effectiveCmd.extendMode,
+                            streamPort = effectiveCmd.streamPort,
+                            streamHost = effectiveCmd.streamHost,
+                            virtualDisplayMode = displayMode,
+                            errorDetail = launchError,
+                            offsetX = monitorOffsetX,
+                            offsetY = monitorOffsetY,
+                        )
+                        _state.value = failed
+                        return failed
+                    }
                 }
             }
+
             session?.sendCmd(
                 cmdType = SidecarDisplayProtocol.CMD_SIDECAR_START,
-                cmdBody = cmd.toJsonObject(),
+                cmdBody = effectiveCmd.toJsonObject(),
                 category = SidecarDisplayProtocol.CATEGORY_SIDECAR,
                 timestampMs = nowMs,
             )
             val next = SidecarSessionState(
                 active = true,
-                width = cmd.width,
-                height = cmd.height,
-                fps = cmd.fps,
-                codec = cmd.codec,
-                extendMode = cmd.extendMode,
-                streamPort = cmd.streamPort,
+                width = effectiveCmd.width,
+                height = effectiveCmd.height,
+                fps = effectiveCmd.fps,
+                codec = effectiveCmd.codec,
+                extendMode = effectiveCmd.extendMode,
+                streamPort = effectiveCmd.streamPort,
+                streamHost = effectiveCmd.streamHost,
+                virtualDisplayMode = displayMode,
+                errorDetail = launchError,
+                offsetX = monitorOffsetX,
+                offsetY = monitorOffsetY,
             )
             _state.value = next
             return next
@@ -316,8 +779,14 @@ class SidecarDisplayService(
         session: Ec0Session?,
         nowMs: Long,
     ) {
+        runCatching { streamServer?.close() }
+        streamServer = null
         runCatching { encoderProcess?.stop() }
         encoderProcess = null
+        createdHyprHeadlessOutput?.let { outName ->
+            tryRemoveHyprlandVirtualDisplay(outName)
+            createdHyprHeadlessOutput = null
+        }
         if (_state.value.active && session != null && !session.isClosed) {
             runCatching {
                 session.sendCmd(
@@ -328,7 +797,7 @@ class SidecarDisplayService(
                 )
             }
         }
-        _state.value = _state.value.copy(active = false)
+        _state.value = _state.value.copy(active = false, clientConnected = false)
     }
 
     fun handleControlEnvelope(peerDeviceId: String, envelope: Ec0Envelope): Boolean {
@@ -346,6 +815,7 @@ class SidecarDisplayService(
                         codec = cmd.codec,
                         extendMode = cmd.extendMode,
                         streamPort = cmd.streamPort,
+                        streamHost = cmd.streamHost,
                     )
                 } finally {
                     lock.unlock()
@@ -357,7 +827,7 @@ class SidecarDisplayService(
             SidecarDisplayProtocol.CMD_SIDECAR_STOP -> {
                 lock.lock()
                 try {
-                    _state.value = _state.value.copy(active = false)
+                    _state.value = _state.value.copy(active = false, clientConnected = false)
                 } finally {
                     lock.unlock()
                 }
@@ -383,5 +853,40 @@ class SidecarDisplayService(
 
     companion object {
         private val SAFE_DISPLAY_REGEX = Regex("^:[0-9]{1,2}(?:\\.[0-9]{1,2})?$")
+        private val SAFE_OUTPUT_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,48}$")
+        private val HYPR_AT_REGEX = Regex("\\bat\\s+(-?[0-9]+)x(-?[0-9]+)")
+
+        fun detectActiveX11Display(): String {
+            val env = System.getenv("DISPLAY")?.trim()
+            return if (env != null && SAFE_DISPLAY_REGEX.matches(env)) env else ":0.0"
+        }
+
+        fun parseHyprlandMonitorOffset(hyprMonitorsOutput: String, outputName: String): Pair<Int, Int>? {
+            var inTarget = false
+            for (rawLine in hyprMonitorsOutput.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.startsWith("Monitor ")) {
+                    inTarget = line.startsWith("Monitor $outputName ")
+                    continue
+                }
+                if (inTarget) {
+                    val match = HYPR_AT_REGEX.find(line)
+                    if (match != null) {
+                        val x = match.groupValues[1].toIntOrNull() ?: 0
+                        val y = match.groupValues[2].toIntOrNull() ?: 0
+                        return x to y
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun hexToBytes(hex: String): ByteArray {
+            val out = ByteArray(hex.length / 2)
+            for (i in out.indices) {
+                out[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            return out
+        }
     }
 }

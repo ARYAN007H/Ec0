@@ -115,25 +115,37 @@ class Ec0ScreenMirrorStreamer(
                 out.write(tokenBytes)
                 out.flush()
 
-                val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    // Repeat static screen frames every 100ms so desktop ffmpeg receives
-                    // immediate video frames even when the phone display is completely idle.
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
-                    }
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                        setInteger(MediaFormat.KEY_LATENCY, 0)
+                fun configureMirrorEncoder(strictLowLatency: Boolean): Pair<MediaCodec, Surface> {
+                    val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    try {
+                        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
+                            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+                            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                            // Repeat static screen frames every 100ms so desktop ffmpeg receives
+                            // immediate video frames even when the phone display is completely idle.
+                            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                            if (strictLowLatency) {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                    setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                                }
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                                }
+                            }
+                        }
+                        c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        val surf = c.createInputSurface()
+                        c.start()
+                        return c to surf
+                    } catch (e: Exception) {
+                        runCatching { c.release() }
+                        throw e
                     }
                 }
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val surface = codec.createInputSurface()
-                codec.start()
+                val (codec, surface) = runCatching { configureMirrorEncoder(strictLowLatency = true) }
+                    .getOrElse { configureMirrorEncoder(strictLowLatency = false) }
                 encoder = codec
                 inputSurface = surface
 

@@ -104,4 +104,29 @@ class UiModelsAndSettingsTest {
         assertEquals(2, computeAdaptiveTileColumns(compact = false, widthDp = 1039f))
         assertEquals(3, computeAdaptiveTileColumns(compact = false, widthDp = 1040f))
     }
+
+    @Test
+    fun mirrorTouchMappingIgnoresLetterboxBarsAndMapsExactContentCoords() {
+        // Viewport 400x800 showing a 200x800 (1:4) portrait phone frame -> centered at x=[100..300], y=[0..800]
+        assertEquals(
+            null,
+            ec0.ui.widgets.mapPointToFittedPermille(50f, 400f, 400, 800, 200, 800),
+            "Tap inside left letterbox bar should be ignored",
+        )
+        assertEquals(
+            0 to 500,
+            ec0.ui.widgets.mapPointToFittedPermille(100f, 400f, 400, 800, 200, 800),
+            "Left edge of fitted frame should map to x=0",
+        )
+        assertEquals(
+            500 to 500,
+            ec0.ui.widgets.mapPointToFittedPermille(200f, 400f, 400, 800, 200, 800),
+            "Center of fitted frame should map to (500, 500)",
+        )
+        assertEquals(
+            1000 to 1000,
+            ec0.ui.widgets.mapPointToFittedPermille(300f, 800f, 400, 800, 200, 800),
+            "Bottom-right corner of fitted frame should map to (1000, 1000)",
+        )
+    }
 }

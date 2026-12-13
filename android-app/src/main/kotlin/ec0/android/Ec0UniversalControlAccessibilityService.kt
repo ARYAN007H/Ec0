@@ -76,6 +76,10 @@ class VirtualCursorState(
     var active: Boolean = false
         private set
 
+    @Volatile
+    var entryEdge: ScreenEdge? = null
+        private set
+
     fun updateDisplaySize(width: Int, height: Int) {
         if (width > 0 && height > 0) {
             screenWidth = width.coerceIn(1, 8192)
@@ -89,6 +93,7 @@ class VirtualCursorState(
         when (command.action) {
             CursorHandoffCommand.ACTION_ENTER -> {
                 active = true
+                entryEdge = command.edge
                 val ratio = (command.positionPermille.coerceIn(0, 1000) / 1000f)
                 when (command.edge) {
                     ScreenEdge.LEFT -> {
@@ -111,8 +116,44 @@ class VirtualCursorState(
             }
             CursorHandoffCommand.ACTION_LEAVE -> {
                 active = false
+                entryEdge = null
             }
         }
+    }
+
+    /**
+     * Applies relative pointer motion and checks whether the pointer pushed back
+     * past the edge from which it entered (signaling return to the desktop).
+     */
+    fun applyMoveWithReturnCheck(dx: Int, dy: Int): CursorMoveOutcome {
+        val clampedDx = dx.coerceIn(-4000, 4000)
+        val clampedDy = dy.coerceIn(-4000, 4000)
+        val rawX = x + clampedDx
+        val rawY = y + clampedDy
+        val maxX = (screenWidth - 1).toFloat()
+        val maxY = (screenHeight - 1).toFloat()
+        val returnEdge = entryEdge
+        val crossedReturnEdge = active && returnEdge != null && when (returnEdge) {
+            ScreenEdge.LEFT -> rawX < -RETURN_OVERSHOOT_PX && clampedDx < 0
+            ScreenEdge.RIGHT -> rawX > maxX + RETURN_OVERSHOOT_PX && clampedDx > 0
+            ScreenEdge.TOP -> rawY < -RETURN_OVERSHOOT_PX && clampedDy < 0
+            ScreenEdge.BOTTOM -> rawY > maxY + RETURN_OVERSHOOT_PX && clampedDy > 0
+        }
+        x = rawX.coerceIn(0f, maxX)
+        y = rawY.coerceIn(0f, maxY)
+        val permille = when (returnEdge) {
+            ScreenEdge.LEFT, ScreenEdge.RIGHT, null ->
+                ((y / maxY.coerceAtLeast(1f)) * 1000f).toInt().coerceIn(0, 1000)
+            ScreenEdge.TOP, ScreenEdge.BOTTOM ->
+                ((x / maxX.coerceAtLeast(1f)) * 1000f).toInt().coerceIn(0, 1000)
+        }
+        return CursorMoveOutcome(
+            x = x,
+            y = y,
+            crossedReturnEdge = crossedReturnEdge,
+            returnEdge = returnEdge,
+            positionPermille = permille,
+        )
     }
 
     fun applyMove(dx: Int, dy: Int): Pair<Float, Float> {
@@ -131,7 +172,19 @@ class VirtualCursorState(
         val endY = (startY + deltaPx).coerceIn(1f, (screenHeight - 2).coerceAtLeast(1).toFloat())
         return (startX to startY) to (startX to endY)
     }
+
+    companion object {
+        private const val RETURN_OVERSHOOT_PX = 14f
+    }
 }
+
+data class CursorMoveOutcome(
+    val x: Float,
+    val y: Float,
+    val crossedReturnEdge: Boolean,
+    val returnEdge: ScreenEdge?,
+    val positionPermille: Int,
+)
 
 class Ec0UniversalControlAccessibilityService : AccessibilityService() {
 
@@ -247,9 +300,19 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
     companion object {
         private const val MASK_RIGHT_BUTTON = 1 shl 1
         private const val MASK_MIDDLE_BUTTON = 1 shl 2
+        private const val DRAG_THRESHOLD_PX = 18f
 
         private val cursorState = VirtualCursorState()
         private val gestureInFlight = AtomicBoolean(false)
+
+        @Volatile
+        private var pointerDownAnchor: Pair<Float, Float>? = null
+
+        @Volatile
+        private var pointerDownButtonsMask: Int = 0
+
+        @Volatile
+        var onReturnToDesktopRequested: ((CursorHandoffCommand) -> Unit)? = null
 
         @Volatile
         private var activeInstance: Ec0UniversalControlAccessibilityService? = null
@@ -285,6 +348,7 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
         fun onCursorHandoff(command: CursorHandoffCommand): Boolean {
             val service = activeInstance ?: return false
             service.refreshDisplayMetrics()
+            pointerDownAnchor = null
             cursorState.onHandoff(command)
             service.updateCursorOverlay(cursorState.x, cursorState.y, visible = cursorState.active)
             return true
@@ -296,13 +360,56 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
             service.refreshDisplayMetrics()
             return when (event.action) {
                 InputProtocol.POINTER_ACTION_MOVE -> {
-                    val (nx, ny) = cursorState.applyMove(event.dx, event.dy)
-                    service.updateCursorOverlay(nx, ny, visible = true)
+                    val outcome = cursorState.applyMoveWithReturnCheck(event.dx, event.dy)
+                    if (outcome.crossedReturnEdge && pointerDownAnchor == null) {
+                        val leaveCmd = CursorHandoffCommand(
+                            action = CursorHandoffCommand.ACTION_LEAVE,
+                            edge = outcome.returnEdge ?: ScreenEdge.LEFT,
+                            positionPermille = outcome.positionPermille,
+                        )
+                        cursorState.onHandoff(leaveCmd)
+                        service.updateCursorOverlay(outcome.x, outcome.y, visible = false)
+                        onReturnToDesktopRequested?.invoke(leaveCmd)
+                    } else {
+                        service.updateCursorOverlay(outcome.x, outcome.y, visible = true)
+                    }
                     true
                 }
-                InputProtocol.POINTER_ACTION_DOWN,
-                InputProtocol.POINTER_ACTION_CLICK,
-                -> {
+                InputProtocol.POINTER_ACTION_DOWN -> {
+                    when {
+                        (event.buttonsMask and MASK_RIGHT_BUTTON) != 0 ->
+                            service.performGlobalAction(GLOBAL_ACTION_BACK)
+                        (event.buttonsMask and MASK_MIDDLE_BUTTON) != 0 ->
+                            service.performGlobalAction(GLOBAL_ACTION_HOME)
+                        else -> {
+                            pointerDownAnchor = cursorState.x to cursorState.y
+                            pointerDownButtonsMask = event.buttonsMask
+                            true
+                        }
+                    }
+                }
+                InputProtocol.POINTER_ACTION_UP -> {
+                    val down = pointerDownAnchor ?: return true
+                    pointerDownAnchor = null
+                    if ((pointerDownButtonsMask and (MASK_RIGHT_BUTTON or MASK_MIDDLE_BUTTON)) != 0) {
+                        return true
+                    }
+                    if (!gestureInFlight.compareAndSet(false, true)) return false
+                    try {
+                        val dist = kotlin.math.hypot(
+                            (cursorState.x - down.first).toDouble(),
+                            (cursorState.y - down.second).toDouble(),
+                        ).toFloat()
+                        if (dist >= DRAG_THRESHOLD_PX) {
+                            service.dispatchSwipe(down.first, down.second, cursorState.x, cursorState.y, durationMs = 160L)
+                        } else {
+                            service.dispatchTap(cursorState.x, cursorState.y)
+                        }
+                    } finally {
+                        gestureInFlight.set(false)
+                    }
+                }
+                InputProtocol.POINTER_ACTION_CLICK -> {
                     if (!gestureInFlight.compareAndSet(false, true)) return false
                     try {
                         when {

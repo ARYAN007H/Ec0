@@ -418,8 +418,8 @@ class ZeroAdbMirrorReceiver(
                         "-loglevel", "error",
                         "-fflags", "nobuffer",
                         "-flags", "low_delay",
-                        "-probesize", "32",
-                        "-analyzeduration", "0",
+                        "-probesize", "32768",
+                        "-analyzeduration", "100000",
                         "-framedrop",
                         "-f", "h264",
                         "-window_title", windowTitle,
@@ -564,54 +564,95 @@ class EmbeddedMirrorFrameReceiver(
                 }
 
                 val hwReport = ec0.core.engine.linux.LinuxHardwareVideoDecoderProbe.probe(ffmpegBinary = ffmpegBinary)
-                val proc = ProcessBuilder(buildLowLatencyFfmpegArgs(ffmpegBinary, hwReport)).start()
-                decoderProcess = proc
+                val initialCache = java.io.ByteArrayOutputStream(128 * 1024)
+                val framesEmitted = java.util.concurrent.atomic.AtomicInteger(0)
 
-                // Drain stderr into a bounded buffer so ffmpeg never blocks and errors are surfaced
-                Thread({
-                    runCatching {
-                        proc.errorStream.bufferedReader().use { reader ->
-                            val buf = CharArray(512)
-                            while (true) {
-                                val n = reader.read(buf)
-                                if (n <= 0) break
-                                synchronized(stderrTail) {
-                                    if (stderrTail.length < 512) {
-                                        stderrTail.append(buf, 0, n.coerceAtMost(512 - stderrTail.length))
+                fun launchDecoder(useHw: Boolean): Triple<Process, Thread, java.io.BufferedOutputStream> {
+                    synchronized(stderrTail) { stderrTail.setLength(0) }
+                    val proc = ProcessBuilder(
+                        buildLowLatencyFfmpegArgs(ffmpegBinary, if (useHw) hwReport else null),
+                    ).start()
+                    decoderProcess = proc
+                    Thread({
+                        runCatching {
+                            proc.errorStream.bufferedReader().use { reader ->
+                                val buf = CharArray(512)
+                                while (true) {
+                                    val n = reader.read(buf)
+                                    if (n <= 0) break
+                                    synchronized(stderrTail) {
+                                        if (stderrTail.length < 512) {
+                                            stderrTail.append(buf, 0, n.coerceAtMost(512 - stderrTail.length))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }, "ec0-mirror-ffmpeg-err").apply { isDaemon = true }.start()
+                    }, "ec0-mirror-ffmpeg-err").apply { isDaemon = true }.start()
 
-                // Read decoded MJPEG frames from ffmpeg stdout
-                val readerThread = Thread({
-                    val extractor = JpegStreamFrameExtractor(onFrame = onFrame)
-                    val outBuf = ByteArray(64 * 1024)
-                    runCatching {
-                        val stdout = proc.inputStream
-                        while (!closed.get()) {
-                            val n = stdout.read(outBuf)
-                            if (n <= 0) break
-                            extractor.feed(outBuf, n)
+                    val rxThread = Thread({
+                        val extractor = JpegStreamFrameExtractor { frame ->
+                            framesEmitted.incrementAndGet()
+                            onFrame(frame)
                         }
-                    }
-                }, "ec0-mirror-frame-rx").apply { isDaemon = true }
-                readerThread.start()
+                        val outBuf = ByteArray(64 * 1024)
+                        runCatching {
+                            val stdout = proc.inputStream
+                            while (!closed.get()) {
+                                val n = stdout.read(outBuf)
+                                if (n <= 0) break
+                                extractor.feed(outBuf, n)
+                            }
+                        }
+                    }, "ec0-mirror-frame-rx").apply { isDaemon = true }
+                    rxThread.start()
+                    return Triple(proc, rxThread, java.io.BufferedOutputStream(proc.outputStream, 128 * 1024))
+                }
 
-                val stdin = java.io.BufferedOutputStream(proc.outputStream, 128 * 1024)
+                var usingHw = ec0.core.engine.linux.LinuxHardwareVideoDecoderProbe.buildFfmpegHwDecodeArgs(hwReport).isNotEmpty()
+                var (proc, readerThread, stdin) = launchDecoder(usingHw)
                 val inBuf = ByteArray(64 * 1024)
-                while (!closed.get() && proc.isAlive) {
+                while (!closed.get()) {
                     val read = input.read(inBuf)
                     if (read <= 0) break
-                    stdin.write(inBuf, 0, read)
-                    stdin.flush()
+                    if (initialCache.size() < 256 * 1024) {
+                        initialCache.write(inBuf, 0, read.coerceAtMost(256 * 1024 - initialCache.size()))
+                    }
+                    val writeOk = if (proc.isAlive) {
+                        runCatching {
+                            stdin.write(inBuf, 0, read)
+                            stdin.flush()
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    if (!writeOk) {
+                        if (usingHw && framesEmitted.get() == 0 && !closed.get()) {
+                            // Hardware decode driver rejected stream — seamlessly fall back to software decode!
+                            runCatching { stdin.close() }
+                            runCatching { proc.destroyForcibly() }
+                            usingHw = false
+                            val sw = launchDecoder(useHw = false)
+                            proc = sw.first
+                            readerThread = sw.second
+                            stdin = sw.third
+                            val replay = initialCache.toByteArray()
+                            if (replay.isNotEmpty()) {
+                                runCatching {
+                                    stdin.write(replay)
+                                    stdin.flush()
+                                }
+                            }
+                            continue
+                        }
+                        break
+                    }
                 }
                 runCatching { stdin.close() }
                 runCatching { readerThread.join(500) }
                 val errText = synchronized(stderrTail) { stderrTail.toString().trim() }
-                if (!closed.get() && errText.isNotBlank()) {
+                if (!closed.get() && errText.isNotBlank() && framesEmitted.get() == 0) {
                     runCatching { onError("ffmpeg mirror decoder error: $errText") }
                 }
             } catch (e: java.net.SocketTimeoutException) {
@@ -669,9 +710,9 @@ class EmbeddedMirrorFrameReceiver(
             add("-threads")
             add("2")
             add("-probesize")
-            add("32")
+            add("32768")
             add("-analyzeduration")
-            add("0")
+            add("100000")
             add("-f")
             add("h264")
             add("-i")

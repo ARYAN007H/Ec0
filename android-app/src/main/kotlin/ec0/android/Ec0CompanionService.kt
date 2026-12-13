@@ -319,6 +319,63 @@ class Ec0CompanionService : Service() {
         private val _pendingProjectionMirror = MutableStateFlow<PendingProjectionMirrorRequest?>(null)
         val pendingProjectionMirror: StateFlow<PendingProjectionMirrorRequest?> = _pendingProjectionMirror.asStateFlow()
 
+        private val _activeSidecarCommand = MutableStateFlow<ec0.core.engine.protocol.SidecarStartCommand?>(null)
+        val activeSidecarCommand: StateFlow<ec0.core.engine.protocol.SidecarStartCommand?> = _activeSidecarCommand.asStateFlow()
+
+        fun onSidecarStartedFromDesktop(command: ec0.core.engine.protocol.SidecarStartCommand) {
+            _activeSidecarCommand.value = command
+        }
+
+        fun onSidecarStoppedFromDesktop() {
+            _activeSidecarCommand.value = null
+            SidecarDisplayActivity.closeIfOpen()
+        }
+
+        fun connectedDesktopHost(): String? {
+            val host = activeHost ?: return null
+            val node = host.runtime.node
+            val connectedId = node.connectionStates.value
+                .entries.firstOrNull { it.value == EngineConnectionState.CONNECTED }?.key
+                ?: return null
+            return node.activeSessionFor(connectedId)?.peerRemoteIp
+                ?: node.discoveredPeers.value
+                    .firstOrNull { it.deviceId.equals(connectedId, ignoreCase = true) }
+                    ?.addresses?.firstOrNull()
+        }
+
+        fun sendSidecarTouch(event: ec0.core.engine.protocol.SidecarTouchInputEvent) {
+            val host = activeHost ?: return
+            val scope = activeServiceScope ?: return
+            scope.launch(Dispatchers.IO) {
+                val node = host.runtime.node
+                val session = node.pinnedPeers.value.firstNotNullOfOrNull { peer ->
+                    node.activeSessionFor(peer.deviceId) ?: node.activeSessionFor(peer.deviceId.lowercase())
+                } ?: node.connectionStates.value
+                    .filterValues { it == EngineConnectionState.CONNECTED }
+                    .keys
+                    .firstNotNullOfOrNull { node.activeSessionFor(it) }
+                    ?: return@launch
+                runCatching { node.sidecarDisplayService.sendTouchInput(event, session) }
+            }
+        }
+
+        fun stopSidecarFromPhone() {
+            _activeSidecarCommand.value = null
+            SidecarDisplayActivity.closeIfOpen()
+            val host = activeHost ?: return
+            val scope = activeServiceScope ?: return
+            scope.launch(Dispatchers.IO) {
+                val node = host.runtime.node
+                val session = node.pinnedPeers.value.firstNotNullOfOrNull { peer ->
+                    node.activeSessionFor(peer.deviceId) ?: node.activeSessionFor(peer.deviceId.lowercase())
+                } ?: node.connectionStates.value
+                    .filterValues { it == EngineConnectionState.CONNECTED }
+                    .keys
+                    .firstNotNullOfOrNull { node.activeSessionFor(it) }
+                runCatching { node.sidecarDisplayService.stopSidecar(session) }
+            }
+        }
+
         fun startProjectionMirrorWithGrant(resultCode: Int, resultData: Intent): Boolean {
             val req = _pendingProjectionMirror.value ?: return false
             _pendingProjectionMirror.value = null
@@ -524,6 +581,29 @@ class Ec0CompanionService : Service() {
                     }
                 }
                 callMonitor.start()
+                Ec0UniversalControlAccessibilityService.onReturnToDesktopRequested = { leaveCmd ->
+                    serviceScope.launch(Dispatchers.IO) {
+                        val sessions = runtime.node.pinnedPeers.value.mapNotNull { peer ->
+                            runtime.node.activeSessionFor(peer.deviceId)
+                                ?: runtime.node.activeSessionFor(peer.deviceId.lowercase())
+                        }.ifEmpty {
+                            runtime.node.connectionStates.value
+                                .filterValues { it == EngineConnectionState.CONNECTED }
+                                .keys
+                                .mapNotNull { runtime.node.activeSessionFor(it) }
+                        }
+                        for (session in sessions) {
+                            runCatching {
+                                session.sendCmd(
+                                    cmdType = ec0.core.engine.protocol.UniversalControlProtocol.CMD_CURSOR_HANDOFF,
+                                    cmdBody = leaveCmd.toJsonObject(),
+                                    category = ec0.core.engine.protocol.UniversalControlProtocol.CATEGORY_INPUT,
+                                    timestampMs = System.currentTimeMillis(),
+                                )
+                            }
+                        }
+                    }
+                }
 
                 val vfsPhoneService = VfsPhoneService(
                     rootsProvider = { Ec0CompanionServiceHelpers.buildAndroidVfsRoots(appContext) },
@@ -791,8 +871,12 @@ class Ec0CompanionService : Service() {
             if (focused) activeClipboardWatcher?.onFocusGained()
         }
 
-        fun pushClipboardFromActivity(text: String, isSensitive: Boolean = false) {
-            activeClipboardWatcher?.pushText(text, isSensitive, forceFocused = true)
+        fun pushClipboardFromActivity(
+            text: String,
+            isSensitive: Boolean = false,
+            forcePush: Boolean = false,
+        ) {
+            activeClipboardWatcher?.pushText(text, isSensitive, forceFocused = true, forcePush = forcePush)
             val trimmed = text.trim()
             if (trimmed.isNotEmpty()) {
                 activeHost?.runtime?.node?.clipboardShelfManager?.recordItem(
@@ -803,8 +887,19 @@ class Ec0CompanionService : Service() {
             }
         }
 
-        fun pushClipboardImageFromActivity(uri: Uri, mimeHint: String? = null, isSensitive: Boolean = false) {
-            activeClipboardWatcher?.pushImageUri(uri, mimeHint, isSensitive)
+        fun pushClipboardImageFromActivity(
+            uri: Uri,
+            mimeHint: String? = null,
+            isSensitive: Boolean = false,
+            forcePush: Boolean = false,
+        ) {
+            activeClipboardWatcher?.pushImageUri(
+                uri = uri,
+                mimeHint = mimeHint,
+                isSensitive = isSensitive,
+                forceFocused = true,
+                forcePush = forcePush,
+            )
         }
 
         fun hasAnyPairedPeer(context: Context): Boolean {

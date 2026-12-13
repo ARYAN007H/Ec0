@@ -237,6 +237,8 @@ class CamDroidStreamReceiver(
         streamToken: String,
         requestedFps: Int = 30,
         requestedCodec: String = "mjpeg",
+        requestedResolution: String = "1080p",
+        requestedAudio: Boolean = false,
     ): CamDroidReceiverSnapshot = synchronized(lock) {
         stopActiveLocked()
 
@@ -246,6 +248,10 @@ class CamDroidStreamReceiver(
         val normalizedCodec = when (requestedCodec.lowercase()) {
             "h264", "mjpeg" -> requestedCodec.lowercase()
             else -> "mjpeg"
+        }
+        val normalizedRes = when (requestedResolution.lowercase()) {
+            "480p", "720p", "1080p", "4k" -> requestedResolution.lowercase()
+            else -> "1080p"
         }
         update { CamDroidReceiverSnapshot(state = CamDroidReceiverState.CONNECTING) }
         val sock = try {
@@ -279,9 +285,9 @@ class CamDroidStreamReceiver(
                         CamDroidV1Codec.controlCommandPacket(
                             CamDroidControlCommand.Start(
                                 codec = normalizedCodec,
-                                resolution = "1080p",
-                                fps = requestedFps.coerceIn(30, 60),
-                                audio = false,
+                                resolution = normalizedRes,
+                                fps = requestedFps.coerceIn(15, 60),
+                                audio = requestedAudio,
                             ),
                         ),
                     ),
@@ -329,7 +335,14 @@ class CamDroidStreamReceiver(
             return failLocked("Phone reported an invalid capture config")
         }
         try {
-            val handle = sinkLauncher.launch(buildFfmpegArgv(config))
+            val currentEffects = effectsProvider()
+            var handle = sinkLauncher.launch(buildFfmpegArgv(config, currentEffects))
+            if (!handle.isAlive && currentEffects.hwDecodePreference != "software" && currentEffects.hwDecodePreference != "auto") {
+                runCatching { handle.close() }
+                handle = sinkLauncher.launch(
+                    buildFfmpegArgv(config, currentEffects.copy(hwDecodePreference = "software")),
+                )
+            }
             if (!handle.isAlive) {
                 val diag = handle.lastDiagnosticOutput()?.let { " ($it)" }.orEmpty()
                 runCatching { handle.close() }
@@ -466,8 +479,8 @@ class CamDroidStreamReceiver(
             add("-flags"); add("low_delay")
             add("-use_wallclock_as_timestamps"); add("1")
             if (safeInputFormat == "h264") {
-                add("-probesize"); add("32")
-                add("-analyzeduration"); add("0")
+                add("-probesize"); add("32768")
+                add("-analyzeduration"); add("100000")
                 when (effects.hwDecodePreference) {
                     "vaapi" -> {
                         add("-hwaccel"); add("vaapi")

@@ -103,6 +103,15 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <!-- Wireless Second Display ("Extended Sidecar"): fullscreen hardware-decoded desktop receiver. -->
+        <activity
+            android:name=".SidecarDisplayActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <service
             android:name=".Ec0CompanionService"
             android:label="ec0 Companion Service"

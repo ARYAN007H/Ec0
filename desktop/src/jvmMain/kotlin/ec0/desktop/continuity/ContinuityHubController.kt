@@ -277,7 +277,21 @@ class ContinuityHubController(
         },
     )
 
-    val screenEdgeWatcher = LinuxScreenEdgeWatcher(
+    internal val universalControlInputOverlay: UniversalControlInputOverlay = UniversalControlInputOverlay(
+        onPointerEvent = { action, dx, dy, buttonsMask, scrollY ->
+            sendRemotePointerEvent(
+                action = action,
+                dx = dx,
+                dy = dy,
+                scrollY = scrollY,
+                buttonsMask = buttonsMask,
+            )
+        },
+        onTextCommit = { text -> sendRemoteTextCommit(text) },
+        onEscapeReturn = { screenEdgeWatcher.forceReturnToLocal() },
+    )
+
+    val screenEdgeWatcher: LinuxScreenEdgeWatcher = LinuxScreenEdgeWatcher(
         universalControlService = node.universalControlService,
         activePeerProvider = {
             val peerId = targetPeerDeviceIds().firstOrNull { node.activeSessionFor(it) != null }
@@ -293,8 +307,10 @@ class ContinuityHubController(
             )
         },
         onHandoffChanged = { cmd ->
-            _statusBanner.value = if (cmd.action == CursorHandoffCommand.ACTION_ENTER) {
-                "Universal Control active on paired phone (${cmd.edge.wireName} edge)"
+            val entering = cmd.action == CursorHandoffCommand.ACTION_ENTER
+            universalControlInputOverlay.setActive(entering)
+            _statusBanner.value = if (entering) {
+                "Universal Control active on paired phone (entered ${cmd.edge.wireName} edge · Esc to return)"
             } else {
                 "Cursor returned to local desktop"
             }
@@ -479,6 +495,48 @@ class ContinuityHubController(
     val screenshotPreview: StateFlow<DesktopScreenshotPreview?> = _screenshotPreview.asStateFlow()
 
     fun start(startMdns: Boolean = true) {
+        node.universalControlService.onRemoteCursorHandoffHandler = { cmd ->
+            if (cmd.action == CursorHandoffCommand.ACTION_LEAVE) {
+                screenEdgeWatcher.onRemoteReturnedToLocal(cmd)
+            }
+        }
+        var lastSidecarTouchPx: Pair<Int, Int>? = null
+        node.sidecarDisplayService.onTouchInputInjectedHandler = { ev ->
+            val st = node.sidecarDisplayService.state.value
+            val relX = ((ev.xPermille10k / 10_000.0) * st.width).toInt().coerceIn(0, st.width)
+            val relY = ((ev.yPermille10k / 10_000.0) * st.height).toInt().coerceIn(0, st.height)
+            val targetX = st.offsetX + relX
+            val targetY = st.offsetY + relY
+            when (ev.action) {
+                "down" -> {
+                    lastSidecarTouchPx = targetX to targetY
+                    LinuxScreenEdgeWatcher.defaultPointerWarp(targetX, targetY)
+                    adaptiveInputSink.onPointerEvent(
+                        InputPointerEvent(action = InputProtocol.POINTER_ACTION_DOWN, buttonsMask = 1),
+                    )
+                }
+                "move", "hover" -> {
+                    val prev = lastSidecarTouchPx
+                    lastSidecarTouchPx = targetX to targetY
+                    if (!LinuxScreenEdgeWatcher.defaultPointerWarp(targetX, targetY) && prev != null) {
+                        adaptiveInputSink.onPointerEvent(
+                            InputPointerEvent(
+                                action = InputProtocol.POINTER_ACTION_MOVE,
+                                dx = (targetX - prev.first).coerceIn(-256, 256),
+                                dy = (targetY - prev.second).coerceIn(-256, 256),
+                                buttonsMask = if (ev.action == "move") 1 else 0,
+                            ),
+                        )
+                    }
+                }
+                "up", "cancel" -> {
+                    lastSidecarTouchPx = null
+                    adaptiveInputSink.onPointerEvent(
+                        InputPointerEvent(action = InputProtocol.POINTER_ACTION_UP, buttonsMask = 1),
+                    )
+                }
+            }
+        }
         node.startServer(startMdns = startMdns)
         node.diagnosticRingBuffer.record("INFO", "hub", "Continuity hub started on port ${node.boundServerPort}")
         runCatching {
@@ -696,9 +754,37 @@ class ContinuityHubController(
 
     fun syncLocalClipboardNow() {
         scope.launch(Dispatchers.IO) {
-            val item = clipboardBridge.pollLocalClipboardForChange() ?: return@launch
-            broadcastClipboardItem(item)
+            val item = clipboardBridge.readCurrentClipboardItem()
+            if (item == null) {
+                _statusBanner.value = "Desktop clipboard is empty or unreadable"
+                return@launch
+            }
+            broadcastClipboardItem(item, forcePush = true)
+            _statusBanner.value = "Pushed desktop clipboard (${item.mime}, ${item.bytes.size} B) to paired device"
         }
+    }
+
+    /**
+     * Directly pushes UTF-8 text to all connected paired devices (and best-effort writes
+     * the local OS clipboard). Works reliably in headless/MCP/Wayland sessions where AWT
+     * `Toolkit.systemClipboard` is unavailable.
+     */
+    fun pushClipboardTextDirect(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val item = ClipboardItem.text(text)
+        val localUpdated = runCatching {
+            clipboardBridge.applyRemoteClipboardToSystem(item, allowSensitive = true)
+            true
+        }.getOrDefault(false)
+        node.clipboardShelfManager.recordItem(
+            item = item,
+            sourceAlias = desktopAlias,
+            isRemote = false,
+        )
+        broadcastClipboardItem(item, forcePush = true)
+        _lastSyncedClipSummary.value = "Outgoing ${item.mime} · ${item.bytes.size} B"
+        _statusBanner.value = "Pushed clipboard text (${item.bytes.size} B) to paired device"
+        return localUpdated || node.activeSessions().isNotEmpty()
     }
 
     fun sendCopiedFilesFromClipboard() {
@@ -760,14 +846,14 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             val item = ClipboardItem.text(text, isSensitive = isSensitive)
             clipboardBridge.applyRemoteClipboardToSystem(item, allowSensitive = isSensitive)
-            broadcastClipboardItem(item)
+            broadcastClipboardItem(item, forcePush = true)
             if (isSensitive) scheduleSensitiveClipboardScrub(item.sha256Hex, ttlMs = 30_000L)
         }
     }
 
-    internal fun broadcastClipboardItem(item: ClipboardItem) {
+    internal fun broadcastClipboardItem(item: ClipboardItem, forcePush: Boolean = false) {
         node.clipboardShelfManager.recordItem(item = item, sourceAlias = desktopAlias, isRemote = false)
-        for (peerId in targetPeerDeviceIds()) node.sendOrQueueClipboard(peerId, item)
+        for (peerId in targetPeerDeviceIds()) node.sendOrQueueClipboard(peerId, item, forcePush = forcePush)
         val sensTag = if (item.isSensitive) " · sensitive (30s TTL)" else ""
         _lastSyncedClipSummary.value = "Synced ${item.bytes.size} B to paired device$sensTag"
     }
@@ -1082,6 +1168,7 @@ class ContinuityHubController(
         runCatching { webDavMountServer?.close() }
         runCatching { desktopNotificationMonitor?.stop() }
         runCatching { dbusMonitorProcessRef.getAndSet(null)?.destroyForcibly() }
+        runCatching { universalControlInputOverlay.close() }
         runCatching { screenEdgeWatcher.close() }
         runCatching { bleProximityScanner.close() }
         runCatching { adaptiveInputSink.close() }

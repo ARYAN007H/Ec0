@@ -50,8 +50,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ColorScheme
@@ -116,10 +115,9 @@ import kotlinx.coroutines.delay
 
 enum class Section(val label: String, val icon: ImageVector, val shortcutHint: String) {
     HOME("Home", Icons.Filled.Home, "1"),
-    TRANSFERS("Transfers", Icons.Filled.SwapHoriz, "2"),
-    SHARE("Files", Icons.Filled.Folder, "3"),
-    SYNC("Continuity", Icons.Filled.Sync, "4"),
-    SETTINGS("Settings", Icons.Filled.Settings, "5"),
+    FILES("Files", Icons.Filled.Folder, "2"),
+    MORE("More", Icons.Filled.Tune, "3"),
+    SETTINGS("Settings", Icons.Filled.Settings, "4"),
 }
 
 /**
@@ -218,15 +216,12 @@ fun Ec0App(
                             section = Section.HOME; true
                         }
                         mod && !event.isShiftPressed && event.key == Key.Two -> {
-                            section = Section.TRANSFERS; true
+                            section = Section.FILES; true
                         }
                         mod && !event.isShiftPressed && event.key == Key.Three -> {
-                            section = Section.SHARE; true
+                            section = Section.MORE; true
                         }
                         mod && !event.isShiftPressed && event.key == Key.Four -> {
-                            section = Section.SYNC; true
-                        }
-                        mod && !event.isShiftPressed && event.key == Key.Five -> {
                             section = Section.SETTINGS; true
                         }
                         mod && event.isShiftPressed && event.key == Key.M -> {
@@ -708,12 +703,12 @@ private fun DesktopStudioSidebar(
                         softWrap = false,
                         modifier = Modifier.weight(1f),
                     )
-                    if (item == Section.TRANSFERS && activeTransferCount > 0) {
+                    if (item == Section.FILES && activeTransferCount > 0) {
                         Text(
                             activeTransferCount.toString(),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.tertiary,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
@@ -798,7 +793,7 @@ private fun DesktopStudioSidebar(
 
 @Composable
 private fun SectionIcon(section: Section, activeTransferCount: Int) {
-    if (section == Section.TRANSFERS && activeTransferCount > 0) {
+    if (section == Section.FILES && activeTransferCount > 0) {
         BadgedBox(badge = { Badge { Text(activeTransferCount.toString()) } }) {
             Icon(section.icon, contentDescription = section.label)
         }
@@ -829,9 +824,8 @@ private fun SectionContent(
     ) { s ->
         when (s) {
             Section.HOME -> HomePanel(bridge, pickFile, compact)
-            Section.TRANSFERS -> TransfersPanel(bridge)
-            Section.SHARE -> SharePanel(bridge, pickFile, compact)
-            Section.SYNC -> SyncPanel(bridge)
+            Section.FILES -> SharePanel(bridge, pickFile, compact)
+            Section.MORE -> SyncPanel(bridge)
             Section.SETTINGS -> SettingsPanel(bridge)
         }
     }

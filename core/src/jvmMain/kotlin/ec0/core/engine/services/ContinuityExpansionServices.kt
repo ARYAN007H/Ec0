@@ -57,14 +57,19 @@ class UniversalControlService(
     private val _lastHandoffEvent = MutableStateFlow<CursorHandoffCommand?>(null)
     val lastHandoffEvent: StateFlow<CursorHandoffCommand?> = _lastHandoffEvent.asStateFlow()
 
+    @Volatile
+    var onRemoteCursorHandoffHandler: ((CursorHandoffCommand) -> Unit)? = null
+
     fun setConfiguredEdge(edge: ScreenEdge) {
         _configuredEdge.value = edge
     }
 
     /**
      * Evaluates local pointer coordinates `(x, y)` against the monitor bounds
-     * `(screenWidth, screenHeight)`. When the pointer reaches the configured edge,
-     * sends a `cursor_handoff` (`enter`) command to [peerDeviceId] over [session].
+     * `(screenWidth, screenHeight)`. When the pointer reaches the configured local edge
+     * (e.g. laptop `RIGHT`), sends a `cursor_handoff` (`enter`) command with the
+     * **opposite** entry edge (e.g. phone `LEFT`) so the cursor enters the remote
+     * screen naturally and continues moving in the same direction.
      */
     fun evaluateLocalPointerAtEdge(
         x: Int,
@@ -78,8 +83,8 @@ class UniversalControlService(
         if (screenWidth <= 1 || screenHeight <= 1) return null
         if (nowMs - lastTransitionMs < handoffCooldownMs) return null
 
-        val edge = _configuredEdge.value
-        val hitEdge = when (edge) {
+        val localEdge = _configuredEdge.value
+        val hitEdge = when (localEdge) {
             ScreenEdge.LEFT -> x <= 0
             ScreenEdge.RIGHT -> x >= screenWidth - 1
             ScreenEdge.TOP -> y <= 0
@@ -87,16 +92,17 @@ class UniversalControlService(
         }
         if (!hitEdge || _activeRemotePeerId.value != null) return null
 
-        val permille = when (edge) {
+        val permille = when (localEdge) {
             ScreenEdge.LEFT, ScreenEdge.RIGHT ->
                 ((y.coerceIn(0, screenHeight).toLong() * 1000L) / screenHeight.toLong()).toInt()
             ScreenEdge.TOP, ScreenEdge.BOTTOM ->
                 ((x.coerceIn(0, screenWidth).toLong() * 1000L) / screenWidth.toLong()).toInt()
         }.coerceIn(0, 1000)
 
+        val targetEntryEdge = localEdge.opposite()
         val cmd = CursorHandoffCommand(
             action = CursorHandoffCommand.ACTION_ENTER,
-            edge = edge,
+            edge = targetEntryEdge,
             positionPermille = permille,
         )
         lastTransitionMs = nowMs
@@ -120,10 +126,10 @@ class UniversalControlService(
         positionPermille: Int = 500,
         nowMs: Long = System.currentTimeMillis(),
     ): CursorHandoffCommand = lock.withLock {
-        val edge = _configuredEdge.value
+        val localEdge = _configuredEdge.value
         val cmd = CursorHandoffCommand(
             action = CursorHandoffCommand.ACTION_LEAVE,
-            edge = edge.opposite(),
+            edge = localEdge.opposite(),
             positionPermille = positionPermille.coerceIn(0, 1000),
         )
         lastTransitionMs = nowMs
@@ -149,9 +155,11 @@ class UniversalControlService(
             _lastHandoffEvent.value = cmd
             if (cmd.action == CursorHandoffCommand.ACTION_LEAVE) {
                 _activeRemotePeerId.value = null
+                lastTransitionMs = System.currentTimeMillis()
             }
         }
         onRemoteCursorHandoff(cmd)
+        onRemoteCursorHandoffHandler?.invoke(cmd)
         return true
     }
 }

@@ -200,9 +200,24 @@ class AndroidAppState(
         if (clip.itemCount == 0) return
         val sensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
-        val text = runCatching { clip.getItemAt(0).coerceToText(appContext)?.toString() }.getOrNull().orEmpty()
+        val item = clip.getItemAt(0)
+        val uri = item.uri
+        if (uri != null) {
+            val mime = (0 until clip.description.mimeTypeCount)
+                .map { clip.description.getMimeType(it) }
+                .firstNotNullOfOrNull { ClipboardImagePolicy.normalizeSupportedImageMime(it) }
+                ?: runCatching { appContext.contentResolver.getType(uri) }
+                    .getOrNull()
+                    ?.let { ClipboardImagePolicy.normalizeSupportedImageMime(it) }
+            if (mime != null) {
+                Ec0CompanionService.pushClipboardImageFromActivity(uri, mime, sensitive, forcePush = true)
+                _statusBanner.value = "Pushed image clipboard to paired PC"
+                return
+            }
+        }
+        val text = runCatching { item.coerceToText(appContext)?.toString() }.getOrNull().orEmpty()
         if (text.isNotBlank()) {
-            Ec0CompanionService.pushClipboardFromActivity(text, sensitive)
+            Ec0CompanionService.pushClipboardFromActivity(text, sensitive, forcePush = true)
             _statusBanner.value = "Pushed clipboard to paired PC"
         }
     }
@@ -768,14 +783,24 @@ class AndroidAppState(
         )
         appScope.launch(Dispatchers.IO) {
             runCatching { settingsStore.setCameraDeniedOnce(!granted) }
+            if (granted) {
+                runCatching { serviceHost.runtime.onDeviceWakeOrNetworkValidated() }
+            }
         }
     }
 
     fun refreshCameraGrant(shouldShowRationale: Boolean = false) {
+        val wasGranted = cameraGrantInputs.value.granted
+        val nowGranted = hasCameraPermissionImpl()
         cameraGrantInputs.value = cameraGrantInputs.value.copy(
-            granted = hasCameraPermissionImpl(),
+            granted = nowGranted,
             shouldShowRationale = shouldShowRationale,
         )
+        if (!wasGranted && nowGranted) {
+            appScope.launch(Dispatchers.IO) {
+                runCatching { serviceHost.runtime.onDeviceWakeOrNetworkValidated() }
+            }
+        }
     }
 
     fun refreshSetupChecksNow() {

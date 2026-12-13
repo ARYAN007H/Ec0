@@ -259,17 +259,21 @@ class AndroidHonestPlatformCallbacks(
     }
 
     override fun onSidecarStart(command: SidecarStartCommand) {
+        Ec0CompanionService.onSidecarStartedFromDesktop(command)
+        val displayIntent = Intent(appContext, SidecarDisplayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(displayIntent) }
         postProActionNotification(
             notifId = SIDECAR_NOTIF_ID,
-            title = "Sidecar display connected",
-            text = "Receiving ${command.width}x${command.height}@${command.fps}fps (${command.codec.uppercase()}) from paired PC",
-            launchIntent = Intent(appContext, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-            },
+            title = "Sidecar display active — tap to open",
+            text = "Streaming ${command.width}x${command.height}@${command.fps}fps (${command.codec.uppercase()}) from paired PC",
+            launchIntent = displayIntent,
         )
     }
 
     override fun onSidecarStop() {
+        Ec0CompanionService.onSidecarStoppedFromDesktop()
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(SIDECAR_NOTIF_ID)
@@ -390,6 +394,20 @@ class AndroidHonestPlatformCallbacks(
             notifId = BROWSER_HANDOFF_NOTIF_ID,
             title = "Continue from PC: $label",
             text = subtitle,
+            launchIntent = openIntent,
+        )
+    }
+
+    override fun onHandoffOpenUrl(url: String, title: String) {
+        val safeUrl = runCatching { ec0.core.engine.protocol.HandoffProtocol.validateSafeHandoffUrl(url) }.getOrNull()
+            ?: return
+        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        postProActionNotification(
+            notifId = BROWSER_HANDOFF_NOTIF_ID + 1,
+            title = title.ifBlank { "Link from PC" },
+            text = "Tap to open $safeUrl",
             launchIntent = openIntent,
         )
     }

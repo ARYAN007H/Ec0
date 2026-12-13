@@ -135,7 +135,7 @@ data class LinuxSystemCapabilities(
         get() = hasNotifySend || hasGdbus
 
     val screenMirrorReady: Boolean
-        get() = (hasAdb && hasScrcpy) || hasFfplay
+        get() = (hasAdb && hasScrcpy) || hasFfmpeg || hasFfplay
 
     val continuityCameraReady: Boolean
         get() = v4l2DeviceReady && (hasFfmpeg || hasCamDroidCli || (hasAdb && hasScrcpy))
@@ -300,18 +300,45 @@ class LinuxClipboardBridge(
     ): Boolean = synchronized(lock) {
         if (item.isSensitive && !allowSensitive) return false
         val display = displayServerProvider()
-        val command = buildWriteCommand(display, item.mime) ?: return false
-        return try {
-            val result = executor.execute(command = command, stdin = item.bytes)
-            if (result.exitCode == 0) {
-                lastObservedSha256Hex = item.sha256Hex.lowercase()
-                true
-            } else {
-                false
-            }
-        } catch (_: Exception) {
+        val command = buildWriteCommand(display, item.mime)
+        val cliOk = if (command != null) {
+            runCatching {
+                val result = executor.execute(command = command, stdin = item.bytes)
+                result.exitCode == 0
+            }.getOrDefault(false)
+        } else {
             false
         }
+        if (cliOk) {
+            lastObservedSha256Hex = item.sha256Hex.lowercase()
+            return true
+        }
+        // Fallback to JVM AWT clipboard for plain text when wl-copy/xclip is unavailable.
+        if (item.mime == ClipboardMime.TEXT_PLAIN && writeAwtTextClipboard(item.asUtf8Text())) {
+            lastObservedSha256Hex = item.sha256Hex.lowercase()
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Reads the current Linux system clipboard unconditionally (without suppressing
+     * if unchanged) so explicit "Push Clipboard Now" actions always deliver the clip.
+     */
+    fun readCurrentClipboardItem(preferImagePng: Boolean = false): ClipboardItem? = synchronized(lock) {
+        val display = displayServerProvider()
+        if (display == LinuxDisplayServer.HEADLESS) return null
+        val item = if (preferImagePng) {
+            readSystemClipboard(display, ClipboardMime.IMAGE_PNG)
+                ?: readSystemClipboard(display, ClipboardMime.TEXT_PLAIN)
+        } else {
+            readSystemClipboard(display, ClipboardMime.TEXT_PLAIN)
+                ?: readSystemClipboard(display, ClipboardMime.IMAGE_PNG)
+        }
+        if (item != null) {
+            lastObservedSha256Hex = item.sha256Hex.lowercase()
+        }
+        item
     }
 
     /**
@@ -443,28 +470,94 @@ class LinuxClipboardBridge(
         runCatching { item.asUtf8Text() }.getOrNull()
     }
 
+    private fun looksLikeBinaryImage(bytes: ByteArray): Boolean {
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) return true // PNG
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) return true // JPEG
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x47.toByte() &&
+            bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() &&
+            bytes[3] == 0x38.toByte()
+        ) return true // GIF
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return true // WebP
+        return false
+    }
+
+    private fun readAwtTextClipboard(): ClipboardItem? {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return null
+        return runCatching {
+            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            if (!cb.isDataFlavorAvailable(java.awt.datatransfer.DataFlavor.stringFlavor)) return null
+            val text = cb.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
+            if (text.isNullOrEmpty()) null else ClipboardItem.text(text)
+        }.getOrNull()
+    }
+
+    private fun writeAwtTextClipboard(text: String): Boolean {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return false
+        return runCatching {
+            val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            cb.setContents(java.awt.datatransfer.StringSelection(text), null)
+            true
+        }.getOrDefault(false)
+    }
+
     private fun readSystemClipboard(display: LinuxDisplayServer, mimeType: String): ClipboardItem? {
         val cmd = buildReadCommand(display, mimeType) ?: return null
         val primary = runCatching { executor.execute(command = cmd) }.getOrNull()
         if (primary != null && primary.exitCode == 0 && primary.stdout.isNotEmpty()) {
-            return ClipboardItem(
-                mime = mimeType,
-                bytes = primary.stdout,
-            )
+            if (mimeType != ClipboardMime.TEXT_PLAIN || !looksLikeBinaryImage(primary.stdout)) {
+                return ClipboardItem(
+                    mime = mimeType,
+                    bytes = primary.stdout,
+                )
+            }
         }
         // Wayland apps (Chromium, Firefox, Electron, Hyprland terminals) frequently advertise
-        // only `text/plain;charset=utf-8` or `UTF8_STRING`; letting `wl-paste --no-newline`
-        // auto-negotiate text MIME recovers those clips cleanly.
+        // `text/plain;charset=utf-8` or `UTF8_STRING`; try explicit UTF-8 first before bare `wl-paste`,
+        // and reject binary image magic headers so screenshots are read as image/png instead!
         if (display == LinuxDisplayServer.WAYLAND && mimeType == ClipboardMime.TEXT_PLAIN) {
+            val utf8Res = runCatching {
+                executor.execute(command = listOf("wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8"))
+            }.getOrNull()
+            if (utf8Res != null && utf8Res.exitCode == 0 && utf8Res.stdout.isNotEmpty() && !looksLikeBinaryImage(utf8Res.stdout)) {
+                return ClipboardItem(mime = ClipboardMime.TEXT_PLAIN, bytes = utf8Res.stdout)
+            }
             val fallback = runCatching {
                 executor.execute(command = listOf("wl-paste", "--no-newline"))
             }.getOrNull()
-            if (fallback != null && fallback.exitCode == 0 && fallback.stdout.isNotEmpty()) {
+            if (fallback != null && fallback.exitCode == 0 && fallback.stdout.isNotEmpty() && !looksLikeBinaryImage(fallback.stdout)) {
                 return ClipboardItem(
                     mime = ClipboardMime.TEXT_PLAIN,
                     bytes = fallback.stdout,
                 )
             }
+        }
+        // X11 apps frequently advertise UTF8_STRING rather than text/plain.
+        if (display == LinuxDisplayServer.X11 && mimeType == ClipboardMime.TEXT_PLAIN) {
+            val utf8Res = runCatching {
+                executor.execute(command = listOf("xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-o"))
+            }.getOrNull()
+            if (utf8Res != null && utf8Res.exitCode == 0 && utf8Res.stdout.isNotEmpty() && !looksLikeBinaryImage(utf8Res.stdout)) {
+                return ClipboardItem(mime = ClipboardMime.TEXT_PLAIN, bytes = utf8Res.stdout)
+            }
+        }
+        if (mimeType == ClipboardMime.TEXT_PLAIN) {
+            return readAwtTextClipboard()
         }
         return null
     }

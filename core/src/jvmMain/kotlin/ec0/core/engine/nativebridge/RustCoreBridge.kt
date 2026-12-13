@@ -153,6 +153,15 @@ object RustCoreBridge {
     @JvmStatic
     private external fun nativeX25519DiffieHellman(scalar32: ByteArray, peerPub32: ByteArray): ByteArray?
 
+    @JvmStatic
+    private external fun nativeIsAnnexBKeyOrConfig(data: ByteArray): Boolean
+
+    @JvmStatic
+    private external fun nativeFindJpegFrameBounds(data: ByteArray): Long
+
+    @JvmStatic
+    private external fun nativeUniversalControlOppositeEdge(edgeOrdinal: Int): Int
+
     // ---- Safe Kotlin typed wrappers ----
 
     /** Returns Pair(ek[1184], dk[2400]) or null if native engine unavailable. */
@@ -281,5 +290,27 @@ object RustCoreBridge {
         if (!isNativeAvailable || scalar32.size != 32 || peerPub32.size != 32) return null
         val shared = runCatching { nativeX25519DiffieHellman(scalar32, peerPub32) }.getOrNull() ?: return null
         return if (shared.size == 32) shared else null
+    }
+
+    /** Zero-allocation Rust Annex-B H.264/HEVC keyframe/SPS/PPS detector, or null if native unavailable. */
+    fun isAnnexBKeyOrConfig(data: ByteArray): Boolean? {
+        if (!isNativeAvailable || data.size < 4) return null
+        return runCatching { nativeIsAnnexBKeyOrConfig(data) }.getOrNull()
+    }
+
+    /** Fast Rust JPEG frame boundary scanner `(startInclusive, endExclusive)`, or null if unavailable/incomplete. */
+    fun findJpegFrameBounds(data: ByteArray): Pair<Int, Int>? {
+        if (!isNativeAvailable || data.size < 4) return null
+        val packed = runCatching { nativeFindJpegFrameBounds(data) }.getOrNull() ?: return null
+        if (packed < 0L) return null
+        val start = (packed ushr 32).toInt()
+        val end = (packed and 0xFFFF_FFFFL).toInt()
+        return if (start in 0 until end && end <= data.size) start to end else null
+    }
+
+    /** Canonical Rust Universal Control opposite edge resolver, or null if native unavailable. */
+    fun universalControlOppositeEdge(edgeOrdinal: Int): Int? {
+        if (!isNativeAvailable) return null
+        return runCatching { nativeUniversalControlOppositeEdge(edgeOrdinal) }.getOrNull()
     }
 }

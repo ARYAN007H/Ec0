@@ -279,6 +279,8 @@ data class SidecarStartCommand(
     val codec: String = "h264",
     val extendMode: Boolean = true,
     val streamPort: Int = 49892,
+    val streamHost: String? = null,
+    val streamTokenHex: String? = null,
 ) {
     init {
         require(width in 640..3840 && height in 480..2160) { "Sidecar resolution out of bounds: ${width}x${height}" }
@@ -286,6 +288,16 @@ data class SidecarStartCommand(
         require(bitrateKbps in 500..40_000) { "Sidecar bitrateKbps must be in 500..40000" }
         require(codec in SidecarDisplayProtocol.VALID_CODECS) { "Unsupported sidecar codec: '$codec'" }
         require(streamPort in 1024..65535) { "Sidecar streamPort out of range: $streamPort" }
+        if (streamHost != null) {
+            require(streamHost.length in 1..128 && streamHost.none { it.isWhitespace() }) {
+                "Invalid sidecar streamHost"
+            }
+        }
+        if (streamTokenHex != null) {
+            require(streamTokenHex.length == 32 && streamTokenHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                "streamTokenHex must be 32 hex chars"
+            }
+        }
     }
 
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -294,7 +306,9 @@ data class SidecarStartCommand(
         put("extend_mode", extendMode)
         put("fps", fps)
         put("height", height)
+        if (!streamHost.isNullOrBlank()) put("stream_host", streamHost)
         put("stream_port", streamPort)
+        if (!streamTokenHex.isNullOrBlank()) put("stream_token", streamTokenHex)
         put("width", width)
     }
 
@@ -307,6 +321,8 @@ data class SidecarStartCommand(
             codec = (obj["codec"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "h264",
             extendMode = (obj["extend_mode"] as? JsonPrimitive)?.booleanOrNull ?: true,
             streamPort = (obj["stream_port"] as? JsonPrimitive)?.intOrNull ?: 49892,
+            streamHost = (obj["stream_host"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() },
+            streamTokenHex = (obj["stream_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() },
         )
     }
 }

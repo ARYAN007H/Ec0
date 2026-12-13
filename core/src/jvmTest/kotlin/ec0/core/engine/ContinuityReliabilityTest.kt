@@ -244,7 +244,7 @@ class ContinuityReliabilityTest {
         )
         assertNull(mid)
 
-        // Pointer hitting right edge (x = 1919, y = 540 -> 500 permille) triggers enter handoff
+        // Pointer hitting desktop right edge (x = 1919, y = 540 -> 500 permille) enters phone on its LEFT edge
         val enter = service.evaluateLocalPointerAtEdge(
             x = 1919,
             y = 540,
@@ -255,7 +255,7 @@ class ContinuityReliabilityTest {
         )
         assertNotNull(enter)
         assertEquals("enter", enter.action)
-        assertEquals(ScreenEdge.RIGHT, enter.edge)
+        assertEquals(ScreenEdge.LEFT, enter.edge)
         assertEquals(500, enter.positionPermille)
         assertEquals("phone-1", service.activeRemotePeerId.value)
 
