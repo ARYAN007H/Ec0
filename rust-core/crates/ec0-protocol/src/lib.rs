@@ -312,9 +312,17 @@ pub fn is_annexb_key_or_config(data: &[u8]) -> bool {
                     if h264_type == 5 || h264_type == 7 || h264_type == 8 {
                         return true;
                     }
-                    let hevc_type = (b >> 1) & 0x3F;
-                    if matches!(hevc_type, 19 | 20 | 32 | 33 | 34) {
-                        return true;
+                    // HEVC base-layer 2-byte NAL header: forbidden_zero_bit=0, nuh_layer_id=0
+                    // (so (b & 0x81) == 0 and (b2 & 0xF8) == 0), nuh_temporal_id_plus1 >= 1.
+                    // This prevents H.264 P-slices (0x41 -> (0x41 >> 1) == 32) from colliding with HEVC VPS.
+                    if nal_idx + 1 < len {
+                        let b2 = data[nal_idx + 1];
+                        if (b & 0x81) == 0 && (b2 & 0xF8) == 0 && (b2 & 0x07) >= 1 {
+                            let hevc_type = (b >> 1) & 0x3F;
+                            if matches!(hevc_type, 19 | 20 | 32 | 33 | 34) {
+                                return true;
+                            }
+                        }
                     }
                 }
                 i = nal_idx;
@@ -522,8 +530,10 @@ mod tests {
         assert!(is_annexb_key_or_config(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E]));
         // 3-byte start code + H.264 IDR (0x65 -> type 5)
         assert!(is_annexb_key_or_config(&[0, 0, 1, 0x65, 0x88, 0x84]));
-        // Non-IDR P-slice (0x41 -> type 1)
+        // Non-IDR P-slice (0x41 -> type 1; must NOT collide with HEVC VPS 32!)
         assert!(!is_annexb_key_or_config(&[0, 0, 0, 1, 0x41, 0x9A, 0x00]));
+        // Real HEVC VPS base-layer NAL (0x40 0x01 -> type 32, layer_id 0, tid 1)
+        assert!(is_annexb_key_or_config(&[0, 0, 0, 1, 0x40, 0x01, 0x0C]));
         // Tiny/empty input never panics
         assert!(!is_annexb_key_or_config(&[]));
         assert!(!is_annexb_key_or_config(&[0, 0, 1]));

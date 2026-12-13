@@ -368,10 +368,16 @@ internal class SidecarStreamServer(
                     if (startLen > 0) {
                         val nalIdx = i + startLen
                         if (nalIdx < data.size) {
-                            val h264Type = data[nalIdx].toInt() and 0x1F
+                            val b0 = data[nalIdx].toInt() and 0xFF
+                            val h264Type = b0 and 0x1F
                             if (h264Type == 7 || h264Type == 8) return true
-                            val hevcType = (data[nalIdx].toInt() ushr 1) and 0x3F
-                            if (hevcType == 32 || hevcType == 33 || hevcType == 34) return true
+                            if (nalIdx + 1 < data.size) {
+                                val b1 = data[nalIdx + 1].toInt() and 0xFF
+                                if ((b0 and 0x81) == 0 && (b1 and 0xF8) == 0 && (b1 and 0x07) >= 1) {
+                                    val hevcType = (b0 ushr 1) and 0x3F
+                                    if (hevcType == 32 || hevcType == 33 || hevcType == 34) return true
+                                }
+                            }
                         }
                         i = nalIdx
                         continue
