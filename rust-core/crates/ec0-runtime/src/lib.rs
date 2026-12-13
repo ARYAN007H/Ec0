@@ -672,12 +672,16 @@ impl Ec0Runtime {
                             }
                         }
                         Ok((FRAME_BULK_CHUNK, bytes)) => {
-                            if let Some((id, filename, expected_len, ref mut buf)) = pending_file {
-                                buf.extend_from_slice(&bytes);
-                                if buf.len() as u64 >= expected_len {
-                                    let data = std::mem::take(buf);
+                            let completed =
+                                if let Some((_, _, expected_len, buf)) = pending_file.as_mut() {
+                                    buf.extend_from_slice(&bytes);
+                                    buf.len() as u64 >= *expected_len
+                                } else {
+                                    false
+                                };
+                            if completed {
+                                if let Some((id, filename, _, data)) = pending_file.take() {
                                     self.finalize_received_file(&id, &filename, &data);
-                                    pending_file = None;
                                 }
                             }
                         }
