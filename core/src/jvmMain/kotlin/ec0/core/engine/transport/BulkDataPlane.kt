@@ -80,7 +80,11 @@ object BulkDataPlaneCrypto {
         transferId: String,
         tokenHex: String,
     ): ByteArray {
-        val info = "ec0-v1-bulk-plane|$transferId|$tokenHex".encodeToByteArray()
+        require(sessionId32.size == EngineConstants.SESSION_ID_BYTES) {
+            "sessionId32 must be ${EngineConstants.SESSION_ID_BYTES} bytes (got ${sessionId32.size})"
+        }
+        val sidHex = EngineEncoding.encodeHex(sessionId32)
+        val info = "ec0-v1-bulk-plane|$sidHex|$transferId|$tokenHex".encodeToByteArray()
         return HkdfSha256.expand(prk = sessionPrk, info = info, outLen = EngineConstants.SESSION_KEY_BYTES)
     }
 }

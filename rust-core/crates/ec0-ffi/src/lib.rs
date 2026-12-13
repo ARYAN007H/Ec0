@@ -4,10 +4,29 @@
 //! Target Kotlin class: `ec0.core.engine.nativebridge.RustCoreBridge`
 
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::collections::HashMap;
 use std::ptr;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use zeroize::Zeroize;
+
+type SessionHandleMap = Mutex<HashMap<i64, Arc<RwLock<ec0_crypto::CachedAeadSession>>>>;
+
+static AEAD_SESSIONS: OnceLock<SessionHandleMap> = OnceLock::new();
+static NEXT_SESSION_HANDLE: AtomicI64 = AtomicI64::new(1);
+
+fn aead_sessions() -> &'static SessionHandleMap {
+    AEAD_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lookup_aead_session(handle: i64) -> Option<Arc<RwLock<ec0_crypto::CachedAeadSession>>> {
+    if handle <= 0 {
+        return None;
+    }
+    aead_sessions().lock().ok()?.get(&handle).cloned()
+}
 
 #[no_mangle]
 pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEngineInfo<'local>(
@@ -475,4 +494,429 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeUn
     edge_ordinal: jint,
 ) -> jint {
     ec0_protocol::universal_control_opposite_edge(edge_ordinal.clamp(0, 3) as u8) as jint
+}
+
+/// Fused stateless AEAD frame seal (`[frameType:1B][counter_be:8B][ct || tag16]`).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSealFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_arr: JByteArray<'local>,
+    session_id_arr: JByteArray<'local>,
+    frame_type: jbyte,
+    counter: jlong,
+    plaintext_arr: JByteArray<'local>,
+) -> jbyteArray {
+    if counter < 0 {
+        return ptr::null_mut();
+    }
+    let (Ok(mut key), Ok(sid), Ok(pt)) = (
+        env.convert_byte_array(&key_arr),
+        env.convert_byte_array(&session_id_arr),
+        env.convert_byte_array(&plaintext_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let res = ec0_crypto::aead_seal_frame(&key, &sid, frame_type as u8, counter as u64, &pt);
+    key.zeroize();
+    let Ok(packet) = res else {
+        return ptr::null_mut();
+    };
+    match env.byte_array_from_slice(&packet) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Fused stateless AEAD frame open. Returns `[frameType:1B || plaintext]` or `null` on auth/counter error.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadOpenFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_arr: JByteArray<'local>,
+    session_id_arr: JByteArray<'local>,
+    expected_counter: jlong,
+    packet_arr: JByteArray<'local>,
+) -> jbyteArray {
+    if expected_counter < 0 {
+        return ptr::null_mut();
+    }
+    let (Ok(mut key), Ok(sid), Ok(packet)) = (
+        env.convert_byte_array(&key_arr),
+        env.convert_byte_array(&session_id_arr),
+        env.convert_byte_array(&packet_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let res = ec0_crypto::aead_open_frame(&key, &sid, expected_counter as u64, &packet);
+    key.zeroize();
+    let Ok((ft, mut pt)) = res else {
+        return ptr::null_mut();
+    };
+    let mut out = Vec::with_capacity(1 + pt.len());
+    out.push(ft);
+    out.extend_from_slice(&pt);
+    pt.zeroize();
+    let arr = match env.byte_array_from_slice(&out) {
+        Ok(a) => a.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    out.zeroize();
+    arr
+}
+
+/// Creates a memory-safe cached-cipher native AEAD session handle (>0), or 0 on error.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSessionCreate<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    send_key_arr: JByteArray<'local>,
+    recv_key_arr: JByteArray<'local>,
+    session_id_arr: JByteArray<'local>,
+) -> jlong {
+    let (Ok(mut sk_vec), Ok(mut rk_vec), Ok(sid_vec)) = (
+        env.convert_byte_array(&send_key_arr),
+        env.convert_byte_array(&recv_key_arr),
+        env.convert_byte_array(&session_id_arr),
+    ) else {
+        return 0;
+    };
+    let (Ok(mut sk), Ok(mut rk), Ok(sid)): (
+        Result<[u8; 32], _>,
+        Result<[u8; 32], _>,
+        Result<[u8; 32], _>,
+    ) = (
+        sk_vec.as_slice().try_into(),
+        rk_vec.as_slice().try_into(),
+        sid_vec.as_slice().try_into(),
+    ) else {
+        sk_vec.zeroize();
+        rk_vec.zeroize();
+        return 0;
+    };
+    sk_vec.zeroize();
+    rk_vec.zeroize();
+
+    let session_res = ec0_crypto::CachedAeadSession::new(&sk, &rk, &sid);
+    sk.zeroize();
+    rk.zeroize();
+    let Ok(session) = session_res else {
+        return 0;
+    };
+    let handle = NEXT_SESSION_HANDLE.fetch_add(1, Ordering::Relaxed);
+    if handle <= 0 {
+        return 0;
+    }
+    if let Ok(mut map) = aead_sessions().lock() {
+        map.insert(handle, Arc::new(RwLock::new(session)));
+        handle
+    } else {
+        0
+    }
+}
+
+/// Rotates keys on an active cached-cipher native AEAD session handle.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSessionUpdateKeys<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    send_key_arr: JByteArray<'local>,
+    recv_key_arr: JByteArray<'local>,
+) -> jboolean {
+    let Some(session) = lookup_aead_session(handle) else {
+        return JNI_FALSE;
+    };
+    let (Ok(mut sk_vec), Ok(mut rk_vec)) = (
+        env.convert_byte_array(&send_key_arr),
+        env.convert_byte_array(&recv_key_arr),
+    ) else {
+        return JNI_FALSE;
+    };
+    let (Ok(mut sk), Ok(mut rk)): (Result<[u8; 32], _>, Result<[u8; 32], _>) = (
+        sk_vec.as_slice().try_into(),
+        rk_vec.as_slice().try_into(),
+    ) else {
+        sk_vec.zeroize();
+        rk_vec.zeroize();
+        return JNI_FALSE;
+    };
+    sk_vec.zeroize();
+    rk_vec.zeroize();
+
+    let ok = match session.write() {
+        Ok(mut guard) => guard.update_keys(&sk, &rk).is_ok(),
+        Err(_) => false,
+    };
+    sk.zeroize();
+    rk.zeroize();
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Seals a frame using the pre-initialized cached ChaCha20-Poly1305 send cipher.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSessionSealFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    frame_type: jbyte,
+    counter: jlong,
+    plaintext_arr: JByteArray<'local>,
+) -> jbyteArray {
+    if counter < 0 {
+        return ptr::null_mut();
+    }
+    let Some(session) = lookup_aead_session(handle) else {
+        return ptr::null_mut();
+    };
+    let Ok(pt) = env.convert_byte_array(&plaintext_arr) else {
+        return ptr::null_mut();
+    };
+    let Ok(guard) = session.read() else {
+        return ptr::null_mut();
+    };
+    let Ok(packet) = guard.seal_frame(frame_type as u8, counter as u64, &pt) else {
+        return ptr::null_mut();
+    };
+    match env.byte_array_from_slice(&packet) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Opens a frame using the pre-initialized cached ChaCha20-Poly1305 recv cipher.
+/// Returns `[frameType:1B || plaintext]` or `null` on auth/counter failure.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSessionOpenFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    expected_counter: jlong,
+    packet_arr: JByteArray<'local>,
+) -> jbyteArray {
+    if expected_counter < 0 {
+        return ptr::null_mut();
+    }
+    let Some(session) = lookup_aead_session(handle) else {
+        return ptr::null_mut();
+    };
+    let Ok(packet) = env.convert_byte_array(&packet_arr) else {
+        return ptr::null_mut();
+    };
+    let Ok(guard) = session.read() else {
+        return ptr::null_mut();
+    };
+    let Ok((ft, mut pt)) = guard.open_frame(expected_counter as u64, &packet) else {
+        return ptr::null_mut();
+    };
+    let mut out = Vec::with_capacity(1 + pt.len());
+    out.push(ft);
+    out.extend_from_slice(&pt);
+    pt.zeroize();
+    let arr = match env.byte_array_from_slice(&out) {
+        Ok(a) => a.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    out.zeroize();
+    arr
+}
+
+/// Destroys and zeroizes a cached native AEAD session handle.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAeadSessionDestroy<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    if handle > 0 {
+        if let Ok(mut map) = aead_sessions().lock() {
+            map.remove(&handle);
+        }
+    }
+}
+
+/// Single-allocation RFC 6455 WebSocket frame encoder with 64-bit word-wide masking.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeWsEncodeFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    opcode: jint,
+    fin: jboolean,
+    mask_arr: JByteArray<'local>,
+    payload_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let Ok(payload) = env.convert_byte_array(&payload_arr) else {
+        return ptr::null_mut();
+    };
+    let mask = if mask_arr.is_null() {
+        None
+    } else {
+        let Ok(m_vec) = env.convert_byte_array(&mask_arr) else {
+            return ptr::null_mut();
+        };
+        let Ok(m4): Result<[u8; 4], _> = m_vec.as_slice().try_into() else {
+            return ptr::null_mut();
+        };
+        Some(m4)
+    };
+    let frame = ec0_protocol::ws_encode_frame(
+        (opcode & 0x0F) as u8,
+        fin != JNI_FALSE,
+        mask,
+        &payload,
+    );
+    match env.byte_array_from_slice(&frame) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// 64-bit word-wide WebSocket XOR mask/unmask transform.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeWsXorMask<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data_arr: JByteArray<'local>,
+    mask_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let (Ok(mut data), Ok(m_vec)) = (
+        env.convert_byte_array(&data_arr),
+        env.convert_byte_array(&mask_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let Ok(m4): Result<[u8; 4], _> = m_vec.as_slice().try_into() else {
+        return ptr::null_mut();
+    };
+    ec0_protocol::ws_xor_mask_in_place(&mut data, m4);
+    match env.byte_array_from_slice(&data) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// RFC 5869 HKDF-SHA256 Extract (32-byte PRK).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeHkdfSha256Extract<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    salt_arr: JByteArray<'local>,
+    ikm_arr: JByteArray<'local>,
+) -> jbyteArray {
+    let (Ok(salt), Ok(mut ikm)) = (
+        env.convert_byte_array(&salt_arr),
+        env.convert_byte_array(&ikm_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let mut prk = ec0_crypto::hkdf_sha256_extract(&salt, &ikm);
+    ikm.zeroize();
+    let res = match env.byte_array_from_slice(&prk) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    prk.zeroize();
+    res
+}
+
+/// RFC 5869 HKDF-SHA256 Expand (`out_len` bytes).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeHkdfSha256Expand<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    prk_arr: JByteArray<'local>,
+    info_arr: JByteArray<'local>,
+    out_len: jint,
+) -> jbyteArray {
+    if out_len <= 0 || out_len > 255 * 32 {
+        return ptr::null_mut();
+    }
+    let (Ok(mut prk), Ok(info)) = (
+        env.convert_byte_array(&prk_arr),
+        env.convert_byte_array(&info_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let res = ec0_crypto::hkdf_sha256_expand(&prk, &info, out_len as usize);
+    prk.zeroize();
+    let Ok(mut okm) = res else {
+        return ptr::null_mut();
+    };
+    let arr = match env.byte_array_from_slice(&okm) {
+        Ok(a) => a.into_raw(),
+        Err(_) => ptr::null_mut(),
+    };
+    okm.zeroize();
+    arr
+}
+
+/// Role-symmetric 16-digit persistent Identity Safety Number (`ec0-identity-safety-number-v1`).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeComputeIdentitySafetyNumber<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    local_pub_arr: JByteArray<'local>,
+    peer_pub_arr: JByteArray<'local>,
+) -> jstring {
+    let (Ok(local_pub), Ok(peer_pub)) = (
+        env.convert_byte_array(&local_pub_arr),
+        env.convert_byte_array(&peer_pub_arr),
+    ) else {
+        return ptr::null_mut();
+    };
+    let Ok(sas) = ec0_crypto::compute_identity_safety_number(&local_pub, &peer_pub) else {
+        return ptr::null_mut();
+    };
+    match env.new_string(sas) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Safe Continuity Handoff URL normalizer (`http://` / `https://` only).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeNormalizeHandoffUrl<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw_j: JString<'local>,
+) -> jstring {
+    let Ok(raw) = env.get_string(&raw_j) else {
+        return ptr::null_mut();
+    };
+    let raw_s: String = raw.into();
+    let Some(norm) = ec0_protocol::normalize_handoff_url(&raw_s) else {
+        return ptr::null_mut();
+    };
+    match env.new_string(norm) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
 }

@@ -162,6 +162,81 @@ object RustCoreBridge {
     @JvmStatic
     private external fun nativeUniversalControlOppositeEdge(edgeOrdinal: Int): Int
 
+    @JvmStatic
+    private external fun nativeAeadSealFrame(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        frameType: Byte,
+        counter: Long,
+        plaintext: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeAeadOpenFrame(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        expectedCounter: Long,
+        packet: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeAeadSessionCreate(
+        sendKey32: ByteArray,
+        recvKey32: ByteArray,
+        sessionId32: ByteArray,
+    ): Long
+
+    @JvmStatic
+    private external fun nativeAeadSessionUpdateKeys(
+        handle: Long,
+        sendKey32: ByteArray,
+        recvKey32: ByteArray,
+    ): Boolean
+
+    @JvmStatic
+    private external fun nativeAeadSessionSealFrame(
+        handle: Long,
+        frameType: Byte,
+        counter: Long,
+        plaintext: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeAeadSessionOpenFrame(
+        handle: Long,
+        expectedCounter: Long,
+        packet: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeAeadSessionDestroy(handle: Long)
+
+    @JvmStatic
+    private external fun nativeWsEncodeFrame(
+        opcode: Int,
+        fin: Boolean,
+        mask4OrNull: ByteArray?,
+        payload: ByteArray,
+    ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeWsXorMask(data: ByteArray, mask4: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeHkdfSha256Extract(salt: ByteArray, ikm: ByteArray): ByteArray?
+
+    @JvmStatic
+    private external fun nativeHkdfSha256Expand(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray?
+
+    @JvmStatic
+    private external fun nativeComputeIdentitySafetyNumber(
+        localPub32: ByteArray,
+        peerPub32: ByteArray,
+    ): String?
+
+    @JvmStatic
+    private external fun nativeNormalizeHandoffUrl(raw: String): String?
+
     // ---- Safe Kotlin typed wrappers ----
 
     /** Returns Pair(ek[1184], dk[2400]) or null if native engine unavailable. */
@@ -312,5 +387,119 @@ object RustCoreBridge {
     fun universalControlOppositeEdge(edgeOrdinal: Int): Int? {
         if (!isNativeAvailable) return null
         return runCatching { nativeUniversalControlOppositeEdge(edgeOrdinal) }.getOrNull()
+    }
+
+    /** Fused single-allocation Rust AEAD frame seal (`[type:1B][counter:8B][ct || tag16]`). */
+    fun aeadSealFrame(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        frameType: Byte,
+        counter: Long,
+        plaintext: ByteArray,
+    ): ByteArray? {
+        if (!isNativeAvailable || counter < 0L) return null
+        return runCatching {
+            nativeAeadSealFrame(key32, sessionId32, frameType, counter, plaintext)
+        }.getOrNull()
+    }
+
+    /** Fused single-allocation Rust AEAD frame open returning `Pair(frameType, plaintext)` or null. */
+    fun aeadOpenFrame(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        expectedCounter: Long,
+        packet: ByteArray,
+    ): Pair<Byte, ByteArray>? {
+        if (!isNativeAvailable || expectedCounter < 0L) return null
+        val raw = runCatching {
+            nativeAeadOpenFrame(key32, sessionId32, expectedCounter, packet)
+        }.getOrNull() ?: return null
+        if (raw.isEmpty()) return null
+        return raw[0] to raw.copyOfRange(1, raw.size)
+    }
+
+    /** Creates a cached-cipher native Rust AEAD session handle (>0), or 0L if unavailable. */
+    fun aeadSessionCreate(
+        sendKey32: ByteArray,
+        recvKey32: ByteArray,
+        sessionId32: ByteArray,
+    ): Long {
+        if (!isNativeAvailable) return 0L
+        return runCatching { nativeAeadSessionCreate(sendKey32, recvKey32, sessionId32) }.getOrDefault(0L)
+    }
+
+    fun aeadSessionUpdateKeys(handle: Long, sendKey32: ByteArray, recvKey32: ByteArray): Boolean {
+        if (!isNativeAvailable || handle <= 0L) return false
+        return runCatching { nativeAeadSessionUpdateKeys(handle, sendKey32, recvKey32) }.getOrDefault(false)
+    }
+
+    fun aeadSessionSealFrame(
+        handle: Long,
+        frameType: Byte,
+        counter: Long,
+        plaintext: ByteArray,
+    ): ByteArray? {
+        if (!isNativeAvailable || handle <= 0L || counter < 0L) return null
+        return runCatching {
+            nativeAeadSessionSealFrame(handle, frameType, counter, plaintext)
+        }.getOrNull()
+    }
+
+    fun aeadSessionOpenFrame(
+        handle: Long,
+        expectedCounter: Long,
+        packet: ByteArray,
+    ): Pair<Byte, ByteArray>? {
+        if (!isNativeAvailable || handle <= 0L || expectedCounter < 0L) return null
+        val raw = runCatching {
+            nativeAeadSessionOpenFrame(handle, expectedCounter, packet)
+        }.getOrNull() ?: return null
+        if (raw.isEmpty()) return null
+        return raw[0] to raw.copyOfRange(1, raw.size)
+    }
+
+    fun aeadSessionDestroy(handle: Long) {
+        if (!isNativeAvailable || handle <= 0L) return
+        runCatching { nativeAeadSessionDestroy(handle) }
+    }
+
+    /** Single-allocation Rust RFC 6455 WebSocket frame encoder with 64-bit word-wide masking. */
+    fun wsEncodeFrame(
+        opcode: Int,
+        fin: Boolean,
+        mask4OrNull: ByteArray?,
+        payload: ByteArray,
+    ): ByteArray? {
+        if (!isNativeAvailable) return null
+        if (mask4OrNull != null && mask4OrNull.size != 4) return null
+        return runCatching { nativeWsEncodeFrame(opcode, fin, mask4OrNull, payload) }.getOrNull()
+    }
+
+    /** 64-bit word-wide Rust WebSocket XOR mask/unmask transform. */
+    fun wsXorMask(data: ByteArray, mask4: ByteArray): ByteArray? {
+        if (!isNativeAvailable || mask4.size != 4) return null
+        return runCatching { nativeWsXorMask(data, mask4) }.getOrNull()
+    }
+
+    fun hkdfSha256Extract(salt: ByteArray, ikm: ByteArray): ByteArray? {
+        if (!isNativeAvailable) return null
+        val prk = runCatching { nativeHkdfSha256Extract(salt, ikm) }.getOrNull() ?: return null
+        return if (prk.size == 32) prk else null
+    }
+
+    fun hkdfSha256Expand(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray? {
+        if (!isNativeAvailable || prk.size < 32 || outLen !in 1..(255 * 32)) return null
+        val okm = runCatching { nativeHkdfSha256Expand(prk, info, outLen) }.getOrNull() ?: return null
+        return if (okm.size == outLen) okm else null
+    }
+
+    fun computeIdentitySafetyNumber(localPub32: ByteArray, peerPub32: ByteArray): String? {
+        if (!isNativeAvailable || localPub32.size != 32 || peerPub32.size != 32) return null
+        return runCatching { nativeComputeIdentitySafetyNumber(localPub32, peerPub32) }.getOrNull()
+    }
+
+    fun normalizeHandoffUrl(raw: String): String? {
+        if (!isNativeAvailable) return null
+        return runCatching { nativeNormalizeHandoffUrl(raw) }.getOrNull()
     }
 }

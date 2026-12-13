@@ -45,6 +45,49 @@ object HandoffProtocol {
         }
         return trimmed
     }
+
+    /**
+     * Normalizes user-entered URLs (prepending `https://` to bare hostnames) while
+     * strictly rejecting unsafe schemes (`javascript:`, `file:`, `data:`), whitespace,
+     * quotes, or control characters. Delegates to the Rust native core when loaded.
+     */
+    fun normalizeHandoffUrl(raw: String): String? {
+        if (NativeAccelerator.isNativeAvailable) {
+            return NativeAccelerator.normalizeHandoffUrl(raw)
+        }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2_048) return null
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '"' || it == '\'' || it == '<' || it == '>' || it == '\\' }) {
+            return null
+        }
+        val schemeIdx = trimmed.indexOf("://")
+        val colonIdx = trimmed.indexOf(':')
+        val candidate = when {
+            schemeIdx > 0 -> {
+                val scheme = trimmed.substring(0, schemeIdx).lowercase()
+                if (scheme != "http" && scheme != "https") return null
+                trimmed
+            }
+            colonIdx > 0 -> {
+                val prefix = trimmed.substring(0, colonIdx)
+                val portPart = trimmed.substring(colonIdx + 1).takeWhile { it != '/' && it != '?' && it != '#' }
+                val isPortOnHost = prefix.contains('.') && portPart.isNotEmpty() && portPart.length <= 5 && portPart.all { it.isDigit() }
+                if (!isPortOnHost) return null
+                "https://$trimmed"
+            }
+            else -> {
+                val host = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+                if (!host.contains('.') || host.startsWith('.') || host.endsWith('.')) return null
+                "https://$trimmed"
+            }
+        }
+        val afterScheme = candidate.substringAfter("://")
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = authority.substringBefore(':')
+        if (host.isEmpty() || host.startsWith('.') || host.endsWith('.')) return null
+        if (!host.all { it.isLetterOrDigit() || it == '.' || it == '-' }) return null
+        return candidate
+    }
 }
 
 /**

@@ -39,8 +39,10 @@ import org.bouncycastle.crypto.InvalidCipherTextException
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.ParametersWithIV
+import java.io.Closeable
 import java.security.GeneralSecurityException
 import java.security.NoSuchAlgorithmException
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -213,6 +215,7 @@ object AeadFrameCodec {
 
     /**
      * Seals an `ec0-engine` session frame (`[frameType: 1B][counter: 8B][ciphertext || tag]`).
+     * Uses fused single-allocation Rust `aead_seal_frame` when native JNI is loaded.
      */
     fun sealFrame(
         key32: ByteArray,
@@ -221,14 +224,31 @@ object AeadFrameCodec {
         counter: Long,
         plaintext: ByteArray,
     ): ByteArray {
+        require(key32.size == EngineConstants.SESSION_KEY_BYTES) {
+            "ChaCha20-Poly1305 key must be 32 bytes (got ${key32.size})"
+        }
         require(sessionId32.size == EngineConstants.SESSION_ID_BYTES) {
             "sessionId must be 32 bytes"
         }
         validateFrameTypeAndCounter(frameType, counter)
 
+        if (RustCoreBridge.isNativeAvailable) {
+            return RustCoreBridge.aeadSealFrame(key32, sessionId32, frameType, counter, plaintext)
+                ?: throw AeadSecurityException("Native Rust fused AEAD sealFrame failed")
+        }
+        return sealFrameJvm(key32, sessionId32, frameType, counter, plaintext)
+    }
+
+    internal fun sealFrameJvm(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        frameType: Byte,
+        counter: Long,
+        plaintext: ByteArray,
+    ): ByteArray {
         val nonce12 = buildSessionNonce(frameType, counter)
         val aad41 = buildSessionAad(sessionId32, frameType, counter)
-        val ctAndTag = encryptRaw(key32, nonce12, aad41, plaintext)
+        val ctAndTag = encryptRawJvm(key32, nonce12, aad41, plaintext)
 
         val packet = ByteArray(EngineConstants.AEAD_HEADER_BYTES + ctAndTag.size)
         packet[0] = frameType
@@ -241,6 +261,7 @@ object AeadFrameCodec {
      * Opens and authenticates an `ec0-engine` session frame, strictly enforcing
      * that the wire counter equals [expectedCounter] and satisfies the counter=0
      * vs counter>=1 frame-type separation rule.
+     * Uses fused single-allocation Rust `aead_open_frame` when native JNI is loaded.
      */
     fun openFrame(
         key32: ByteArray,
@@ -248,6 +269,9 @@ object AeadFrameCodec {
         expectedCounter: Long,
         packet: ByteArray,
     ): DecryptedAeadFrame {
+        require(key32.size == EngineConstants.SESSION_KEY_BYTES) {
+            "ChaCha20-Poly1305 key must be 32 bytes (got ${key32.size})"
+        }
         require(sessionId32.size == EngineConstants.SESSION_ID_BYTES) {
             "sessionId must be 32 bytes"
         }
@@ -263,10 +287,26 @@ object AeadFrameCodec {
         }
         validateFrameTypeAndCounter(frameType, wireCounter)
 
+        if (RustCoreBridge.isNativeAvailable) {
+            val opened = RustCoreBridge.aeadOpenFrame(key32, sessionId32, expectedCounter, packet)
+                ?: throw AeadSecurityException("Native Rust fused AEAD authentication failed")
+            return DecryptedAeadFrame(opened.first, wireCounter, opened.second)
+        }
+        return openFrameJvm(key32, sessionId32, expectedCounter, packet)
+    }
+
+    internal fun openFrameJvm(
+        key32: ByteArray,
+        sessionId32: ByteArray,
+        expectedCounter: Long,
+        packet: ByteArray,
+    ): DecryptedAeadFrame {
+        val frameType = packet[0]
+        val wireCounter = readLongBE(packet, 1)
         val nonce12 = buildSessionNonce(frameType, wireCounter)
         val aad41 = buildSessionAad(sessionId32, frameType, wireCounter)
         val ctAndTag = packet.copyOfRange(EngineConstants.AEAD_HEADER_BYTES, packet.size)
-        val plaintext = decryptRaw(key32, nonce12, aad41, ctAndTag)
+        val plaintext = decryptRawJvm(key32, nonce12, aad41, ctAndTag)
         return DecryptedAeadFrame(frameType, wireCounter, plaintext)
     }
 
@@ -346,14 +386,33 @@ class AeadSessionChannel(
      * to confirm and opt out explicitly instead of silently skipping it.
      */
     private val requireAuthConfirm: Boolean = true,
-) {
+) : Closeable {
     private var currentKeys: SessionKeyMaterial = keys
     private var sendKey: ByteArray = if (isInitiator) keys.kInitToResp else keys.kRespToInit
     private var recvKey: ByteArray = if (isInitiator) keys.kRespToInit else keys.kInitToResp
     private val sessionId: ByteArray = keys.sessionId
+    private val nativeSessionHandle = AtomicLong(
+        if (RustCoreBridge.isNativeAvailable) {
+            RustCoreBridge.aeadSessionCreate(sendKey, recvKey, sessionId)
+        } else {
+            0L
+        },
+    )
 
     private val sendLock = ReentrantLock()
     private val recvLock = ReentrantLock()
+
+    override fun close() {
+        val handle = nativeSessionHandle.getAndSet(0L)
+        if (handle > 0L) {
+            RustCoreBridge.aeadSessionDestroy(handle)
+        }
+    }
+
+    @Suppress("ProtectedInFinal", "DEPRECATION")
+    protected fun finalize() {
+        close()
+    }
 
     var rekeyEpoch: Int = 0
         private set
@@ -478,31 +537,69 @@ class AeadSessionChannel(
         sendKey = if (isInitiator) keys.kInitToResp else keys.kRespToInit
         recvKey = if (isInitiator) keys.kRespToInit else keys.kInitToResp
         rekeyEpoch = epoch
+        val handle = nativeSessionHandle.get()
+        if (handle > 0L) {
+            if (!RustCoreBridge.aeadSessionUpdateKeys(handle, sendKey, recvKey)) {
+                close()
+            }
+        }
     }
 
-    private fun encodeRekeyNotice(epoch: Int): ByteArray = ByteArray(8) { i ->
-        (epoch ushr (8 * (7 - i))).toByte()
+    internal fun encodeRekeyNotice(epoch: Int): ByteArray {
+        require(epoch >= 1) { "Rekey notice epoch must be >= 1, got $epoch" }
+        val epoch64 = epoch.toLong()
+        return ByteArray(8) { i ->
+            (epoch64 ushr (8 * (7 - i))).toByte()
+        }
     }
 
-    private fun decodeRekeyNotice(payload: ByteArray): Int {
+    internal fun decodeRekeyNotice(payload: ByteArray): Int {
         if (payload.size != 8) {
             throw AeadSecurityException("Rekey notice payload must be 8 bytes, got ${payload.size}")
         }
-        var epoch = 0
-        for (b in payload) epoch = (epoch shl 8) or (b.toInt() and 0xff)
-        if (epoch < 1) {
-            throw AeadSecurityException("Rekey notice epoch must be >= 1, got $epoch")
+        var epoch64 = 0L
+        for (b in payload) epoch64 = (epoch64 shl 8) or (b.toLong() and 0xffL)
+        if (epoch64 < 1L || epoch64 > Int.MAX_VALUE.toLong()) {
+            throw AeadSecurityException("Rekey notice epoch out of range [1, ${Int.MAX_VALUE}], got $epoch64")
         }
-        return epoch
+        return epoch64.toInt()
+    }
+
+    private fun sealWithCachedOrFallback(frameType: Byte, counter: Long, plaintext: ByteArray): ByteArray {
+        val handle = nativeSessionHandle.get()
+        if (handle > 0L) {
+            return RustCoreBridge.aeadSessionSealFrame(handle, frameType, counter, plaintext)
+                ?: throw AeadSecurityException("Native cached AEAD session sealFrame failed")
+        }
+        return AeadFrameCodec.sealFrame(
+            key32 = sendKey,
+            sessionId32 = sessionId,
+            frameType = frameType,
+            counter = counter,
+            plaintext = plaintext,
+        )
+    }
+
+    private fun openWithCachedOrFallback(expectedCounter: Long, packet: ByteArray): DecryptedAeadFrame {
+        val handle = nativeSessionHandle.get()
+        if (handle > 0L) {
+            val opened = RustCoreBridge.aeadSessionOpenFrame(handle, expectedCounter, packet)
+                ?: throw AeadSecurityException("Native cached AEAD session openFrame failed")
+            return DecryptedAeadFrame(opened.first, expectedCounter, opened.second)
+        }
+        return AeadFrameCodec.openFrame(
+            key32 = recvKey,
+            sessionId32 = sessionId,
+            expectedCounter = expectedCounter,
+            packet = packet,
+        )
     }
 
     fun sealAuthConfirm(plaintext: ByteArray): ByteArray = sendLock.withLock {
         if (nextSendCounter != 0L) {
             throw AeadSecurityException("sealAuthConfirm must be the first frame (counter=0)")
         }
-        val packet = AeadFrameCodec.sealFrame(
-            key32 = sendKey,
-            sessionId32 = sessionId,
+        val packet = sealWithCachedOrFallback(
             frameType = EngineConstants.FRAME_AUTH_CONFIRM,
             counter = 0L,
             plaintext = plaintext,
@@ -515,9 +612,7 @@ class AeadSessionChannel(
         if (nextRecvCounter != 0L) {
             throw AeadSecurityException("openAuthConfirm must be the first received frame (counter=0)")
         }
-        val frame = AeadFrameCodec.openFrame(
-            key32 = recvKey,
-            sessionId32 = sessionId,
+        val frame = openWithCachedOrFallback(
             expectedCounter = 0L,
             packet = packet,
         )
@@ -535,9 +630,7 @@ class AeadSessionChannel(
             nextSendCounter = 1L
         }
         val counter = nextSendCounter
-        val packet = AeadFrameCodec.sealFrame(
-            key32 = sendKey,
-            sessionId32 = sessionId,
+        val packet = sealWithCachedOrFallback(
             frameType = frameType,
             counter = counter,
             plaintext = plaintext,
@@ -554,9 +647,7 @@ class AeadSessionChannel(
             nextRecvCounter = 1L
         }
         val counter = nextRecvCounter
-        val frame = AeadFrameCodec.openFrame(
-            key32 = recvKey,
-            sessionId32 = sessionId,
+        val frame = openWithCachedOrFallback(
             expectedCounter = counter,
             packet = packet,
         )

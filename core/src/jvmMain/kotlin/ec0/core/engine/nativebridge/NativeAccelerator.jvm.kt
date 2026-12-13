@@ -29,4 +29,21 @@ internal actual object NativeAccelerator {
         sessionId32 = sessionId32,
         postQuantum = postQuantum,
     )
+
+    actual fun computeIdentitySafetyNumber(
+        localPub32: ByteArray,
+        peerPub32: ByteArray,
+    ): String? = RustCoreBridge.computeIdentitySafetyNumber(
+        localPub32 = localPub32,
+        peerPub32 = peerPub32,
+    )
+
+    actual fun hkdfSha256Extract(salt: ByteArray, ikm: ByteArray): ByteArray? =
+        RustCoreBridge.hkdfSha256Extract(salt, ikm)
+
+    actual fun hkdfSha256Expand(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray? =
+        RustCoreBridge.hkdfSha256Expand(prk, info, outLen)
+
+    actual fun normalizeHandoffUrl(raw: String): String? =
+        RustCoreBridge.normalizeHandoffUrl(raw)
 }

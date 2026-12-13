@@ -24,12 +24,13 @@ object VfsPathGuard {
      * produced by canonical resolution — `File.canonicalFile` on JVM).
      */
     fun isInsideRoot(canonicalRoot: String, canonicalCandidate: String): Boolean {
+        if (canonicalRoot.isEmpty() || canonicalCandidate.isEmpty()) return false
         if (NativeAccelerator.isNativeAvailable) {
             NativeAccelerator.vfsIsInsideRoot(canonicalRoot, canonicalCandidate)?.let { return it }
         }
         val root = canonicalRoot.trimEnd('/')
         val candidate = canonicalCandidate.trimEnd('/')
-        if (root.isEmpty()) return candidate.isNotEmpty() && candidate.startsWith("/")
+        if (root.isEmpty()) return canonicalRoot.startsWith("/") && canonicalCandidate.startsWith("/")
         if (candidate == root) return true
         return candidate.startsWith(root) &&
             candidate.length > root.length &&
