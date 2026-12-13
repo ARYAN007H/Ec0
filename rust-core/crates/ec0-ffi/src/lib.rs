@@ -920,3 +920,229 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeNo
         Err(_) => ptr::null_mut(),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Full Rust Ec0Runtime JNI Bridge for the thin native Android Kotlin shell
+// (Zero unsafe blocks; manages background Tokio runtime + PQ Continuity engine)
+// ---------------------------------------------------------------------------
+
+struct EmbeddedAndroidRuntime {
+    _tokio: tokio::runtime::Runtime,
+    engine: Arc<ec0_runtime::Ec0Runtime>,
+}
+
+fn android_runtime_slot() -> &'static Mutex<Option<EmbeddedAndroidRuntime>> {
+    static SLOT: OnceLock<Mutex<Option<EmbeddedAndroidRuntime>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeEngineBanner<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let info = format!(
+        "ec0-rust-runtime {} ({}/{}, Cryspen libcrux FIPS-203 ML-KEM-768 + Cached ChaCha20-Poly1305 + Tokio)",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    match env.new_string(info) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeStartRuntime<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data_dir_j: JString<'local>,
+    vfs_root_j: JString<'local>,
+    alias_j: JString<'local>,
+    seed_hex_j: JString<'local>,
+) -> jstring {
+    let Ok(data_dir) = env.get_string(&data_dir_j) else {
+        return ptr::null_mut();
+    };
+    let Ok(vfs_root) = env.get_string(&vfs_root_j) else {
+        return ptr::null_mut();
+    };
+    let Ok(alias) = env.get_string(&alias_j) else {
+        return ptr::null_mut();
+    };
+    let override_seed_hex: Option<String> = if seed_hex_j.is_null() {
+        None
+    } else {
+        env.get_string(&seed_hex_j)
+            .ok()
+            .map(String::from)
+            .filter(|s| s.len() == 64)
+    };
+
+    let Ok(mut guard) = android_runtime_slot().lock() else {
+        return ptr::null_mut();
+    };
+    if let Some(existing) = guard.as_ref() {
+        let json = serde_json::to_string(&existing.engine.snapshot()).unwrap_or_default();
+        return env
+            .new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut());
+    }
+
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    else {
+        return ptr::null_mut();
+    };
+
+    let cfg = ec0_runtime::RuntimeConfig {
+        data_dir: std::path::PathBuf::from(String::from(data_dir)),
+        vfs_root: std::path::PathBuf::from(String::from(vfs_root)),
+        alias: String::from(alias),
+        platform: "android-rust".to_string(),
+        tcp_port: ec0_runtime::DEFAULT_TCP_PORT,
+        enable_udp_beacon: true,
+        enable_linux_services: false,
+        override_seed_hex,
+    };
+
+    let engine = match rt.block_on(ec0_runtime::Ec0Runtime::start(cfg)) {
+        Ok(e) => e,
+        Err(_) => return ptr::null_mut(),
+    };
+    let snap_json = serde_json::to_string(&engine.snapshot()).unwrap_or_default();
+    *guard = Some(EmbeddedAndroidRuntime {
+        _tokio: rt,
+        engine,
+    });
+    env.new_string(snap_json)
+        .map(|s| s.into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeStopRuntime<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    if let Ok(mut guard) = android_runtime_slot().lock() {
+        *guard = None;
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeGetStateJson<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let Ok(guard) = android_runtime_slot().lock() else {
+        return ptr::null_mut();
+    };
+    let Some(rt) = guard.as_ref() else {
+        return ptr::null_mut();
+    };
+    let json = serde_json::to_string(&rt.engine.snapshot()).unwrap_or_default();
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeDispatchActionJson<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    action_json_j: JString<'local>,
+) -> jstring {
+    let Ok(action_str) = env.get_string(&action_json_j) else {
+        return ptr::null_mut();
+    };
+    let action_s: String = action_str.into();
+    let Ok(cmd) = serde_json::from_str::<ec0_runtime::RuntimeCommand>(&action_s) else {
+        return ptr::null_mut();
+    };
+    let engine = {
+        let Ok(guard) = android_runtime_slot().lock() else {
+            return ptr::null_mut();
+        };
+        let Some(rt) = guard.as_ref() else {
+            return ptr::null_mut();
+        };
+        Arc::clone(&rt.engine)
+    };
+    let snap = engine.dispatch(cmd);
+    let json = serde_json::to_string(&snap).unwrap_or_default();
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativePollEventsJson<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    let engine = {
+        let Ok(guard) = android_runtime_slot().lock() else {
+            return ptr::null_mut();
+        };
+        let Some(rt) = guard.as_ref() else {
+            return ptr::null_mut();
+        };
+        Arc::clone(&rt.engine)
+    };
+    let events = engine.poll_events();
+    let json = serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string());
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeExtractOtp<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    title_j: JString<'local>,
+    body_j: JString<'local>,
+) -> jstring {
+    let Ok(title) = env.get_string(&title_j) else {
+        return ptr::null_mut();
+    };
+    let Ok(body) = env.get_string(&body_j) else {
+        return ptr::null_mut();
+    };
+    let title_s: String = title.into();
+    let body_s: String = body.into();
+    match ec0_protocol::extract_otp_code(&title_s, &body_s) {
+        Some(code) => env
+            .new_string(code)
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut()),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ec0_android_Ec0NativeBridge_nativeVfsIsInsideRoot<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    root_j: JString<'local>,
+    candidate_j: JString<'local>,
+) -> jboolean {
+    let Ok(root) = env.get_string(&root_j) else {
+        return 0;
+    };
+    let Ok(cand) = env.get_string(&candidate_j) else {
+        return 0;
+    };
+    let root_s: String = root.into();
+    let cand_s: String = cand.into();
+    if ec0_protocol::vfs_is_inside_root(&root_s, &cand_s) {
+        1
+    } else {
+        0
+    }
+}

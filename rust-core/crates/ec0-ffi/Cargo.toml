@@ -12,5 +12,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ec0-crypto = { path = "../ec0-crypto" }
 ec0-protocol = { path = "../ec0-protocol" }
+ec0-runtime = { path = "../ec0-runtime" }
 jni.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
 zeroize.workspace = true

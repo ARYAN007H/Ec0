@@ -19,8 +19,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "ec0"
 
-include(":engine-api")
-include(":core")
-include(":desktop")
+// Experimental Rust+GPUI rewrite: Linux desktop is 100% Rust+GPUI (Cargo);
+// Gradle builds ONLY the razor-thin native Android Jetpack Compose shell over libec0_core.so.
 include(":android-app")
-include(":ui")

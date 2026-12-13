@@ -2,13 +2,13 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, exp/rust-gpui-rewrite]
   pull_request:
   workflow_dispatch:
 
 jobs:
   verify-core:
-    name: Verify Rust Core, Security, JNI & Tests
+    name: Verify Rust + GPUI Core, Security, Android JNI & Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,31 +19,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Rust (Linux musl + glibc + Android arm64-v8a / x86_64)
+      - name: Setup Rust (Linux + musl + Android arm64-v8a / x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl,aarch64-linux-android,x86_64-linux-android
 
-      - name: Install musl-tools, Zig (for glibc 2.31), cargo-zigbuild & cargo-deny
+      - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-zigbuild,cargo-deny
+          tool: cargo-deny
 
-      - name: Install musl-tools & ziglang
+      - name: Install Linux GPUI & musl build libraries
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq musl-tools binutils
-          python3 -m venv "$RUNNER_TEMP/zigvenv"
-          "$RUNNER_TEMP/zigvenv/bin/pip" install -q ziglang
-          cat <<'EOF' > "$RUNNER_TEMP/zigvenv/bin/zig"
-          #!/usr/bin/env bash
-          exec "$(dirname "$0")/python" -m ziglang "$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/zigvenv/bin/zig"
-          echo "$RUNNER_TEMP/zigvenv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/zigvenv/bin/zig" version
-          cargo-zigbuild --version
+          sudo apt-get install -y -qq \
+            musl-tools binutils pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libfontconfig1-dev libfreetype6-dev \
+            libvulkan-dev libasound2-dev libx11-dev libxcursor-dev libxi-dev
           cargo deny --version
 
       - name: Cache Rust cargo builds
@@ -51,7 +46,7 @@ jobs:
         with:
           workspaces: rust-core -> target
 
-      - name: Enforce Cargo.lock flag if present
+      - name: Resolve Cargo.lock
         run: |
           if [ -f rust-core/Cargo.lock ]; then
             echo "CARGO_LOCKED=--locked" >> "$GITHUB_ENV"
@@ -63,12 +58,25 @@ jobs:
       - name: Supply-Chain Audit (cargo-deny advisories, licenses, bans, sources)
         run: cargo deny --manifest-path rust-core/Cargo.toml check
 
-      - name: Test Rust Core Workspace (libcrux ML-KEM-768, Relay, Daemon & 10k Fuzz Tests)
+      - name: Test Rust Core & Unified Runtime (ML-KEM-768, E2E PQ Runtime, Relay, Daemon, 10k Fuzz)
         env:
           EC0_FUZZ_ITERS: "10000"
-        run: cargo test ${{ env.CARGO_LOCKED }} --manifest-path rust-core/Cargo.toml --workspace
+        run: cargo test ${{ env.CARGO_LOCKED }} --manifest-path rust-core/Cargo.toml --workspace --exclude ec0-desktop-gpui
 
-      - name: Build Static musl Binaries (ec0d, ec0-relay & ec0-mcp) + Execution Smoke Test
+      - name: Build Native Rust + GPUI Linux Desktop Binary (ec0) + Headless Smoke & Benchmark
+        run: |
+          set -euo pipefail
+          cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml -p ec0-desktop-gpui
+          GPUI_BIN="rust-core/target/release/ec0"
+          ls -lh "$GPUI_BIN"
+          "$GPUI_BIN" --version
+          "$GPUI_BIN" --help
+          "$GPUI_BIN" --bench
+          mkdir -p native-handoff
+          cp "$GPUI_BIN" native-handoff/ec0
+          chmod +x native-handoff/ec0
+
+      - name: Build Static musl Daemons (ec0d, ec0-relay & ec0-mcp)
         run: |
           set -euo pipefail
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
@@ -82,39 +90,13 @@ jobs:
           "$EC0D_BIN" --version
           "$RELAY_BIN" --version
           "$MCP_BIN" --version
-          mkdir -p desktop/resources/linux-x64 native-handoff
-          cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
-          cp "$MCP_BIN" desktop/resources/linux-x64/ec0-mcp
-          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp
+          mkdir -p native-handoff
           cp "$EC0D_BIN" native-handoff/ec0d
           cp "$RELAY_BIN" native-handoff/ec0-relay
           cp "$MCP_BIN" native-handoff/ec0-mcp
+          chmod +x native-handoff/ec0d native-handoff/ec0-relay native-handoff/ec0-mcp
 
-      - name: Build Linux JNI (libec0_core.so) targeting glibc 2.31 via cargo-zigbuild
-        run: |
-          set -euo pipefail
-          cargo zigbuild ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
-            --target x86_64-unknown-linux-gnu.2.31 -p ec0-ffi
-          LIB_PATH="rust-core/target/x86_64-unknown-linux-gnu/release/libec0_core.so"
-          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 native-handoff
-          cp "$LIB_PATH" core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
-          cp "$LIB_PATH" native-handoff/libec0_core_linux.so
-          GLIBC_VERS=$(objdump -T "$LIB_PATH" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV || true)
-          echo "Detected GLIBC symbol versions in libec0_core.so:"
-          echo "$GLIBC_VERS"
-          python3 - "$GLIBC_VERS" <<'PY'
-          import sys
-          for line in sys.argv[1].splitlines():
-              ver = line.strip().replace("GLIBC_", "")
-              if not ver:
-                  continue
-              major, minor = map(int, ver.split(".")[:2])
-              if (major, minor) > (2, 31):
-                  raise SystemExit(f"ERROR: libec0_core.so requires {line}, exceeding glibc 2.31 floor!")
-          print("PASS: All GLIBC symbols <= 2.31 (Debian 11 / Ubuntu 20.04+ portable)")
-          PY
-
-      - name: Cross-Compile Android JNI (arm64-v8a + x86_64 emulator check)
+      - name: Cross-Compile Android Rust Engine JNI (arm64-v8a + x86_64)
         run: |
           set -euo pipefail
           NDK_PATH="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)}}"
@@ -129,7 +111,6 @@ jobs:
           cp rust-core/target/aarch64-linux-android/release/libec0_core.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
           cp rust-core/target/aarch64-linux-android/release/libec0_core.so native-handoff/libec0_core_android_arm64.so
 
-          # Also build & bundle x86_64 Android ABI for emulators and Chromebooks
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TOOLCHAIN/x86_64-linux-android28-clang"
           export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang"
           export CXX_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang++"
@@ -141,42 +122,38 @@ jobs:
           cp rust-core/target/x86_64-linux-android/release/libec0_core.so native-handoff/libec0_core_android_x86_64.so
           ls -lh android-app/src/main/jniLibs/arm64-v8a/libec0_core.so android-app/src/main/jniLibs/x86_64/libec0_core.so
 
-      - name: Benchmark Static musl ec0d & ec0-relay
+      - name: Benchmark Native GPUI Startup & Headless Daemon RSS
         run: |
           set -euo pipefail
-          EC0D_BIN="native-handoff/ec0d"
-          RELAY_BIN="native-handoff/ec0-relay"
-          EC0D_BYTES=$(stat -c%s "$EC0D_BIN")
-          RELAY_BYTES=$(stat -c%s "$RELAY_BIN")
-          LIB_LINUX_BYTES=$(stat -c%s native-handoff/libec0_core_linux.so)
+          GPUI_BYTES=$(stat -c%s native-handoff/ec0)
+          EC0D_BYTES=$(stat -c%s native-handoff/ec0d)
+          RELAY_BYTES=$(stat -c%s native-handoff/ec0-relay)
           LIB_ANDROID_BYTES=$(stat -c%s native-handoff/libec0_core_android_arm64.so)
           CLI_HELP_MS=$(python3 - <<'PY'
           import subprocess, time, statistics
           times = []
           for _ in range(15):
               t0 = time.perf_counter()
-              subprocess.run(["native-handoff/ec0d", "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+              subprocess.run(["native-handoff/ec0", "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
               times.append((time.perf_counter() - t0) * 1000.0)
           print(f"{statistics.median(times):.2f}")
           PY
           )
-          "$EC0D_BIN" --daemon --webdav-port 0 >/tmp/ec0d.log 2>&1 &
+          native-handoff/ec0 --daemon >/tmp/ec0-gpui-daemon.log 2>&1 &
           DPID=$!
           sleep 1
           RSS_KB=$(awk '/VmRSS:/ {print $2}' /proc/$DPID/status || echo 0)
           kill -INT $DPID || true
           wait $DPID || true
-          echo "EC0D_BENCH_JSON={\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES},\"lib_linux_bytes\":${LIB_LINUX_BYTES},\"lib_android_bytes\":${LIB_ANDROID_BYTES},\"ec0d_cli_help_ms\":${CLI_HELP_MS},\"ec0d_idle_rss_kb\":${RSS_KB}}"
+          echo "EXP_BENCH_JSON={\"gpui_bin_bytes\":${GPUI_BYTES},\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES},\"lib_android_bytes\":${LIB_ANDROID_BYTES},\"gpui_cli_help_ms\":${CLI_HELP_MS},\"gpui_daemon_idle_rss_kb\":${RSS_KB}}"
 
       - name: Setup Gradle (cached)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
 
-      - name: Run Hybrid Engine, UI, Android & Desktop Unit Tests (EC0_REQUIRE_NATIVE_RUST=1)
-        env:
-          EC0_REQUIRE_NATIVE_RUST: "1"
-        run: gradle :engine-api:jvmTest :ui:jvmTest :core:jvmTest :desktop:jvmTest :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
+      - name: Run Thin Android Shell Unit Tests (Direct + Play)
+        run: gradle :android-app:testDirectDebugUnitTest :android-app:testPlayDebugUnitTest --stacktrace
 
       - name: Test Web Showcase Pure Logic
         run: node --test web/core-logic.test.mjs
@@ -195,23 +172,14 @@ jobs:
           path: rust-core/Cargo.lock
           retention-days: 1
 
-      - name: Upload test reports (on any outcome)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports
-          path: |
-            **/build/reports/tests/**
-            **/build/test-results/**
-          if-no-files-found: ignore
-
   package-artifacts:
-    name: Package Linux (.deb/.rpm/AppImage) + Android (Direct APK & Play AAB)
+    name: Package Rust+GPUI Linux AppImage + Android Direct APK & Play AAB
     needs: verify-core
     if: >-
       github.ref == 'refs/heads/main' ||
+      github.ref == 'refs/heads/exp/rust-gpui-rewrite' ||
+      github.head_ref == 'exp/rust-gpui-rewrite' ||
       github.event_name == 'workflow_dispatch' ||
-      github.head_ref == 'rework/ecosystem-parity-v1' ||
       contains(github.event.pull_request.labels.*.name, 'build-packages')
     runs-on: ubuntu-latest
     steps:
@@ -229,43 +197,15 @@ jobs:
           name: ec0-native-handoff
           path: native-handoff
 
-      - name: Place native binaries into Gradle resource trees
+      - name: Place Android Rust JNI libraries into jniLibs
         run: |
           set -euo pipefail
-          mkdir -p core/src/jvmMain/resources/native/linux-x86_64 desktop/resources/linux-x64 android-app/src/main/jniLibs/arm64-v8a android-app/src/main/jniLibs/x86_64
-          cp native-handoff/libec0_core_linux.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
-          cp native-handoff/ec0d desktop/resources/linux-x64/ec0d
-          cp native-handoff/ec0-mcp desktop/resources/linux-x64/ec0-mcp
-          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp native-handoff/ec0d native-handoff/ec0-mcp native-handoff/ec0-relay
+          mkdir -p android-app/src/main/jniLibs/arm64-v8a android-app/src/main/jniLibs/x86_64
           cp native-handoff/libec0_core_android_arm64.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
           cp native-handoff/libec0_core_android_x86_64.so android-app/src/main/jniLibs/x86_64/libec0_core.so
+          chmod +x native-handoff/ec0 native-handoff/ec0d native-handoff/ec0-mcp native-handoff/ec0-relay
 
-      - name: Setup Gradle (cached)
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.11.1"
-
-      - name: Package Desktop (.deb / .rpm / distributable) + Runtime Execution Smoke Test
-        run: |
-          set -euo pipefail
-          gradle :desktop:packageReleaseDistributionForCurrentOS :desktop:createReleaseDistributable
-          ls -lh desktop/build/compose/binaries/main-release/deb/ desktop/build/compose/binaries/main-release/rpm/ 2>/dev/null || true
-          DEB_FILE=$(ls desktop/build/compose/binaries/main-release/deb/*.deb | head -n 1)
-          dpkg -c "$DEB_FILE" | grep -E 'resources/ec0d$'
-          dpkg -c "$DEB_FILE" | grep -E 'resources/ec0-mcp$'
-          # Real execution smoke test inside extracted .deb (proves binaries boot, not just +x bits)
-          rm -rf "$RUNNER_TEMP/deb-smoke"
-          dpkg-deb -x "$DEB_FILE" "$RUNNER_TEMP/deb-smoke"
-          PACKAGED_EC0D=$(find "$RUNNER_TEMP/deb-smoke" -name ec0d -type f | head -n 1)
-          PACKAGED_EC0_MCP=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-mcp -type f | head -n 1)
-          test -x "$PACKAGED_EC0D"
-          test -x "$PACKAGED_EC0_MCP"
-          file "$PACKAGED_EC0D" | grep -qiE 'statically linked|static-pie linked'
-          file "$PACKAGED_EC0_MCP" | grep -qiE 'statically linked|static-pie linked'
-          "$PACKAGED_EC0D" --version
-          "$PACKAGED_EC0_MCP" --version
-
-      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d & ec0-mcp)
+      - name: Build Pure Rust + GPUI Linux AppImage (Zero JVM)
         run: |
           set -euo pipefail
           curl -sL -o "$RUNNER_TEMP/appimagetool" \
@@ -273,26 +213,34 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           APPDIR="$RUNNER_TEMP/ec0.AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr"
-          cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+          cp native-handoff/ec0 "$APPDIR/usr/bin/ec0"
           cp native-handoff/ec0d "$APPDIR/usr/bin/ec0d"
           cp native-handoff/ec0-mcp "$APPDIR/usr/bin/ec0-mcp"
-          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp"
+          cp native-handoff/ec0-relay "$APPDIR/usr/bin/ec0-relay"
+          chmod +x "$APPDIR/usr/bin/ec0" "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp" "$APPDIR/usr/bin/ec0-relay"
+          "$APPDIR/usr/bin/ec0" --version
           "$APPDIR/usr/bin/ec0d" --version
           "$APPDIR/usr/bin/ec0-mcp" --version
-          cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
-          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
-          cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
+          cp packaging/appimage/ec0.png "$APPDIR/ec0.png"
+          cp packaging/appimage/ec0.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
           cp packaging/appimage/AppRun "$APPDIR/AppRun"
           chmod +x "$APPDIR/AppRun"
-          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Android to Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
+          printf '[Desktop Entry]\nType=Application\nName=ec0\nComment=Rust + GPUI Android-to-Linux Continuity Suite\nExec=ec0\nIcon=ec0\nTerminal=false\nCategories=Network;Utility;\nStartupWMClass=ec0\n' > "$APPDIR/ec0.desktop"
           cp "$APPDIR/ec0.desktop" "$APPDIR/usr/share/applications/ec0.desktop"
-          mkdir -p desktop/build/compose/binaries/main-release/appimage
+          mkdir -p dist/appimage
           ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
-            "$APPDIR" desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage
-          ls -lh desktop/build/compose/binaries/main-release/appimage/
+            "$APPDIR" dist/appimage/ec0-1.0.0-rust-gpui-x86_64.AppImage
+          chmod +x dist/appimage/ec0-1.0.0-rust-gpui-x86_64.AppImage
+          dist/appimage/ec0-1.0.0-rust-gpui-x86_64.AppImage --appimage-extract-and-run --version
+          ls -lh dist/appimage/
 
-      - name: Build Android Direct APK + Play AAB & Verify Play Manifest Stripping
+      - name: Setup Gradle (cached)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build Android Direct Release APK + Play Release AAB & Verify Play Manifest Stripping
         run: |
           set -euo pipefail
           gradle :android-app:assembleDirectRelease :android-app:bundlePlayRelease
@@ -305,7 +253,6 @@ jobs:
           unzip -l "$PLAY_AAB" | grep 'base/lib/x86_64/libec0_core.so'
           PLAY_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*playRelease*' -name AndroidManifest.xml | head -n 1)
           test -n "$PLAY_MANIFEST" && test -f "$PLAY_MANIFEST"
-          echo "Verifying Play merged manifest ($PLAY_MANIFEST) has zero restricted SMS/All-Files permissions..."
           if grep -E 'READ_SMS|SEND_SMS|MANAGE_EXTERNAL_STORAGE' "$PLAY_MANIFEST"; then
             echo "ERROR: Restricted permission leaked into Play AAB merged manifest!"
             exit 1
@@ -317,21 +264,17 @@ jobs:
           set -euo pipefail
           DIRECT_APK_BYTES=$(stat -c%s android-app/build/outputs/apk/direct/release/android-app-direct-release.apk)
           PLAY_AAB_BYTES=$(stat -c%s android-app/build/outputs/bundle/playRelease/android-app-play-release.aab)
-          APPIMAGE_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/appimage/ec0-1.0.0-x86_64.AppImage)
-          DEB_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/deb/*.deb)
-          RPM_BYTES=$(stat -c%s desktop/build/compose/binaries/main-release/rpm/*.rpm)
+          APPIMAGE_BYTES=$(stat -c%s dist/appimage/ec0-1.0.0-rust-gpui-x86_64.AppImage)
           EC0D_BYTES=$(stat -c%s native-handoff/ec0d)
           RELAY_BYTES=$(stat -c%s native-handoff/ec0-relay)
-          echo "ARTIFACT_SIZES_JSON={\"direct_apk_bytes\":${DIRECT_APK_BYTES},\"play_aab_bytes\":${PLAY_AAB_BYTES},\"appimage_bytes\":${APPIMAGE_BYTES},\"deb_bytes\":${DEB_BYTES},\"rpm_bytes\":${RPM_BYTES},\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES}}"
+          echo "ARTIFACT_SIZES_JSON={\"direct_apk_bytes\":${DIRECT_APK_BYTES},\"play_aab_bytes\":${PLAY_AAB_BYTES},\"appimage_bytes\":${APPIMAGE_BYTES},\"ec0d_bytes\":${EC0D_BYTES},\"ec0_relay_bytes\":${RELAY_BYTES}}"
 
-      - name: Upload Packaged Artifacts
+      - name: Upload Packaged Artifacts (AppImage + Direct APK + Play AAB + Daemons)
         uses: actions/upload-artifact@v4
         with:
-          name: ec0-packaged-artifacts
+          name: ec0-rust-gpui-artifacts
           path: |
-            desktop/build/compose/binaries/main-release/deb/*.deb
-            desktop/build/compose/binaries/main-release/rpm/*.rpm
-            desktop/build/compose/binaries/main-release/appimage/*.AppImage
+            dist/appimage/*.AppImage
             native-handoff/ec0d
             native-handoff/ec0-mcp
             native-handoff/ec0-relay

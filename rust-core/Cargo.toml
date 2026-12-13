@@ -4,10 +4,12 @@ members = [
     "crates/ec0-crypto",
     "crates/ec0-protocol",
     "crates/ec0-engine",
+    "crates/ec0-runtime",
     "crates/ec0-ffi",
     "crates/ec0-daemon",
     "crates/ec0-relay",
     "crates/ec0-mcp",
+    "crates/ec0-desktop-gpui",
 ]
 
 [workspace.package]
