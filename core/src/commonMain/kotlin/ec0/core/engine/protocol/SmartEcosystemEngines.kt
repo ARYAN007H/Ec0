@@ -332,7 +332,7 @@ class ReconnectBackoffPolicy(
         if (jitterPercent <= 0) return base
         val maxJitter = (base * jitterPercent) / 100L
         if (maxJitter <= 0L) return base
-        val signedBucket = ((abs(jitterSeed) % (maxJitter * 2 + 1)) - maxJitter)
+        val signedBucket = (((jitterSeed and Long.MAX_VALUE) % (maxJitter * 2 + 1)) - maxJitter)
         return (base + signedBucket).coerceIn(initialDelayMs, maxDelayMs)
     }
 

@@ -8,6 +8,7 @@
 package ec0.core.engine.transport
 
 import ec0.core.engine.EngineConstants
+import ec0.core.engine.nativebridge.RustCoreBridge
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.IOException
@@ -163,41 +164,87 @@ object Ec0WsCodec {
         fin: Boolean,
         mask: ByteArray?,
     ): ByteArray {
-        val out = ByteArrayOutputStream(payload.size + 14)
-        val b0 = (if (fin) 0x80 else 0x00) or (opcode and 0x0F)
-        out.write(b0)
+        if (RustCoreBridge.isNativeAvailable && payload.size >= NATIVE_WS_THRESHOLD_BYTES) {
+            RustCoreBridge.wsEncodeFrame(opcode, fin, mask, payload)?.let { return it }
+        }
+        return encodeFrameKotlinSingleAlloc(opcode, payload, fin, mask)
+    }
 
+    internal fun encodeFrameKotlinSingleAlloc(
+        opcode: Int,
+        payload: ByteArray,
+        fin: Boolean,
+        mask: ByteArray?,
+    ): ByteArray {
+        val len = payload.size
+        val lenFieldBytes = when {
+            len <= 125 -> 0
+            len <= 0xFFFF -> 2
+            else -> 8
+        }
+        val maskBytes = if (mask != null) 4 else 0
+        val headerLen = 2 + lenFieldBytes + maskBytes
+        val out = ByteArray(headerLen + len)
+
+        out[0] = ((if (fin) 0x80 else 0x00) or (opcode and 0x0F)).toByte()
         val maskBit = if (mask != null) 0x80 else 0x00
+        var off = 2
         when {
-            payload.size <= 125 -> {
-                out.write(maskBit or payload.size)
+            len <= 125 -> {
+                out[1] = (maskBit or len).toByte()
             }
-            payload.size <= 0xFFFF -> {
-                out.write(maskBit or 126)
-                out.write((payload.size ushr 8) and 0xFF)
-                out.write(payload.size and 0xFF)
+            len <= 0xFFFF -> {
+                out[1] = (maskBit or 126).toByte()
+                out[2] = ((len ushr 8) and 0xFF).toByte()
+                out[3] = (len and 0xFF).toByte()
+                off = 4
             }
             else -> {
-                out.write(maskBit or 127)
-                val lenLong = payload.size.toLong()
-                for (shift in 56 downTo 0 step 8) {
-                    out.write(((lenLong ushr shift) and 0xFFL).toInt())
+                out[1] = (maskBit or 127).toByte()
+                val lenLong = len.toLong()
+                for (i in 0 until 8) {
+                    out[2 + i] = ((lenLong ushr (56 - i * 8)) and 0xFFL).toByte()
                 }
+                off = 10
             }
         }
 
         if (mask != null) {
-            out.write(mask)
-            val maskedPayload = ByteArray(payload.size)
-            for (i in payload.indices) {
-                maskedPayload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
-            }
-            out.write(maskedPayload)
+            mask.copyInto(out, destinationOffset = off)
+            off += 4
+            payload.copyInto(out, destinationOffset = off)
+            xorMaskInPlaceKotlin(out, off, len, mask)
         } else {
-            out.write(payload)
+            payload.copyInto(out, destinationOffset = off)
         }
-        return out.toByteArray()
+        return out
     }
+
+    /**
+     * Unrolled 4-byte-at-a-time XOR mask (pure-Kotlin fallback & small-frame fast path).
+     */
+    internal fun xorMaskInPlaceKotlin(buf: ByteArray, offset: Int, length: Int, mask: ByteArray) {
+        val m0 = mask[0].toInt()
+        val m1 = mask[1].toInt()
+        val m2 = mask[2].toInt()
+        val m3 = mask[3].toInt()
+        var i = 0
+        val limit4 = length and 3.inv()
+        while (i < limit4) {
+            val base = offset + i
+            buf[base] = (buf[base].toInt() xor m0).toByte()
+            buf[base + 1] = (buf[base + 1].toInt() xor m1).toByte()
+            buf[base + 2] = (buf[base + 2].toInt() xor m2).toByte()
+            buf[base + 3] = (buf[base + 3].toInt() xor m3).toByte()
+            i += 4
+        }
+        while (i < length) {
+            buf[offset + i] = (buf[offset + i].toInt() xor mask[i and 3].toInt()).toByte()
+            i++
+        }
+    }
+
+    private const val NATIVE_WS_THRESHOLD_BYTES: Int = 512
 
     /**
      * Reads a single RFC 6455 frame from [input], enforcing [maxPayloadBytes].
@@ -227,13 +274,20 @@ object Ec0WsCodec {
             throw IOException("WebSocket frame length $len exceeds cap $maxPayloadBytes")
         }
         val mask = if (masked) ByteArray(4).also { input.readFully(it) } else null
-        val payload = ByteArray(len.toInt())
+        var payload = ByteArray(len.toInt())
         if (payload.isNotEmpty()) {
             input.readFully(payload)
         }
-        if (mask != null) {
-            for (i in payload.indices) {
-                payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+        if (mask != null && payload.isNotEmpty()) {
+            val nativeUnmasked = if (RustCoreBridge.isNativeAvailable && payload.size >= NATIVE_WS_THRESHOLD_BYTES) {
+                RustCoreBridge.wsXorMask(payload, mask)
+            } else {
+                null
+            }
+            if (nativeUnmasked != null) {
+                payload = nativeUnmasked
+            } else {
+                xorMaskInPlaceKotlin(payload, 0, payload.size, mask)
             }
         }
         return Ec0WsFrame(fin = fin, opcode = opcode, payload = payload, masked = masked)

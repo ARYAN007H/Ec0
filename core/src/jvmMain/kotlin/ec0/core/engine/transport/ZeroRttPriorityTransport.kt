@@ -135,9 +135,14 @@ class ZeroRttResumptionManager(
         }
 
         val ticketIdHex = EngineEncoding.encodeHex(ticketId)
+        if (consumedTicketIds.containsKey(ticketIdHex)) {
+            psk.fill(0)
+            return null
+        }
+        // Fail closed when full of unexpired tickets: never evict an unexpired entry and open a replay window.
         if (consumedTicketIds.size >= maxReplayEntries) {
-            val oldest = consumedTicketIds.entries.minByOrNull { it.value }?.key
-            if (oldest != null) consumedTicketIds.remove(oldest)
+            psk.fill(0)
+            return null
         }
         val previous = consumedTicketIds.putIfAbsent(ticketIdHex, expiresAtMs)
         if (previous != null) {

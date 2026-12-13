@@ -1,6 +1,6 @@
 # ec0 Cryptographic & Wire Protocol Specification (v2)
 
-**Status:** Production Hybrid Branch (PR #40)  
+**Status:** Production Rust Hyper-Core (v2)  
 **License:** GPL-3.0-only
 
 ---
@@ -58,9 +58,12 @@ SAS      = 4 groups of 4 decimal digits from digest[0..16]
 
 ## 4. Authenticated Record Layer & Forward Secrecy
 
-- **Cipher:** RFC 8439 **ChaCha20-Poly1305** with 12-byte monotonic counter nonces (`epoch[4] || counter[8]`) and frame type + session binding in AAD.
+- **Cipher:** RFC 8439 **ChaCha20-Poly1305** with 12-byte monotonic counter nonces structured as `[0x00, 0x00, 0x00, frame_type] || counter_be[8]` and 41-byte AAD binding `frame_type[1] || counter_be[8] || session_id[32]`.
+- **Cached Rust Session State:** On Linux and Android, `CachedAeadSession` (`ec0-crypto` + `ec0-ffi`) holds the expanded `ChaCha20Poly1305` cipher schedules and `session_id` inside Rust memory, eliminating per-frame key copies and zeroizing keys on `Drop` or rekey.
 - **Frame Types:** `0x01` Handshake Auth (strictly counter `0`), `0x02` Signed Control Envelope (`Ec0Envelope`), `0x03` Bulk Binary Stream Chunk (resumable SHA-256 file transfers & clipboard images), `0x04` Key Update (`FRAME_KEY_UPDATE`).
-- **30-Minute Forward-Secret Rekeying:** Every 30 minutes (or on explicit user rotation), the client seals `FRAME_KEY_UPDATE` under the current send key and ratchets directional keys through HKDF-SHA256, zeroizing prior epoch keys.
+- **30-Minute Forward-Secret Rekeying:** Every 30 minutes (or on explicit user rotation), the client seals `FRAME_KEY_UPDATE` containing the unsigned 64-bit big-endian next epoch (`[0, 0, 0, 0, b3, b2, b1, b0]`) under the current send key and ratchets directional keys through HKDF-SHA256, zeroizing prior epoch keys.
+- **Fail-Closed 0-RTT Resumption:** Resumption tickets carry strict expiry timestamps and are validated against a bounded anti-replay cache (`ZeroRttReplayCache` / `ZeroRttResumptionManager`). If the cache fills with unexpired entries, new 0-RTT tickets fail closed and fall back to a full 1-RTT X25519 + ML-KEM-768 handshake — unexpired entries are never evicted.
+- **Bulk Data Plane Domain Separation:** Dedicated high-throughput transfer sockets derive independent ChaCha20-Poly1305 keys via `HKDF-SHA256(prk = sessionPrk, info = "ec0-v1-bulk-plane|" || hex(session_id32) || "|" || transferId || "|" || tokenHex)`, binding every bulk stream to the exact 32-byte authenticated session ID.
 
 ---
 

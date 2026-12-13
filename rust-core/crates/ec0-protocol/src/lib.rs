@@ -138,11 +138,20 @@ fn is_next_disallowed(b: u8) -> bool {
 }
 
 /// POSIX lexical path containment matching Kotlin `VfsPathGuard.isInsideRoot`.
+///
+/// Formal invariants:
+/// - Empty root or empty candidate ALWAYS returns `false` (never authorizes `/etc/passwd` on `""`).
+/// - Reflexivity: for any non-empty valid POSIX root `r` (including `"/"`), `vfs_is_inside_root(r, r) == true`.
+/// - Prefix isolation: `"/a/b"` never contains `"/a/b_evil"`.
 pub fn vfs_is_inside_root(canonical_root: &str, canonical_candidate: &str) -> bool {
+    if canonical_root.is_empty() || canonical_candidate.is_empty() {
+        return false;
+    }
     let root = canonical_root.trim_end_matches('/');
     let candidate = canonical_candidate.trim_end_matches('/');
     if root.is_empty() {
-        return !candidate.is_empty() && candidate.starts_with('/');
+        // Only valid when canonical_root was "/" (or "///"); never an empty string.
+        return canonical_root.starts_with('/') && canonical_candidate.starts_with('/');
     }
     if candidate == root {
         return true;
@@ -334,31 +343,270 @@ pub fn is_annexb_key_or_config(data: &[u8]) -> bool {
     false
 }
 
-/// Fast byte scanner finding the first complete JPEG (`FF D8 .. FF D9`) frame bounds
-/// `(start_inclusive, end_exclusive)` inside a streaming MJPEG buffer.
+/// Segment-aware JPEG scanner finding the first complete JPEG (`FF D8 .. FF D9`) frame
+/// bounds `(start_inclusive, end_exclusive)` inside a streaming MJPEG buffer.
+///
+/// Properly skips length-prefixed JPEG metadata/header segments (such as `APP1` EXIF
+/// blocks that embed a thumbnail with its own `FF D8 .. FF D9`) and respects `FF 00`
+/// byte stuffing inside entropy-coded scans, while remaining compatible with minimal
+/// raw test streams.
 pub fn find_jpeg_frame_bounds(data: &[u8]) -> Option<(usize, usize)> {
     let len = data.len();
     if len < 4 {
         return None;
     }
-    let mut soi: Option<usize> = None;
+    // Locate outer SOI (FF D8)
+    let mut start = None;
     let mut i = 0usize;
     while i + 1 < len {
-        if data[i] == 0xFF {
-            let next = data[i + 1];
-            if soi.is_none() && next == 0xD8 {
-                soi = Some(i);
-                i += 2;
-                continue;
-            } else if let Some(start) = soi {
-                if next == 0xD9 {
-                    return Some((start, i + 2));
-                }
-            }
+        if data[i] == 0xFF && data[i + 1] == 0xD8 {
+            start = Some(i);
+            i += 2;
+            break;
         }
         i += 1;
     }
+    let soi = start?;
+    let mut in_entropy_scan = false;
+
+    while i + 1 < len {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        // Skip fill 0xFF bytes per ITU-T T.81 §B.1.1.2
+        let mut marker_idx = i + 1;
+        while marker_idx < len && data[marker_idx] == 0xFF {
+            marker_idx += 1;
+        }
+        if marker_idx >= len {
+            return None;
+        }
+        let marker = data[marker_idx];
+        // Byte-stuffed literal 0xFF inside entropy data
+        if marker == 0x00 {
+            i = marker_idx + 1;
+            continue;
+        }
+        // End of Image (EOI)
+        if marker == 0xD9 {
+            return Some((soi, marker_idx + 1));
+        }
+        // Restart markers (RST0..RST7) and TEM have no length payload
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            i = marker_idx + 1;
+            continue;
+        }
+        // Before SOS, skip well-formed length-prefixed marker segments (APP0..APP15, COM, DQT, DHT, SOF, DRI, SOS header)
+        if !in_entropy_scan
+            && (matches!(marker, 0xC0..=0xCF | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE | 0xDA))
+        {
+            if marker_idx + 2 >= len {
+                return None;
+            }
+            let seg_len = u16::from_be_bytes([data[marker_idx + 1], data[marker_idx + 2]]) as usize;
+            if seg_len >= 2 && marker_idx + 1 + seg_len <= len {
+                if marker == 0xDA {
+                    in_entropy_scan = true;
+                }
+                i = marker_idx + 1 + seg_len;
+                continue;
+            }
+        }
+        i = marker_idx + 1;
+    }
     None
+}
+
+/// Word-wide (64-bit, LLVM auto-vectorizable to SSE2/AVX2/NEON) RFC 6455 §5.3 WebSocket XOR masking.
+/// Algebraic involution: calling twice with the same `mask` always recovers the exact original bytes.
+pub fn ws_xor_mask_in_place(data: &mut [u8], mask: [u8; 4]) {
+    let mask8 = u64::from_ne_bytes([
+        mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3],
+    ]);
+    let mut chunks = data.chunks_exact_mut(8);
+    for chunk in chunks.by_ref() {
+        let mut word = u64::from_ne_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        word ^= mask8;
+        chunk.copy_from_slice(&word.to_ne_bytes());
+    }
+    for (idx, b) in chunks.into_remainder().iter_mut().enumerate() {
+        *b ^= mask[idx & 3];
+    }
+}
+
+/// Single-allocation RFC 6455 WebSocket frame encoder with 64-bit word-wide masking.
+pub fn ws_encode_frame(
+    opcode: u8,
+    fin: bool,
+    mask: Option<[u8; 4]>,
+    payload: &[u8],
+) -> Vec<u8> {
+    let len = payload.len();
+    let len_field_bytes = if len <= 125 {
+        0
+    } else if len <= 0xFFFF {
+        2
+    } else {
+        8
+    };
+    let mask_bytes = if mask.is_some() { 4 } else { 0 };
+    let header_len = 2 + len_field_bytes + mask_bytes;
+    let mut out = vec![0u8; header_len + len];
+
+    out[0] = (if fin { 0x80 } else { 0x00 }) | (opcode & 0x0F);
+    let mask_bit = if mask.is_some() { 0x80 } else { 0x00 };
+    let mut off = 2;
+    if len <= 125 {
+        out[1] = mask_bit | (len as u8);
+    } else if len <= 0xFFFF {
+        out[1] = mask_bit | 126;
+        out[2] = ((len >> 8) & 0xFF) as u8;
+        out[3] = (len & 0xFF) as u8;
+        off = 4;
+    } else {
+        out[1] = mask_bit | 127;
+        let len64 = (len as u64).to_be_bytes();
+        out[2..10].copy_from_slice(&len64);
+        off = 10;
+    }
+
+    if let Some(m) = mask {
+        out[off..off + 4].copy_from_slice(&m);
+        off += 4;
+        out[off..].copy_from_slice(payload);
+        ws_xor_mask_in_place(&mut out[off..], m);
+    } else {
+        out[off..].copy_from_slice(payload);
+    }
+    out
+}
+
+/// Normalizes and validates a user-entered Continuity Handoff URL.
+/// Auto-prepends `https://` for bare hostnames with a dot (e.g. `github.com/ARYAN007H/Ec0`),
+/// while rejecting unsafe schemes (`javascript:`, `file:`, `data:`), whitespace, quotes,
+/// control characters, or bare single-label hosts without an explicit scheme.
+pub fn normalize_handoff_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7F || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\'))
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        // Reject any other explicit scheme such as javascript:, file:, data:, ftp:
+        if let Some(colon) = trimmed.find(':') {
+            let before_colon = &trimmed[..colon];
+            let slash = trimmed.find('/');
+            let is_host_port = before_colon.contains('.')
+                && trimmed[colon + 1..]
+                    .split('/')
+                    .next()
+                    .map(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+                    .unwrap_or(false);
+            if !is_host_port && slash.map(|s| colon < s).unwrap_or(true) {
+                return None;
+            }
+        }
+        let host_part = trimmed.split('/').next()?;
+        let host_no_port = host_part.split(':').next()?;
+        if !host_no_port.contains('.') || host_no_port.starts_with('.') || host_no_port.ends_with('.') {
+            return None;
+        }
+        format!("https://{trimmed}")
+    };
+
+    if candidate.len() < 10 || candidate.len() > 2048 {
+        return None;
+    }
+    let after_scheme = if candidate.len() >= 8 && candidate[..8].eq_ignore_ascii_case("https://") {
+        &candidate[8..]
+    } else if candidate.len() >= 7 && candidate[..7].eq_ignore_ascii_case("http://") {
+        &candidate[7..]
+    } else {
+        return None;
+    };
+    let authority = after_scheme.split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let mut parts = authority.split(':');
+    let host = parts.next()?;
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    if let Some(port_str) = parts.next() {
+        if port_str.is_empty()
+            || port_str.len() > 5
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || parts.next().is_some()
+        {
+            return None;
+        }
+        let port: u32 = port_str.parse().ok()?;
+        if port == 0 || port > 65535 {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
+/// Constant-time O(1) 64-packet sliding anti-replay window (RFC 6479 style)
+/// for datagram / out-of-order streams.
+#[derive(Debug, Clone, Default)]
+pub struct ReplayWindow64 {
+    initialized: bool,
+    highest: u64,
+    bitmap: u64,
+}
+
+impl ReplayWindow64 {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` iff `seq` is fresh (within the 64-packet window or newer) and marks it seen.
+    pub fn check_and_record(&mut self, seq: u64) -> bool {
+        if !self.initialized {
+            self.initialized = true;
+            self.highest = seq;
+            self.bitmap = 1;
+            return true;
+        }
+        if seq > self.highest {
+            let shift = seq - self.highest;
+            if shift >= 64 {
+                self.bitmap = 1;
+            } else {
+                self.bitmap = (self.bitmap << shift) | 1;
+            }
+            self.highest = seq;
+            return true;
+        }
+        let delta = self.highest - seq;
+        if delta >= 64 {
+            return false;
+        }
+        let bit = 1u64 << delta;
+        if (self.bitmap & bit) != 0 {
+            return false;
+        }
+        self.bitmap |= bit;
+        true
+    }
 }
 
 /// Screen edge encoding matching Kotlin `ScreenEdge`:
@@ -561,5 +809,154 @@ mod tests {
         // Pushing past phone's LEFT entry edge signals return to desktop
         let (nx3, ny3, back3) = universal_control_step(4, 1200, -30, 0, 1080, 2400, 0, 14);
         assert_eq!((nx3, ny3, back3), (0, 1200, true));
+    }
+
+    #[test]
+    fn property_vfs_root_invariants_and_counterexample_fixes() {
+        // Counterexample #2 witnesses:
+        assert!(!vfs_is_inside_root("", "/etc/passwd"));
+        assert!(!vfs_is_inside_root("", ""));
+        assert!(!vfs_is_inside_root("/home/u", ""));
+        assert!(vfs_is_inside_root("/", "/"));
+        assert!(vfs_is_inside_root("/", "/home/u"));
+
+        // Reflexivity, prefix isolation, and transitivity over randomized POSIX paths
+        let segs = ["home", "user", "Downloads", "DCIM", "sub", "a", "b_evil"];
+        let mut seed = 0x7F50_1122_3344_5566u64;
+        for _ in 0..fuzz_iters(2_000) {
+            let depth = 1 + (next_u64(&mut seed) as usize % 4);
+            let mut root = String::new();
+            for _ in 0..depth {
+                root.push('/');
+                root.push_str(segs[(next_u64(&mut seed) as usize) % segs.len()]);
+            }
+            // Reflexive
+            assert!(vfs_is_inside_root(&root, &root));
+            assert!(vfs_is_inside_root(&format!("{root}/"), &root));
+            // Child containment
+            let child = format!("{root}/leaf.bin");
+            assert!(vfs_is_inside_root(&root, &child));
+            // Prefix attack rejection
+            let sibling_prefix = format!("{root}_evil/secret");
+            assert!(!vfs_is_inside_root(&root, &sibling_prefix));
+        }
+    }
+
+    #[test]
+    fn property_jpeg_bounds_skips_exif_app1_embedded_thumbnail() {
+        // Counterexample #4 witness: outer JPEG contains APP1 (FF E1) EXIF segment with nested FF D8 ... FF D9 thumbnail!
+        let mut jpeg = vec![0x12, 0x34]; // leading garbage
+        let soi_idx = jpeg.len();
+        jpeg.extend_from_slice(&[0xFF, 0xD8]); // Outer SOI
+        // APP1 segment: marker FF E1, 2-byte BE length = 2 + 8 = 10, containing nested FF D8 AA BB FF D9
+        jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x0A, 0x45, 0x78, 0xFF, 0xD8, 0xAA, 0xBB, 0xFF, 0xD9]);
+        // SOS segment (FF DA) with length 4 + entropy-coded data with FF 00 byte stuffing + real EOI
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02]);
+        jpeg.extend_from_slice(&[0x11, 0xFF, 0x00, 0x22, 0x33, 0xFF, 0xD9]);
+        let eoi_end = jpeg.len();
+        jpeg.extend_from_slice(&[0x99, 0x88]); // trailing bytes of next frame
+
+        assert_eq!(find_jpeg_frame_bounds(&jpeg), Some((soi_idx, eoi_end)));
+    }
+
+    #[test]
+    fn property_ws_xor_mask_involution_and_scalar_equivalence() {
+        let mut seed = 0x6455_ABCD_EF01_2345u64;
+        // Test every alignment 0..64 plus random large frames up to 4 KiB
+        for len in (0usize..=64).chain([125, 126, 127, 255, 1024, 4097]) {
+            let mask = [
+                (next_u64(&mut seed) & 0xFF) as u8,
+                (next_u64(&mut seed) & 0xFF) as u8,
+                (next_u64(&mut seed) & 0xFF) as u8,
+                (next_u64(&mut seed) & 0xFF) as u8,
+            ];
+            let mut orig = vec![0u8; len];
+            for b in &mut orig {
+                *b = (next_u64(&mut seed) & 0xFF) as u8;
+            }
+            let expected_scalar: Vec<u8> = orig
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b ^ mask[i & 3])
+                .collect();
+
+            let mut fast = orig.clone();
+            ws_xor_mask_in_place(&mut fast, mask);
+            assert_eq!(fast, expected_scalar, "scalar mismatch at len={len}");
+
+            // Algebraic involution: masking twice MUST recover original bytes
+            ws_xor_mask_in_place(&mut fast, mask);
+            assert_eq!(fast, orig, "involution violated at len={len}");
+
+            // Single-allocation encoder MUST emit exact RFC 6455 frame
+            let wire = ws_encode_frame(0x02, true, Some(mask), &orig);
+            let header_len = wire.len() - len;
+            assert_eq!(&wire[header_len..], expected_scalar.as_slice());
+        }
+    }
+
+    #[test]
+    fn property_universal_control_involution_and_overflow_bounds() {
+        for e in 0u8..4 {
+            let opp = universal_control_opposite_edge(e);
+            assert_ne!(opp, e);
+            assert_eq!(universal_control_opposite_edge(opp), e);
+        }
+        let mut seed = 0x0C0C_DEAD_BEEF_9999u64;
+        for _ in 0..fuzz_iters(2_000) {
+            let w = (next_u64(&mut seed) as i32).clamp(-100, 10_000);
+            let h = (next_u64(&mut seed) as i32).clamp(-100, 10_000);
+            let x = next_u64(&mut seed) as i32;
+            let y = next_u64(&mut seed) as i32;
+            let dx = next_u64(&mut seed) as i32;
+            let dy = next_u64(&mut seed) as i32;
+            let edge = (next_u64(&mut seed) % 4) as u8;
+            let (nx, ny, _) = universal_control_step(x, y, dx, dy, w, h, edge, 14);
+            let max_x = w.clamp(1, 8192) - 1;
+            let max_y = h.clamp(1, 8192) - 1;
+            assert!((0..=max_x).contains(&nx));
+            assert!((0..=max_y).contains(&ny));
+        }
+    }
+
+    #[test]
+    fn property_replay_window_and_handoff_url_invariants() {
+        let mut win = ReplayWindow64::new();
+        let mut accepted = std::collections::HashSet::new();
+        let mut seed = 0x51D1_6464_AAAA_BBBBu64;
+        for step in 0..2_000u64 {
+            let base = step / 4;
+            let jitter = (next_u64(&mut seed) % 90) as i64 - 45;
+            let seq = (base as i64 + jitter).max(0) as u64;
+            let ok = win.check_and_record(seq);
+            if ok {
+                assert!(accepted.insert(seq), "ReplayWindow64 accepted duplicate seq={seq}");
+            }
+            // Immediate replay of any accepted seq MUST always fail
+            assert!(!win.check_and_record(seq));
+        }
+
+        // Handoff URL normalization: idempotency + unsafe-scheme rejection
+        for good in [
+            "google.com",
+            "  github.com/ARYAN007H/Ec0  ",
+            "http://192.168.1.10:8080/test",
+            "example.org:8443/path",
+        ] {
+            let norm = normalize_handoff_url(good).expect("valid url");
+            assert_eq!(normalize_handoff_url(&norm).as_deref(), Some(norm.as_str()));
+        }
+        for bad in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<h1>x</h1>",
+            "not a url",
+            "localhost",
+            "https://evil.com/\nheader",
+        ] {
+            assert_eq!(normalize_handoff_url(bad), None, "should reject {bad}");
+        }
     }
 }

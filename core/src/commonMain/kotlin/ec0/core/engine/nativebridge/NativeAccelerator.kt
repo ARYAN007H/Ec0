@@ -19,4 +19,11 @@ internal expect object NativeAccelerator {
         sessionId32: ByteArray,
         postQuantum: Boolean,
     ): String?
+    fun computeIdentitySafetyNumber(
+        localPub32: ByteArray,
+        peerPub32: ByteArray,
+    ): String?
+    fun hkdfSha256Extract(salt: ByteArray, ikm: ByteArray): ByteArray?
+    fun hkdfSha256Expand(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray?
+    fun normalizeHandoffUrl(raw: String): String?
 }

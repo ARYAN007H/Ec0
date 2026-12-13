@@ -71,6 +71,13 @@ object HkdfSha256 {
      * If [salt] is empty, defaults to [HASH_LEN] zero bytes per RFC 5869 §2.2.
      */
     fun extract(salt: ByteArray, ikm: ByteArray): ByteArray {
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.hkdfSha256Extract(salt, ikm)?.let { return it }
+        }
+        return extractKotlin(salt, ikm)
+    }
+
+    internal fun extractKotlin(salt: ByteArray, ikm: ByteArray): ByteArray {
         val effectiveSalt = if (salt.isEmpty()) ByteArray(HASH_LEN) else salt
         return hmacSha256(effectiveSalt, ikm)
     }
@@ -81,7 +88,13 @@ object HkdfSha256 {
     fun expand(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray {
         require(prk.size >= HASH_LEN) { "PRK must be at least $HASH_LEN bytes (got ${prk.size})" }
         require(outLen in 1..MAX_OKM_LEN) { "Invalid HKDF output length: $outLen" }
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.hkdfSha256Expand(prk, info, outLen)?.let { return it }
+        }
+        return expandKotlin(prk, info, outLen)
+    }
 
+    internal fun expandKotlin(prk: ByteArray, info: ByteArray, outLen: Int): ByteArray {
         val out = ByteArray(outLen)
         var t = ByteArray(0)
         var generated = 0
@@ -281,6 +294,9 @@ object HkdfSha256 {
     ): String {
         require(localPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
         require(peerPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
+        if (NativeAccelerator.isNativeAvailable) {
+            NativeAccelerator.computeIdentitySafetyNumber(localPubRaw32, peerPubRaw32)?.let { return it }
+        }
         val firstIsLocal = compareUnsignedLex(localPubRaw32, peerPubRaw32) <= 0
         val k1 = if (firstIsLocal) localPubRaw32 else peerPubRaw32
         val k2 = if (firstIsLocal) peerPubRaw32 else localPubRaw32

@@ -4,14 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ec0 — Architectural Continuity for Linux &amp; Android</title>
-  <meta name="description" content="Open-source Linux and Android continuity suite engineered in Rust and Kotlin. Universal clipboard, edge-drag file drop, hardware-decoded screen mirror, Continuity Camera, 0-RTT fast resume, BLE proximity auto-handoff, headless ec0d daemon, and Rust MCP agent control." />
+  <meta name="description" content="Open-source Linux and Android continuity suite built on a zero-unsafe Rust hyper-core and Kotlin Compose UI. Universal Control, Extended Sidecar display, cached-cipher AEAD, 64-bit WebSocket framing, Continuity Camera, fail-closed 0-RTT resume, headless ec0d daemon, and 30-tool Rust MCP server." />
   <meta property="og:title" content="ec0 — Devices that move like one machine." />
-  <meta property="og:description" content="Post-quantum Linux &amp; Android continuity with ML-KEM-768 + X25519, 0-RTT fast resume, Wayland RemoteDesktop Portal, VA-API/NVDEC decode, headless Rust daemon, and MCP control." />
+  <meta property="og:description" content="Post-quantum Linux &amp; Android continuity with Cryspen libcrux ML-KEM-768 + X25519, fused Rust AEAD (290 MB/s), 64-bit WS framing (3.35 GB/s), Extended Sidecar, headless Rust daemon, and 30-tool MCP control." />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="https://aryan007h.github.io/Ec0/assets/hero-desk.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="ec0 — Devices that move like one machine." />
-  <meta name="twitter:description" content="Open-source Linux &amp; Android continuity with ML-KEM-768 + X25519, hardware-decoded screen mirror, Continuity Camera, headless daemon, and 30-tool Rust MCP server." />
+  <meta name="twitter:description" content="Open-source Linux &amp; Android continuity powered by a zero-unsafe Rust hyper-core (ML-KEM-768, cached AEAD, 3.35 GB/s WS framing), Extended Sidecar, Continuity Camera, and 30-tool Rust MCP server." />
   <meta name="twitter:image" content="https://aryan007h.github.io/Ec0/assets/hero-desk.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -51,7 +51,7 @@
         <div class="sheet-titlebar">
           <span class="sheet-brand">EC0</span>
           <span class="sheet-rule" aria-hidden="true"></span>
-          <span class="sheet-code">EC0-001 · SHEET 1 OF 5 · REV 2.0</span>
+          <span class="sheet-code">EC0-001 · SHEET 1 OF 5 · REV 2.1</span>
         </div>
 
         <div class="hero-toolbar">
@@ -60,7 +60,7 @@
             <span aria-hidden="true">·</span>
             <span>Linux Wayland &amp; X11</span>
             <span aria-hidden="true">·</span>
-            <span>Rust + Kotlin Core</span>
+            <span>Rust Hyper-Core + Kotlin UI</span>
             <span aria-hidden="true">·</span>
             <span>GPL-3.0</span>
           </div>
@@ -75,26 +75,26 @@
           <div class="hero-main">
             <h1 id="hero-title" class="hero-headline">Devices that move like one machine.</h1>
             <p class="hero-body">
-              ec0 joins your Android phone, tablet, and Linux desktop over a direct encrypted lane on your own hardware. Push a cursor past your monitor edge to drop a file onto your phone, copy a 2FA code that clears itself in 30 seconds, or hand the whole desk to an AI agent through <kbd class="inline-key">ec0-mcp</kbd> — with zero cloud account and zero vendor lock-in.
+              ec0 joins your Android phone, tablet, and Linux desktop over a direct post-quantum lane powered by a zero-unsafe Rust core. Glide your cursor past your monitor edge onto your phone, extend your desktop into an Android Sidecar 2nd display, copy a 2FA code with automatic 30-second secret scrubbing, or drive your fleet through <kbd class="inline-key">ec0-mcp</kbd> — with zero cloud account and zero vendor lock-in.
             </p>
 
             <div class="hero-actions">
               <a class="btn-blueprint-primary" href="#sheet-05">Download ec0 — Free &amp; open source</a>
-              <a class="btn-blueprint-secondary" href="#sheet-02">Walk the schematic</a>
+              <a class="btn-blueprint-secondary" href="./web/">Launch Interactive Simulator</a>
             </div>
 
             <dl class="spec-row">
               <div class="spec-cell">
-                <dt>Cipher Suite</dt>
-                <dd>ML-KEM-768 + X25519</dd>
+                <dt>Post-Quantum KEM</dt>
+                <dd>ML-KEM-768 · 89.2 µs</dd>
               </div>
               <div class="spec-cell">
-                <dt>Fast Resume</dt>
-                <dd>0-RTT · ~15 ms switch</dd>
+                <dt>Rust Data Plane</dt>
+                <dd>290 MB/s AEAD · 3.35 GB/s WS</dd>
               </div>
               <div class="spec-cell">
-                <dt>Headless Daemon</dt>
-                <dd>Rust ec0d · ~5 MB RAM</dd>
+                <dt>Headless Helper</dt>
+                <dd>Rust ec0d · 0.97 MiB RSS</dd>
               </div>
               <div class="spec-cell">
                 <dt>Agent Bridge</dt>
@@ -225,7 +225,7 @@
                 <line x1="406" y1="134" x2="474" y2="134" class="vol-detail" />
                 <line x1="406" y1="148" x2="454" y2="148" class="vol-detail" />
                 <text x="440" y="276" text-anchor="middle" class="svg-node-label">01 · LINUX + EC0D</text>
-                <text x="440" y="291" text-anchor="middle" class="svg-node-sub">Wayland Portal · VA-API · 5 MB</text>
+                <text x="440" y="291" text-anchor="middle" class="svg-node-sub">Wayland Portal · VA-API · 0.97 MiB</text>
               </g>
 
               <!-- NODE 2: PIXEL 9 PRO (Upper Right) -->
@@ -235,7 +235,7 @@
                 <polygon points="696,128 646,152 646,174 696,150" class="vol-right" />
                 <rect x="630" y="68" width="32" height="54" rx="2" class="vol-screen" />
                 <text x="646" y="193" text-anchor="middle" class="svg-node-label">02 · ANDROID PHONE</text>
-                <text x="646" y="208" text-anchor="middle" class="svg-node-sub">Direct LAN · BLE RSSI · Cam</text>
+                <text x="646" y="208" text-anchor="middle" class="svg-node-sub">Direct LAN · Sidecar · Cam</text>
               </g>
 
               <!-- NODE 3: GALAXY TAB S9 (Lower Right) -->
@@ -244,7 +244,7 @@
                 <polygon points="566,272 636,304 636,322 566,290" class="vol-left" />
                 <polygon points="706,272 636,304 636,322 706,290" class="vol-right" />
                 <text x="636" y="340" text-anchor="middle" class="svg-node-label">03 · TABLET SIDECAR</text>
-                <text x="636" y="355" text-anchor="middle" class="svg-node-sub">Parallel Fan-Out · Clipboard</text>
+                <text x="636" y="355" text-anchor="middle" class="svg-node-sub">Extended 2nd Screen · Clipboard</text>
               </g>
 
               <!-- NODE 4: BLIND RELAY (Upper Left) -->
@@ -262,7 +262,7 @@
                 <polygon points="160,272 224,302 224,322 160,292" class="vol-left vol-redline" />
                 <polygon points="288,272 224,302 224,322 288,292" class="vol-right vol-redline" />
                 <text x="224" y="340" text-anchor="middle" class="svg-node-label is-red-text">05 · RUST EC0-MCP</text>
-                <text x="224" y="355" text-anchor="middle" class="svg-node-sub">25 Tools · 0600 Loopback</text>
+                <text x="224" y="355" text-anchor="middle" class="svg-node-sub">30 Tools · 0600 Loopback</text>
               </g>
 
               <!-- Architectural North Compass -->
@@ -278,15 +278,15 @@
           <div class="schematic-inspector" aria-live="polite">
             <div class="inspector-head">
               <span id="inspector-code" class="inspector-code">DETAIL A · EDGE-DRAG &amp; CONTROL</span>
-              <span id="inspector-metric" class="inspector-metric">60 Hz · 0-Copy</span>
+              <span id="inspector-metric" class="inspector-metric">Opposite-Edge · 60 Hz</span>
             </div>
-            <h3 id="inspector-title" class="inspector-title">Drag a file past your monitor edge straight onto your phone.</h3>
+            <h3 id="inspector-title" class="inspector-title">Glide across your monitor edge — and extend onto your phone.</h3>
             <p id="inspector-desc" class="inspector-desc">
-              Universal Control fuses with AirDrop-style transfers: slide a dragged file against your configured screen edge and ec0 hands it over the encrypted lane directly to your paired phone, while Wayland RemoteDesktop Portal injects pointer and keyboard events cleanly without unsafe shell commands.
+              Push your cursor off the right edge of your Linux monitor and it enters naturally from the left edge of your phone (enforced via opposite-edge involution in Rust). Drag files across the barrier to send instantly, or turn your phone into a real extended Sidecar 2nd display.
             </p>
             <dl id="inspector-specs" class="inspector-specs">
               <div><dt>Input sink</dt><dd>Wayland RemoteDesktop Portal → uinput → xdotool</dd></div>
-              <div><dt>Edge trigger</dt><dd>Configurable monitor barrier + file drop hook</dd></div>
+              <div><dt>Edge handoff</dt><dd>Opposite-edge barrier involution + file drop hook</dd></div>
               <div><dt>Lane priority</dt><dd>Control &amp; realtime input preempt bulk file chunks</dd></div>
             </dl>
           </div>
@@ -323,15 +323,15 @@
 
         <div class="modes-grid" aria-live="polite">
           <div class="mode-narrative">
-            <h3 id="ux-heading" class="mode-title">Four plain-English actions. Zero protocol vocabulary.</h3>
+            <h3 id="ux-heading" class="mode-title">Calm Control Center upfront. Zero protocol jargon.</h3>
             <p id="ux-lead" class="mode-lead">
-              Open ec0 for the first time and you see a single paired device card, a one-tap QR link, and everyday tools: Clipboard, Send Files, Mirror Screen, and Use Phone as Webcam. No cipher names, ports, or flags interrupt your day.
+              Open ec0 and you see a clean paired device card and everyday tiles: Screen Mirror, Extend Display (Sidecar), Universal Control, Phone Webcam, Clipboard, and Focus. No cipher names, ports, or 100 toggles get in your way.
             </p>
             <ul id="ux-bullets" class="drafting-list">
-              <li><strong>01. Copy &amp; Paste Everywhere</strong> — Copy on your phone, paste on Linux; 2FA codes auto-scrub after 30 seconds.</li>
-              <li><strong>02. Edge-Drag File Drop</strong> — Push any file to the edge of your screen to drop it onto your phone without picking up a cable.</li>
+              <li><strong>01. Universal Clipboard &amp; 2FA</strong> — Copy on phone, paste on Linux; sensitive secrets scrub in 30s and 2FA banners auto-dismiss after 60s.</li>
+              <li><strong>02. Opposite-Edge Control &amp; Sidecar</strong> — Glide your pointer off the right edge onto your phone's left edge, drag files across, or use your phone as a 2nd screen.</li>
               <li><strong>03. Walk-Away Lock</strong> — Step away from your desk with your phone in your pocket and Linux locks after a 15-second grace period.</li>
-              <li><strong>04. One-Click Hardware Mirror</strong> — Launch your phone screen with automatic VA-API or NVDEC GPU decode and instant touch forwarding.</li>
+              <li><strong>04. One-Click Hardware Mirror &amp; Webcam</strong> — Launch phone mirroring with VA-API/NVDEC decode or stream 1080p Continuity Camera to <code>/dev/video10</code>.</li>
             </ul>
           </div>
 
@@ -343,10 +343,10 @@
             <div id="plate-rows" class="plate-rows">
               <div class="plate-row"><span>Device Pairing</span><span>Scan QR · Automatic LAN &amp; USB</span></div>
               <div class="plate-row"><span>Clipboard &amp; 2FA</span><span>Instant Sync · 30s Secret Scrub</span></div>
-              <div class="plate-row"><span>Screen Edge Drop</span><span>Drag to Edge → Phone Downloads</span></div>
+              <div class="plate-row"><span>Extended Sidecar</span><span>Phone as Virtual 2nd Monitor</span></div>
               <div class="plate-row"><span>Video Decode</span><span>Auto GPU (VA-API / NVDEC)</span></div>
               <div class="plate-row"><span>Walk-Away Guard</span><span>BLE RSSI Hysteresis · 15s Grace</span></div>
-              <div class="plate-row"><span>Background Daemon</span><span>ec0d Rust Service · ~5 MB RAM</span></div>
+              <div class="plate-row"><span>Rust Helper</span><span>ec0d Static musl · 0.97 MiB RSS</span></div>
             </div>
           </div>
         </div>
@@ -384,46 +384,46 @@
 
         <div class="protocol-stage" aria-live="polite">
           <div class="protocol-summary">
-            <span id="proto-tag" class="inspector-code">STAGE 01 · FIPS 203 + RFC 7748</span>
-            <h3 id="proto-title" class="mode-title">Hybrid ML-KEM-768 + X25519 inside native Rust JNI.</h3>
+            <span id="proto-tag" class="inspector-code">STAGE 01 · FIPS 203 + CACHED RUST AEAD</span>
+            <h3 id="proto-title" class="mode-title">Cryspen libcrux ML-KEM-768 + fused cached-cipher AEAD in Rust.</h3>
             <p id="proto-copy" class="mode-lead">
-              Every session derives directional ChaCha20-Poly1305 AEAD keys from both Cryspen's formally verified ML-KEM-768 implementation and X25519, authenticated with TOFU-pinned Ed25519 identities and a 16-digit Safety Number.
+              Every session derives directional ChaCha20-Poly1305 AEAD keys from Cryspen's formally verified ML-KEM-768 (89.2 µs via JNI, 6.6× faster than JVM) and X25519, then keeps pre-initialized ciphers inside a zero-unsafe Rust handle registry (290.4 MB/s AEAD, 3.35 GB/s 64-bit WebSocket framing) with explicit Drop zeroization.
             </p>
           </div>
           <pre id="proto-diagram" class="blueprint-code" aria-label="Protocol wire specification">Initiator (Linux)                        Responder (Android)
 ─────────────────                        ───────────────────
-Ed25519 + X25519 + ML-KEM-768 ek ──────▶ Validate FIPS 203 ek
+Ed25519 + X25519 + ML-KEM-768 ek ──────▶ Validate FIPS 203 ek (libcrux)
                                          Encapsulate ct (1088 B) + X25519
 Verify Ed25519 + Decapsulate ss ◀─────── Signed ServerHello + ct
-HKDF-SHA256(x25519_ss || mlkem_ss) ═════ Directional ChaCha20-Poly1305
-Safety Number: 8421 · 0934 · 5172 · 4408  (forward-secret rekey / 30m)</pre>
+HKDF-SHA256(x25519_ss || mlkem_ss) ═════ Cached Rust ChaCha20-Poly1305
+Safety Number: 8421 · 0934 · 5172 · 4408  (64-bit BE rekey / 30m)</pre>
         </div>
 
         <div class="five-upgrades-grid">
           <article class="upgrade-cell">
             <span class="upgrade-num">01</span>
-            <h4>0-RTT Fast-Resume</h4>
-            <p>ChaCha20-Poly1305 sealed resumption tickets with single-use anti-replay nonces reconnect Wi-Fi/cellular switches in ~15 ms.</p>
+            <h4>Fail-Closed 0-RTT Resume</h4>
+            <p>ChaCha20-Poly1305 single-use tickets reconnect network switches fast and fail closed under replay-cache saturation—never evicting unexpired entries.</p>
           </article>
           <article class="upgrade-cell">
             <span class="upgrade-num">02</span>
-            <h4>Wayland Portal &amp; GPU Decode</h4>
-            <p>Native org.freedesktop.portal.RemoteDesktop D-Bus sink plus automatic VA-API, NVDEC, and Vulkan hardware decoding.</p>
+            <h4>Fused Rust Hyper-Core</h4>
+            <p>Zero-<code>unsafe</code> cached AEAD sessions (290.4 MB/s), 64-bit word-wide WebSocket masking (3.35 GB/s), native HKDF-SHA256, and EXIF-aware JPEG framing.</p>
           </article>
           <article class="upgrade-cell">
             <span class="upgrade-num">03</span>
-            <h4>Edge-Drag File Drop</h4>
-            <p>Drag files against your screen edge barrier to stream them directly into your paired phone over the encrypted session.</p>
+            <h4>Sidecar &amp; Opposite-Edge Control</h4>
+            <p>Use Android as an extended 2nd Linux display, glide across opposite screen edges naturally, or drag files over the barrier straight to your phone.</p>
           </article>
           <article class="upgrade-cell">
             <span class="upgrade-num">04</span>
-            <h4>BLE RSSI Proximity Handoff</h4>
-            <p>Rolling-median + EMA hysteresis smoothing with 15-second grace timer locks your desk when you leave and wakes on approach.</p>
+            <h4>Property-Tested Invariants</h4>
+            <p>Rust + Kotlin deterministic property suites and 10,000-iteration CI fuzzing prove VFS confinement, AEAD separation, and protocol invariants continuously.</p>
           </article>
           <article class="upgrade-cell">
             <span class="upgrade-num">05</span>
-            <h4>Headless Daemon &amp; Rust MCP</h4>
-            <p>Headless <code>ec0 --daemon</code> keeps full Android continuity, WebDAV, and the 30-tool AI Agent Bridge online without a UI window (with a ~5 MB standalone Rust <code>ec0d</code> local helper).</p>
+            <h4>Headless Daemon &amp; 30-Tool MCP</h4>
+            <p>Headless <code>ec0 --daemon</code> keeps full Android continuity, WebDAV, and the 30-tool AI Agent Bridge online without a UI window, alongside the 0.97 MiB RSS Rust <code>ec0d</code> helper.</p>
           </article>
         </div>
       </section>
@@ -484,6 +484,8 @@ ec0</pre>
             <span>GPL-3.0</span>
           </div>
           <div class="footer-links">
+            <a href="./web/">Interactive Simulator</a>
+            <a href="https://github.com/ARYAN007H/Ec0/blob/main/docs/INVARIANTS_AND_PERF.md" target="_blank" rel="noopener">Invariants &amp; Perf</a>
             <a href="https://github.com/ARYAN007H/Ec0/blob/main/docs/PROTOCOL_SPEC.md" target="_blank" rel="noopener">Protocol Spec</a>
             <a href="https://github.com/ARYAN007H/Ec0/blob/main/docs/MCP_AGENT_SETUP.md" target="_blank" rel="noopener">MCP Guide</a>
             <a href="https://github.com/ARYAN007H/Ec0/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
