@@ -108,7 +108,7 @@ internal fun DesktopBridge.buildConnectedPeersFlow(): StateFlow<List<ConnectedPe
                     else -> "Offline"
                 },
                 connected = connected,
-                batteryPct = beacon?.batteryPct,
+                batteryPct = beacon?.batteryPct?.takeIf { it in 0..100 },
                 isCharging = beacon?.isCharging == true,
                 screenOn = beacon?.screenOn ?: true,
                 fingerprintPrefix = fp,

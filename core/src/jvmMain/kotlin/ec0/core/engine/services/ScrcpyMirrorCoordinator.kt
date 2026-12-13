@@ -564,8 +564,11 @@ class EmbeddedMirrorFrameReceiver(
                 }
 
                 val hwReport = ec0.core.engine.linux.LinuxHardwareVideoDecoderProbe.probe(ffmpegBinary = ffmpegBinary)
-                val initialCache = java.io.ByteArrayOutputStream(128 * 1024)
+                val initialCache = java.io.ByteArrayOutputStream(256 * 1024)
                 val framesEmitted = java.util.concurrent.atomic.AtomicInteger(0)
+                val lastFrameAtMs = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                val bytesSinceLastFrame = java.util.concurrent.atomic.AtomicLong(0L)
+                val latestConfigChunk = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
 
                 fun launchDecoder(useHw: Boolean): Triple<Process, Thread, java.io.BufferedOutputStream> {
                     synchronized(stderrTail) { stderrTail.setLength(0) }
@@ -581,8 +584,9 @@ class EmbeddedMirrorFrameReceiver(
                                     val n = reader.read(buf)
                                     if (n <= 0) break
                                     synchronized(stderrTail) {
-                                        if (stderrTail.length < 512) {
-                                            stderrTail.append(buf, 0, n.coerceAtMost(512 - stderrTail.length))
+                                        stderrTail.append(buf, 0, n)
+                                        if (stderrTail.length > 1024) {
+                                            stderrTail.delete(0, stderrTail.length - 1024)
                                         }
                                     }
                                 }
@@ -593,6 +597,8 @@ class EmbeddedMirrorFrameReceiver(
                     val rxThread = Thread({
                         val extractor = JpegStreamFrameExtractor { frame ->
                             framesEmitted.incrementAndGet()
+                            lastFrameAtMs.set(System.currentTimeMillis())
+                            bytesSinceLastFrame.set(0L)
                             onFrame(frame)
                         }
                         val outBuf = ByteArray(64 * 1024)
@@ -615,8 +621,13 @@ class EmbeddedMirrorFrameReceiver(
                 while (!closed.get()) {
                     val read = input.read(inBuf)
                     if (read <= 0) break
+                    bytesSinceLastFrame.addAndGet(read.toLong())
                     if (initialCache.size() < 256 * 1024) {
                         initialCache.write(inBuf, 0, read.coerceAtMost(256 * 1024 - initialCache.size()))
+                    }
+                    val chunkCopy = inBuf.copyOf(read)
+                    if (SidecarStreamServer.containsAnnexBConfigNal(chunkCopy) && chunkCopy.size <= 128 * 1024) {
+                        latestConfigChunk.set(chunkCopy)
                     }
                     val writeOk = if (proc.isAlive) {
                         runCatching {
@@ -627,27 +638,36 @@ class EmbeddedMirrorFrameReceiver(
                     } else {
                         false
                     }
-                    if (!writeOk) {
-                        if (usingHw && framesEmitted.get() == 0 && !closed.get()) {
-                            // Hardware decode driver rejected stream — seamlessly fall back to software decode!
-                            runCatching { stdin.close() }
-                            runCatching { proc.destroyForcibly() }
-                            usingHw = false
-                            val sw = launchDecoder(useHw = false)
-                            proc = sw.first
-                            readerThread = sw.second
-                            stdin = sw.third
-                            val replay = initialCache.toByteArray()
-                            if (replay.isNotEmpty()) {
-                                runCatching {
-                                    stdin.write(replay)
-                                    stdin.flush()
-                                }
+                    val msSinceFrame = System.currentTimeMillis() - lastFrameAtMs.get()
+                    val shouldFallback = shouldFallbackToSoftwareDecode(
+                        usingHw = usingHw,
+                        writeOk = writeOk,
+                        framesEmitted = framesEmitted.get(),
+                        msSinceLastFrame = msSinceFrame,
+                        bytesSinceLastFrame = bytesSinceLastFrame.get(),
+                    )
+                    if (shouldFallback && !closed.get()) {
+                        // Hardware decode driver rejected or stalled stream (even after Frame 1) —
+                        // seamlessly fall back to CPU software decode without dropping the phone stream!
+                        runCatching { stdin.close() }
+                        runCatching { proc.destroyForcibly() }
+                        usingHw = false
+                        lastFrameAtMs.set(System.currentTimeMillis())
+                        bytesSinceLastFrame.set(0L)
+                        val sw = launchDecoder(useHw = false)
+                        proc = sw.first
+                        readerThread = sw.second
+                        stdin = sw.third
+                        val replay = latestConfigChunk.get() ?: initialCache.toByteArray()
+                        if (replay.isNotEmpty()) {
+                            runCatching {
+                                stdin.write(replay)
+                                stdin.flush()
                             }
-                            continue
                         }
-                        break
+                        continue
                     }
+                    if (!writeOk) break
                 }
                 runCatching { stdin.close() }
                 runCatching { readerThread.join(500) }
@@ -685,6 +705,23 @@ class EmbeddedMirrorFrameReceiver(
     }
 
     companion object {
+        internal const val HW_STALL_TIMEOUT_MS: Long = 2_500L
+        internal const val HW_STALL_MIN_BYTES: Long = 16L * 1024L
+
+        internal fun shouldFallbackToSoftwareDecode(
+            usingHw: Boolean,
+            writeOk: Boolean,
+            framesEmitted: Int,
+            msSinceLastFrame: Long,
+            bytesSinceLastFrame: Long,
+        ): Boolean {
+            if (!usingHw) return false
+            if (!writeOk) return true
+            if (msSinceLastFrame >= HW_STALL_TIMEOUT_MS && bytesSinceLastFrame >= HW_STALL_MIN_BYTES) {
+                return true
+            }
+            return false
+        }
         /**
          * Builds the low-latency ffmpeg pipeline for decoding raw H.264 Annex-B into
          * immediately-flushed MJPEG frames for the embedded Compose Desktop viewport,

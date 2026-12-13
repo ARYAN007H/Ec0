@@ -120,8 +120,12 @@ class DesktopBridge(
     }
 
     override val statusBanner: StateFlow<String?> =
-        hub?.statusBanner?.map { it as String? }?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
+        hub?.statusBanner?.map { it.takeIf { s -> s.isNotBlank() } }?.stateIn(bridgeScope, SharingStarted.Eagerly, null)
             ?: MutableStateFlow(null)
+
+    override fun clearStatusBanner() {
+        hub?.clearStatusBanner()
+    }
 
     override val connectedPeers: StateFlow<List<ConnectedPeerSummary>> = buildConnectedPeersFlow()
 
@@ -468,6 +472,7 @@ class DesktopBridge(
     }
 
     override fun openRemoteHandoff() { hub?.openRemoteHandoffOnLinux() }
+    override fun dismissRemoteHandoff() { hub?.dismissRemoteHandoff() }
     override fun sendHandoffUrl(url: String) { hub?.sendUrlHandoffToPhone(url) }
     override fun installDesktopIntegration() { hub?.installLinuxAirDropIntegration() }
 
@@ -632,6 +637,7 @@ class DesktopBridge(
     override fun togglePhoneAudioSink() { hub?.togglePhoneAudioSink() }
     override fun toggleCallAudioHandoff() { hub?.toggleCallAudioHandoff() }
     override fun requestPhoneCapture(mode: String) { hub?.requestPhoneCapture(mode) }
+    override fun cancelPhoneCapture() { hub?.cancelPhoneCapture() }
 
     override val webDavMountUrl: StateFlow<String?> = hub?.webDavMountUrl ?: MutableStateFlow(null)
 
@@ -755,14 +761,36 @@ class DesktopBridge(
     }
 
     override fun saveMirrorScreenshot() { hub?.saveMirrorScreenshot() }
+    override val mirrorPoppedOut: StateFlow<Boolean> = hub?.mirrorPoppedOut ?: MutableStateFlow(false)
+    override fun setMirrorPoppedOut(poppedOut: Boolean) { hub?.setMirrorPoppedOut(poppedOut) }
     override fun popOutMirrorWindow() { hub?.popOutMirrorWindow() }
+
+    override val adbReadyForAppStreaming: StateFlow<Boolean> =
+        hub?.let { h ->
+            combine(h.usbTunnelStatus, h.linuxCapabilities) { tunnel, caps ->
+                tunnel != null || (caps.hasAdb && runCatching {
+                    h.node.scrcpyCoordinator.adbDevicesList().lineSequence().any { line ->
+                        line.endsWith("\tdevice") || line.contains("\tdevice")
+                    }
+                }.getOrDefault(false))
+            }.stateIn(bridgeScope, SharingStarted.Eagerly, false)
+        } ?: MutableStateFlow(false)
+
+    // Linux desktop does not currently join Android Wi-Fi Direct P2P groups (BUG-12);
+    // keep hidden/gated until native Linux P2P GO/client support is implemented.
+    override val peerSupportsWifiDirect: StateFlow<Boolean> = MutableStateFlow(false)
 
     override val commandPaletteTrigger: StateFlow<Long> = hub?.commandPaletteTrigger ?: MutableStateFlow(0L)
     override val outboxPendingCount: StateFlow<Int> = hub?.outboxPendingCount ?: MutableStateFlow(0)
 
     override val universalControlBackend: StateFlow<String> =
-        hub?.linuxCapabilities?.map { it.universalControlBackendLabel }
-            ?.stateIn(bridgeScope, SharingStarted.Eagerly, "Pointer Edge Watcher")
+        hub?.linuxCapabilities?.map { caps ->
+            if (!System.getenv("HYPRLAND_INSTANCE_SIGNATURE").isNullOrBlank()) {
+                "Hyprland Edge Polling"
+            } else {
+                caps.universalControlBackendLabel
+            }
+        }?.stateIn(bridgeScope, SharingStarted.Eagerly, "Pointer Edge Watcher")
             ?: MutableStateFlow("Pointer Edge Watcher")
 
     override val updateStatusText: StateFlow<String?> = hub?.updateStatusText ?: MutableStateFlow(null)
@@ -795,7 +823,10 @@ class DesktopBridge(
                         connected = true,
                         postQuantumActive = session.isPostQuantum,
                         cipherSuite = session.cipherSuiteLabel,
-                        safetyNumber = session.safetyNumber,
+                        safetyNumber = ec0.core.engine.HkdfSha256.computeIdentitySafetyNumber(
+                            localPubRaw32 = hub.localIdentity.publicKeyRaw,
+                            peerPubRaw32 = session.peerPublicKeyRaw,
+                        ),
                         rekeyEpoch = session.rekeyEpoch,
                         strictPostQuantumRequired = s.requirePostQuantum,
                     )

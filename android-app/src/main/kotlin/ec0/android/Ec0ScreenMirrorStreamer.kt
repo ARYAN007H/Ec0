@@ -115,9 +115,10 @@ class Ec0ScreenMirrorStreamer(
                 out.write(tokenBytes)
                 out.flush()
 
-                fun configureMirrorEncoder(strictLowLatency: Boolean): Pair<MediaCodec, Surface> {
+                fun configureMirrorEncoder(strictLowLatency: Boolean): Triple<MediaCodec, Surface, Boolean> {
                     val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     try {
+                        var prependsHeader = false
                         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
                             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
@@ -129,6 +130,7 @@ class Ec0ScreenMirrorStreamer(
                             if (strictLowLatency) {
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                                     setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                                    prependsHeader = true
                                 }
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                                     setInteger(MediaFormat.KEY_LATENCY, 0)
@@ -138,13 +140,13 @@ class Ec0ScreenMirrorStreamer(
                         c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                         val surf = c.createInputSurface()
                         c.start()
-                        return c to surf
+                        return Triple(c, surf, prependsHeader)
                     } catch (e: Exception) {
                         runCatching { c.release() }
                         throw e
                     }
                 }
-                val (codec, surface) = runCatching { configureMirrorEncoder(strictLowLatency = true) }
+                val (codec, surface, encoderPrependsHeader) = runCatching { configureMirrorEncoder(strictLowLatency = true) }
                     .getOrElse { configureMirrorEncoder(strictLowLatency = false) }
                 encoder = codec
                 inputSurface = surface
@@ -169,7 +171,19 @@ class Ec0ScreenMirrorStreamer(
                 _isMirroring.value = true
 
                 val info = MediaCodec.BufferInfo()
+                var lastSyncReqMs = System.currentTimeMillis()
                 while (active.get() && !sock.isClosed) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastSyncReqMs >= SYNC_FRAME_REQUEST_INTERVAL_MS) {
+                        lastSyncReqMs = nowMs
+                        runCatching {
+                            codec.setParameters(
+                                android.os.Bundle().apply {
+                                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                                },
+                            )
+                        }
+                    }
                     val outIdx = codec.dequeueOutputBuffer(info, 20_000L)
                     if (outIdx >= 0) {
                         try {
@@ -186,8 +200,8 @@ class Ec0ScreenMirrorStreamer(
                                     out.write(data)
                                     out.flush()
                                 } else {
-                                    if (isKey && spsPps != null) {
-                                        out.write(spsPps)
+                                    if (shouldPrependCachedSpsPps(isKey, spsPps, encoderPrependsHeader, data)) {
+                                        out.write(spsPps!!)
                                     }
                                     out.write(data)
                                     out.flush()
@@ -226,5 +240,51 @@ class Ec0ScreenMirrorStreamer(
         projection = null
         runCatching { socket?.close() }
         socket = null
+    }
+
+    companion object {
+        internal const val SYNC_FRAME_REQUEST_INTERVAL_MS: Long = 2_000L
+
+        /**
+         * Returns true if [data] already contains an Annex-B H.264 SPS (NAL type 7) unit.
+         */
+        internal fun containsAnnexBSpsNal(data: ByteArray): Boolean {
+            var i = 0
+            while (i + 4 < data.size) {
+                if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
+                    val startLen = when {
+                        data[i + 2] == 1.toByte() -> 3
+                        data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
+                        else -> 0
+                    }
+                    if (startLen > 0) {
+                        val nalIdx = i + startLen
+                        if (nalIdx < data.size && ((data[nalIdx].toInt() and 0x1F) == 7)) {
+                            return true
+                        }
+                        i = nalIdx
+                        continue
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
+        /**
+         * Avoids emitting duplicate SPS/PPS parameter sets ahead of an IDR keyframe when
+         * Android's MediaCodec already prepended them (`KEY_PREPEND_HEADER_TO_SYNC_FRAMES`).
+         */
+        internal fun shouldPrependCachedSpsPps(
+            isKeyFrame: Boolean,
+            cachedSpsPps: ByteArray?,
+            encoderPrependsHeader: Boolean,
+            frameData: ByteArray,
+        ): Boolean {
+            if (!isKeyFrame || cachedSpsPps == null || cachedSpsPps.isEmpty()) return false
+            if (encoderPrependsHeader && containsAnnexBSpsNal(frameData)) return false
+            if (containsAnnexBSpsNal(frameData)) return false
+            return true
+        }
     }
 }

@@ -88,10 +88,13 @@ fun SyncPanel(bridge: UiBridge) {
     val phoneApps by bridge.phoneApps.collectAsState()
     val smsThreads by bridge.smsThreads.collectAsState()
     val wifiDirectActive by bridge.wifiDirectTurboActive.collectAsState()
+    val peerSupportsWifiDirect by bridge.peerSupportsWifiDirect.collectAsState()
+    val adbReadyForAppStreaming by bridge.adbReadyForAppStreaming.collectAsState()
     val biometricUi by bridge.biometricUnlockUi.collectAsState()
     val cameraEffects by bridge.cameraEffects.collectAsState()
 
     var urlDraft by remember { mutableStateOf("") }
+    var urlError by remember { mutableStateOf<String?>(null) }
     var smsTo by remember { mutableStateOf("") }
     var smsBody by remember { mutableStateOf("") }
     var showAdvanced by remember(settings.powerUserMode) { mutableStateOf(settings.powerUserMode) }
@@ -231,31 +234,47 @@ fun SyncPanel(bridge: UiBridge) {
 
         // 3. Send Link to Phone
         GroupedSection("Send Link") {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                OutlinedTextField(
-                    value = urlDraft,
-                    onValueChange = { urlDraft = it },
-                    placeholder = { Text("https://…", style = MaterialTheme.typography.bodySmall) },
-                    leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalButton(
-                    onClick = {
-                        val trimmed = urlDraft.trim()
-                        if (trimmed.isNotEmpty()) {
-                            bridge.sendHandoffUrl(trimmed)
-                            urlDraft = ""
-                        }
-                    },
-                    enabled = urlDraft.isNotBlank(),
-                    shape = Ec0Shapes.tile,
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = {
+                            urlDraft = it
+                            if (urlError != null) urlError = null
+                        },
+                        placeholder = { Text("https://… or domain.com", style = MaterialTheme.typography.bodySmall) },
+                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                        isError = urlError != null,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val normalized = normalizeHandoffUrlInput(urlDraft)
+                            if (normalized != null) {
+                                urlError = null
+                                bridge.sendHandoffUrl(normalized)
+                                urlDraft = ""
+                            } else {
+                                urlError = "Enter a valid http:// or https:// web link (e.g. github.com/ARYAN007H/Ec0)"
+                            }
+                        },
+                        enabled = urlDraft.isNotBlank(),
+                        shape = Ec0Shapes.tile,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send link", modifier = Modifier.size(16.dp))
+                    }
+                }
+                urlError?.let { err ->
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }
@@ -344,14 +363,15 @@ fun SyncPanel(bridge: UiBridge) {
 
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionDivider()
-
-                        ToggleRow(
-                            icon = Icons.Filled.Bolt,
-                            title = "Wi-Fi Direct Turbo",
-                            checked = wifiDirectActive,
-                            onCheckedChange = { bridge.toggleWifiDirectTurbo() },
-                        )
+                        if (peerSupportsWifiDirect || wifiDirectActive) {
+                            SectionDivider()
+                            ToggleRow(
+                                icon = Icons.Filled.Bolt,
+                                title = "Wi-Fi Direct Turbo",
+                                checked = wifiDirectActive,
+                                onCheckedChange = { bridge.toggleWifiDirectTurbo() },
+                            )
+                        }
 
                         SectionDivider()
                         ActionRow(
@@ -361,7 +381,7 @@ fun SyncPanel(bridge: UiBridge) {
                             onClick = bridge::requestBiometricDesktopUnlock,
                         )
 
-                        // Camera Studio Effects
+                        // Camera Studio Effects (honest labels matching ffmpeg filter graph)
                         SectionDivider()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -369,27 +389,37 @@ fun SyncPanel(bridge: UiBridge) {
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         ) {
                             Text("Camera FX", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 6.dp))
-                            EffectToggleChip("Center Stage", cameraEffects.centerStage, bridge::toggleCameraCenterStage)
-                            EffectToggleChip("Blur", cameraEffects.portraitBlur, bridge::toggleCameraPortraitBlur)
-                            EffectToggleChip("Desk View", cameraEffects.deskView, bridge::toggleCameraDeskView)
+                            EffectToggleChip("Zoom 1.2×", cameraEffects.centerStage, bridge::toggleCameraCenterStage)
+                            EffectToggleChip("Vignette", cameraEffects.portraitBlur, bridge::toggleCameraPortraitBlur)
+                            EffectToggleChip("Lower Crop", cameraEffects.deskView, bridge::toggleCameraDeskView)
                         }
 
                         // Phone App Streaming (when phone advertised apps)
                         val uniqueApps = remember(phoneApps) { deduplicatePhoneApps(phoneApps) }
                         if (uniqueApps.isNotEmpty()) {
                             SectionDivider()
-                            Text("Stream Phone App", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            ) {
-                                uniqueApps.take(12).forEach { app ->
-                                    FilledTonalButton(
-                                        onClick = { bridge.launchPhoneApp(app.packageName) },
-                                        shape = Ec0Shapes.chip,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(app.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Stream Phone App", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                if (!adbReadyForAppStreaming) {
+                                    Text(
+                                        "Requires USB-C or Wireless ADB (connect ADB in Settings to launch individual phone apps).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                ) {
+                                    uniqueApps.take(12).forEach { app ->
+                                        FilledTonalButton(
+                                            onClick = { bridge.launchPhoneApp(app.packageName) },
+                                            enabled = adbReadyForAppStreaming,
+                                            shape = Ec0Shapes.chip,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(app.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                 }
                             }
@@ -540,4 +570,43 @@ private fun EffectToggleChip(label: String, active: Boolean, onClick: () -> Unit
     ) {
         Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
     }
+}
+
+/**
+ * Normalizes and validates user-entered links before handoff (`BUG-11`):
+ * - Prepends `https://` to bare hostnames (e.g. `google.com`, `github.com/ARYAN007H/Ec0`)
+ * - Strictly rejects unsafe schemes (`javascript:`, `file:`, `data:`, etc.), whitespace, or control chars
+ * - Returns `null` when invalid so the caller preserves the user's draft and displays an inline error.
+ */
+fun normalizeHandoffUrlInput(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 2_048) return null
+    if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return null
+    val schemeIdx = trimmed.indexOf("://")
+    val colonIdx = trimmed.indexOf(':')
+    val candidate = when {
+        schemeIdx > 0 -> {
+            val scheme = trimmed.substring(0, schemeIdx).lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            trimmed
+        }
+        colonIdx > 0 -> {
+            // Reject schemes like javascript:, data:, file:, tel:, mailto:
+            val prefix = trimmed.substring(0, colonIdx)
+            val isPortOnHost = prefix.contains('.') &&
+                trimmed.substring(colonIdx + 1).takeWhile { it != '/' }.all { it.isDigit() } &&
+                trimmed.substring(colonIdx + 1).takeWhile { it != '/' }.isNotEmpty()
+            if (!isPortOnHost) return null
+            "https://$trimmed"
+        }
+        else -> {
+            val host = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+            if (!host.contains('.') || host.startsWith('.') || host.endsWith('.')) return null
+            "https://$trimmed"
+        }
+    }
+    val afterScheme = candidate.substringAfter("://")
+    val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+    if (host.isEmpty() || host.startsWith('.') || host.endsWith('.')) return null
+    return candidate
 }

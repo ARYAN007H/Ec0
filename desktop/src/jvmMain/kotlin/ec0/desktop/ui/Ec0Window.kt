@@ -262,6 +262,29 @@ fun runApp(startHiddenInTray: Boolean = false) {
                 compact = false,
             )
         }
+
+        val mirrorPoppedOut by bridge.mirrorPoppedOut.collectAsState()
+        val embeddedMirrorActive by bridge.embeddedMirrorActive.collectAsState()
+        val embeddedMirrorFrame by bridge.embeddedMirrorFrame.collectAsState()
+        if (mirrorPoppedOut && (embeddedMirrorActive || embeddedMirrorFrame != null)) {
+            val mirrorWindowState = rememberWindowState(width = 430.dp, height = 820.dp)
+            Window(
+                onCloseRequest = { bridge.setMirrorPoppedOut(false) },
+                title = "ec0 · Live Phone Mirror",
+                state = mirrorWindowState,
+            ) {
+                ec0.ui.theme.Ec0Theme(
+                    dark = bridge.settings.collectAsState().value.darkTheme ?: true,
+                    seed = ec0.ui.theme.Ec0Seed.fromId(bridge.settings.collectAsState().value.themeSeed),
+                ) {
+                    ec0.ui.widgets.MirrorViewportOverlay(
+                        bridge = bridge,
+                        onStop = bridge::stopScreenMirror,
+                        isPoppedOut = true,
+                    )
+                }
+            }
+        }
     }
 }
 

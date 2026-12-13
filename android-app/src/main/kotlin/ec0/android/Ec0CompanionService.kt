@@ -961,14 +961,66 @@ class Ec0CompanionService : Service() {
             _incomingCaptureRequest.value = null
         }
 
+        fun cancelCaptureRequest(reason: String = "cancelled_on_phone") {
+            val pending = _incomingCaptureRequest.value
+            _incomingCaptureRequest.value = null
+            if (pending == null) return
+            val host = activeHost ?: return
+            val session = host.runtime.node.activeSessions().firstOrNull() ?: return
+            val scope = activeServiceScope
+            if (scope != null) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        host.runtime.node.continuityCaptureService.sendCaptureCancelled(
+                            requestId = pending.requestId,
+                            reason = reason,
+                            session = session,
+                        )
+                    }
+                }
+            }
+        }
+
+        fun deliverCaptureResultAsync(
+            result: CaptureResultInfo,
+            onComplete: (Boolean, String?) -> Unit,
+        ) {
+            val host = activeHost
+            val session = host?.runtime?.node?.activeSessions()?.firstOrNull()
+            val scope = activeServiceScope
+            if (host == null || session == null || scope == null) {
+                onComplete(false, "Disconnected from Linux PC — reconnect and tap Send again")
+                return
+            }
+            scope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    host.runtime.node.continuityCaptureService.sendCaptureResult(result, session)
+                }
+                if (res.isSuccess) {
+                    _incomingCaptureRequest.value = null
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        onComplete(true, null)
+                    }
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Failed to deliver capture over encrypted link"
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        onComplete(false, err)
+                    }
+                }
+            }
+        }
+
         fun deliverCaptureResult(result: CaptureResultInfo): Boolean {
             val host = activeHost ?: return false
             val session = host.runtime.node.activeSessions().firstOrNull() ?: return false
-            _incomingCaptureRequest.value = null
-            return runCatching {
+            val ok = runCatching {
                 host.runtime.node.continuityCaptureService.sendCaptureResult(result, session)
                 true
             }.getOrDefault(false)
+            if (ok) {
+                _incomingCaptureRequest.value = null
+            }
+            return ok
         }
 
         internal fun buildSafeVfsThumbnail(file: File): ByteArray? =

@@ -94,17 +94,20 @@ private data class DrawnStroke(
 @Composable
 fun ContinuityCaptureSheet(
     request: CaptureRequestCommand,
-    onDeliver: (CaptureResultInfo) -> Unit,
+    onDeliver: (CaptureResultInfo, onComplete: (Boolean, String?) -> Unit) -> Unit,
     onCancel: () -> Unit,
 ) {
     val isSketch = request.mode == ContinuityCaptureProtocol.MODE_SKETCH
     val isDocScan = request.mode == ContinuityCaptureProtocol.MODE_DOCUMENT_SCAN
 
     var capturedBitmap by remember(request.requestId) { mutableStateOf<Bitmap?>(null) }
+    var sending by remember(request.requestId) { mutableStateOf(false) }
+    var deliveryError by remember(request.requestId) { mutableStateOf<String?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview(),
     ) { bmp ->
         if (bmp != null) {
+            deliveryError = null
             capturedBitmap = if (isDocScan && request.enhanceContrast) {
                 enhanceDocumentScanBitmap(bmp)
             } else {
@@ -267,8 +270,17 @@ fun ContinuityCaptureSheet(
                     }
                 }
 
+                if (deliveryError != null) {
+                    Text(
+                        deliveryError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
                 Button(
                     onClick = {
+                        if (sending) return@Button
                         val bmp = renderSketchToBitmap(
                             width = canvasSize.width.coerceIn(480, 1200),
                             height = canvasSize.height.coerceIn(480, 1200),
@@ -276,15 +288,27 @@ fun ContinuityCaptureSheet(
                             sourceH = canvasSize.height.coerceAtLeast(1),
                             strokes = strokes.toList(),
                         )
-                        encodeBitmapToCaptureResult(request, bmp, preferPng = true)?.let(onDeliver)
+                        val encoded = encodeBitmapToCaptureResult(request, bmp, preferPng = true)
+                        if (encoded == null) {
+                            deliveryError = "Sketch image is too large to send inline — clear some strokes and retry"
+                            return@Button
+                        }
+                        sending = true
+                        deliveryError = null
+                        onDeliver(encoded) { ok, err ->
+                            sending = false
+                            if (!ok) {
+                                deliveryError = err ?: "Could not deliver sketch — check connection and retry"
+                            }
+                        }
                     },
-                    enabled = strokes.isNotEmpty(),
+                    enabled = strokes.isNotEmpty() && !sending,
                     shape = Ec0Shapes.pill,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Insert Sketch into Linux Clipboard")
+                    Text(if (sending) "Sending Sketch…" else "Insert Sketch into Linux Clipboard")
                 }
             } else {
                 // Photo / Document Scan capture surface
@@ -320,19 +344,47 @@ fun ContinuityCaptureSheet(
                     }
                 }
 
+                if (deliveryError != null) {
+                    Text(
+                        deliveryError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
                 Button(
                     onClick = {
-                        capturedBitmap?.let { bmp ->
-                            encodeBitmapToCaptureResult(request, bmp, preferPng = false)?.let(onDeliver)
+                        if (sending) return@Button
+                        val bmp = capturedBitmap ?: return@Button
+                        val encoded = encodeBitmapToCaptureResult(request, bmp, preferPng = false)
+                        if (encoded == null) {
+                            deliveryError = "Captured image exceeds inline limit — retake closer or lower lighting complexity"
+                            return@Button
+                        }
+                        sending = true
+                        deliveryError = null
+                        onDeliver(encoded) { ok, err ->
+                            sending = false
+                            if (!ok) {
+                                deliveryError = err ?: "Could not deliver capture — check connection and retry"
+                            }
                         }
                     },
-                    enabled = capturedBitmap != null,
+                    enabled = capturedBitmap != null && !sending,
                     shape = Ec0Shapes.pill,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isDocScan) "Send Scanned Document to PC" else "Send Photo to PC")
+                    Text(
+                        if (sending) {
+                            "Sending…"
+                        } else if (isDocScan) {
+                            "Send Scanned Document to PC"
+                        } else {
+                            "Send Photo to PC"
+                        },
+                    )
                 }
             }
         }

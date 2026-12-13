@@ -265,6 +265,53 @@ class LinuxEnvironmentProbe(
         )
         res.exitCode == 0 && res.stdoutUtf8.contains(iface)
     }.getOrDefault(false)
+
+    companion object {
+        /**
+         * Pure parser for Linux `/sys/class/power_supply/BAT*` `capacity` and `status` files.
+         * Returns `(batteryPct, isCharging)` or `null` when invalid/absent.
+         */
+        fun parseLinuxBatterySysfs(capacityRaw: String?, statusRaw: String?): Pair<Int, Boolean>? {
+            val pct = capacityRaw?.trim()?.toIntOrNull()?.takeIf { it in 0..100 } ?: return null
+            val status = statusRaw?.trim()?.lowercase().orEmpty()
+            val charging = status == "charging" || status == "full"
+            return pct to charging
+        }
+
+        /**
+         * Reads the real Linux battery percentage and charging status from `/sys/class/power_supply/BAT*`.
+         * Returns `null` on AC-powered desktop workstations that have no battery.
+         */
+        fun readLinuxBatteryState(powerSupplyDir: File = File("/sys/class/power_supply")): Pair<Int, Boolean>? {
+            val entries = powerSupplyDir.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("BAT", ignoreCase = true) }
+                ?.sortedBy { it.name }
+                ?: return null
+            for (bat in entries) {
+                val cap = runCatching { File(bat, "capacity").takeIf { it.isFile }?.readText() }.getOrNull()
+                val status = runCatching { File(bat, "status").takeIf { it.isFile }?.readText() }.getOrNull()
+                val parsed = parseLinuxBatterySysfs(cap, status)
+                if (parsed != null) return parsed
+            }
+            return null
+        }
+
+        /**
+         * Returns true when `ydotoold`'s Unix socket actually exists and is accessible
+         * (mere presence of the `ydotool` binary without a running daemon or writable `/dev/uinput`
+         * cannot inject input).
+         */
+        fun isYdotoolDaemonReady(envProvider: (String) -> String? = { System.getenv(it) }): Boolean {
+            val explicit = envProvider("YDOTOOL_SOCKET")?.trim().orEmpty()
+            val runtimeDir = envProvider("XDG_RUNTIME_DIR")?.trim().orEmpty()
+            val candidates = buildList {
+                if (explicit.isNotEmpty()) add(File(explicit))
+                if (runtimeDir.isNotEmpty()) add(File(runtimeDir, ".ydotool_socket"))
+                add(File("/tmp/.ydotool_socket"))
+            }
+            return candidates.any { it.exists() && it.canWrite() }
+        }
+    }
 }
 
 /**

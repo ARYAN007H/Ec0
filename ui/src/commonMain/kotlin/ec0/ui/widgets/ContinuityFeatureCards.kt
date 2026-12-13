@@ -273,7 +273,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.centerStage) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Center Stage", maxLines = 1, softWrap = false)
+                    Text("Zoom 1.2×", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = bridge::toggleCameraPortraitBlur,
@@ -282,7 +282,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.portraitBlur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Portrait Blur", maxLines = 1, softWrap = false)
+                    Text("Vignette", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = bridge::toggleCameraDeskView,
@@ -291,7 +291,7 @@ fun ContinuityStudioAndCaptureCard(bridge: UiBridge) {
                         containerColor = if (cameraFx.deskView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     ),
                 ) {
-                    Text("Desk View", maxLines = 1, softWrap = false)
+                    Text("Lower Crop", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -494,14 +494,22 @@ fun HealthDiagnosticsCard(bridge: UiBridge) {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                FilledTonalButton(onClick = bridge::runHealthDiagnostics, shape = Ec0Shapes.pill) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(
+                    onClick = bridge::runHealthDiagnostics,
+                    shape = Ec0Shapes.pill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Run Diagnostics")
+                    Text("Run Diagnostics", maxLines = 1, softWrap = false)
                 }
-                FilledTonalButton(onClick = bridge::exportRedactedSupportBundle, shape = Ec0Shapes.pill) {
-                    Text("Export Redacted Bundle")
+                FilledTonalButton(
+                    onClick = bridge::exportRedactedSupportBundle,
+                    shape = Ec0Shapes.pill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Export Redacted Bundle", maxLines = 1, softWrap = false)
                 }
             }
 

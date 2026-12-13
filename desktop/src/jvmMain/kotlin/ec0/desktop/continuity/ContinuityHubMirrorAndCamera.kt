@@ -214,6 +214,11 @@ internal fun ContinuityHubController.saveMirrorScreenshotImpl() {
 }
 
 internal fun ContinuityHubController.popOutMirrorWindowImpl() {
+    if (_embeddedMirrorActive.value || _embeddedMirrorFrame.value != null) {
+        _mirrorPoppedOut.value = true
+        _statusBanner.value = "Popped out live interactive Phone Mirror window"
+        return
+    }
     startScreenMirror(
         maxFps = lastMirrorFps,
         bitrateKbps = lastMirrorBitrateKbps,
@@ -240,6 +245,7 @@ internal fun ContinuityHubController.pairWirelessAdbImpl(hostPort: String, pairi
 
 internal fun ContinuityHubController.stopScreenMirrorImpl() {
     embeddedMirrorGeneration.incrementAndGet()
+    _mirrorPoppedOut.value = false
     _embeddedMirrorActive.value = false
     _embeddedMirrorFrame.value = null
     node.scrcpyCoordinator.stopLocalMirror()

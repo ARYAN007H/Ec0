@@ -5,14 +5,26 @@ set -eu
 HERE="$(dirname "$(readlink -f "$0")")"
 
 case "${1:-}" in
-  --daemon|--status|--toggle-dnd|--sync-clipboard)
+  --daemon|--full-daemon)
+    shift
+    exec "$HERE/usr/bin/ec0" --daemon "$@"
+    ;;
+  --mcp)
+    shift
+    if [ -x "$HERE/usr/bin/ec0-mcp" ]; then
+      exec "$HERE/usr/bin/ec0-mcp" "$@"
+    fi
+    ;;
+  --rust-daemon)
+    shift
+    if [ -x "$HERE/usr/bin/ec0d" ]; then
+      exec "$HERE/usr/bin/ec0d" --daemon "$@"
+    fi
+    ;;
+  --status|--toggle-dnd|--sync-clipboard)
     if [ -x "$HERE/usr/bin/ec0d" ]; then
       exec "$HERE/usr/bin/ec0d" "$@"
     fi
-    ;;
-  --full-daemon)
-    shift
-    exec "$HERE/usr/bin/ec0" --daemon "$@"
     ;;
 esac
 

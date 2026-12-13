@@ -150,6 +150,7 @@ object ContinuityCaptureProtocol {
     const val CATEGORY_CAPTURE: String = "capture"
     const val CMD_CAPTURE_REQUEST: String = "capture_request"
     const val INFO_CAPTURE_RESULT: String = "capture_result"
+    const val INFO_CAPTURE_CANCELLED: String = "capture_cancelled"
 
     const val MODE_PHOTO: String = "photo"
     const val MODE_DOCUMENT_SCAN: String = "document_scan"

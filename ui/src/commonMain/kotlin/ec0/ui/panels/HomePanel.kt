@@ -295,7 +295,11 @@ fun HomePanel(
 
             // Active URL handoff banner (only when received)
             remoteHandoffUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                HandoffBanner(url = url, onOpen = bridge::openRemoteHandoff)
+                HandoffBanner(
+                    url = url,
+                    onOpen = bridge::openRemoteHandoff,
+                    onDismiss = bridge::dismissRemoteHandoff,
+                )
             }
 
             // ---- Core Control Center Grid (6 crisp, 1-click tiles — zero duplicates, zero text walls) ----

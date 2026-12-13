@@ -149,6 +149,10 @@ class AndroidAppState(
         _statusBanner.value = "Stopped Continuity Camera stream"
     }
 
+    override fun clearStatusBanner() {
+        _statusBanner.value = null
+    }
+
     init {
         appScope.launch {
             Ec0CompanionService.activeCameraStatusFlow()?.collect { st ->
@@ -159,6 +163,17 @@ class AndroidAppState(
                     ec0.core.engine.protocol.CameraStreamState.ERROR ->
                         st.reason?.let { "error: $it" } ?: "error"
                     else -> null
+                }
+            }
+        }
+        // Clear any stale disconnect/unpair status toast as soon as a peer connects.
+        appScope.launch {
+            serviceHost.runtime.node.connectionStates.collect { states ->
+                if (states.values.any { it == EngineConnectionState.CONNECTED }) {
+                    val cur = _statusBanner.value
+                    if (cur != null && (cur.contains("unpair", ignoreCase = true) || cur.contains("disconnect", ignoreCase = true))) {
+                        _statusBanner.value = null
+                    }
                 }
             }
         }
@@ -267,7 +282,7 @@ class AndroidAppState(
                     else -> "Offline"
                 },
                 connected = connected,
-                batteryPct = beacon?.batteryPct,
+                batteryPct = beacon?.batteryPct?.takeIf { it in 0..100 },
                 isCharging = beacon?.isCharging == true,
                 screenOn = beacon?.screenOn ?: true,
                 fingerprintPrefix = fp,
@@ -364,6 +379,10 @@ class AndroidAppState(
         }
     }
 
+    override fun dismissRemoteHandoff() {
+        serviceHost.runtime.node.handoffAndProximityService.clearRemoteHandoff()
+    }
+
     override fun openRemoteHandoff() {
         val url = remoteHandoffUrl.value?.trim() ?: return
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
@@ -372,6 +391,7 @@ class AndroidAppState(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
+            serviceHost.runtime.node.handoffAndProximityService.clearRemoteHandoff()
         }
     }
 
@@ -392,7 +412,12 @@ class AndroidAppState(
                 )
                 _statusBanner.value = "Opened link on paired PC"
             } catch (e: Exception) {
-                _statusBanner.value = "Rejected unsafe link: ${e.message}"
+                val detail = e.message?.trim().orEmpty()
+                _statusBanner.value = if (detail.startsWith("Rejected", ignoreCase = true)) {
+                    detail
+                } else {
+                    "Rejected unsafe link: $detail"
+                }
             }
         }
     }
@@ -551,7 +576,10 @@ class AndroidAppState(
                     connected = true,
                     postQuantumActive = session.isPostQuantum,
                     cipherSuite = session.cipherSuiteLabel,
-                    safetyNumber = session.safetyNumber,
+                    safetyNumber = ec0.core.engine.HkdfSha256.computeIdentitySafetyNumber(
+                        localPubRaw32 = serviceHost.runtime.node.localIdentity.publicKeyRaw,
+                        peerPubRaw32 = session.peerPublicKeyRaw,
+                    ),
                     rekeyEpoch = session.rekeyEpoch,
                     strictPostQuantumRequired = s.requirePostQuantum,
                 )

@@ -76,6 +76,7 @@ import ec0.ui.theme.ec0Colors
 fun MirrorViewportOverlay(
     bridge: UiBridge,
     onStop: () -> Unit,
+    isPoppedOut: Boolean = false,
 ) {
     val frameBytes by bridge.embeddedMirrorFrame.collectAsState()
     val statusBanner by bridge.statusBanner.collectAsState()
@@ -86,20 +87,28 @@ fun MirrorViewportOverlay(
     var textDraft by remember { mutableStateOf("") }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f))
-            .padding(24.dp),
+        modifier = if (isPoppedOut) {
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f))
+                .padding(24.dp)
+        },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = Ec0Shapes.card,
+            shape = if (isPoppedOut) Ec0Shapes.tile else Ec0Shapes.card,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .widthIn(max = 460.dp)
-                .fillMaxHeight(0.92f),
+            border = if (isPoppedOut) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = if (isPoppedOut) 0.dp else 16.dp,
+            modifier = if (isPoppedOut) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .widthIn(max = 460.dp)
+                    .fillMaxHeight(0.92f)
+            },
         ) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(14.dp),
@@ -132,8 +141,16 @@ fun MirrorViewportOverlay(
                     IconButton(onClick = { bridge.saveMirrorScreenshot() }) {
                         Icon(Icons.Filled.CameraAlt, contentDescription = "Save screenshot", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { bridge.popOutMirrorWindow() }) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Pop out external window", modifier = Modifier.size(18.dp))
+                    IconButton(
+                        onClick = {
+                            if (isPoppedOut) bridge.setMirrorPoppedOut(false) else bridge.popOutMirrorWindow()
+                        },
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = if (isPoppedOut) "Dock back into studio" else "Pop out interactive window",
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                     IconButton(onClick = onStop) {
                         Icon(Icons.Filled.Close, contentDescription = "Stop mirror", modifier = Modifier.size(18.dp))

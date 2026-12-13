@@ -41,6 +41,13 @@ class UniversalControlInputOverlay(
 
     fun setActive(enabled: Boolean) {
         if (GraphicsEnvironment.isHeadless()) return
+        // On Wayland compositors (Hyprland, Sway, GNOME, KDE), creating an AWT JFrame
+        // opens an XWayland window that tiling compositors split 50/50 and apply blur to.
+        // Native Wayland edge polling (hyprctl / portal) handles cursor handoff cleanly without a trap JFrame.
+        if (isWaylandSession()) {
+            if (!enabled) active.set(false)
+            return
+        }
         if (enabled) {
             if (!active.compareAndSet(false, true)) return
             SwingUtilities.invokeLater { showOverlay() }
@@ -48,6 +55,15 @@ class UniversalControlInputOverlay(
             if (!active.compareAndSet(true, false)) return
             SwingUtilities.invokeLater { hideOverlay() }
         }
+    }
+
+    companion object {
+        internal fun isWaylandSession(
+            waylandDisplay: String? = System.getenv("WAYLAND_DISPLAY"),
+            xdgSessionType: String? = System.getenv("XDG_SESSION_TYPE"),
+        ): Boolean =
+            !waylandDisplay.isNullOrBlank() ||
+                xdgSessionType?.trim().equals("wayland", ignoreCase = true)
     }
 
     private fun showOverlay() {

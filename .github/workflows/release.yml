@@ -164,6 +164,9 @@ jobs:
           PACKAGED_EC0D=$(find "$RUNNER_TEMP/deb-smoke" -name ec0d -type f | head -n 1)
           test -x "$PACKAGED_EC0D"
           "$PACKAGED_EC0D" --version
+          PACKAGED_MCP=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-mcp -type f | head -n 1)
+          test -x "$PACKAGED_MCP"
+          "$PACKAGED_MCP" --version
           unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/arm64-v8a/libec0_core.so'
           unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/x86_64/libec0_core.so'
           unzip -l android-app/build/outputs/bundle/playRelease/android-app-play-release.aab | grep 'base/lib/arm64-v8a/libec0_core.so'
@@ -186,8 +189,10 @@ jobs:
           mkdir -p "$APPDIR/usr"
           cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
           cp rust-core/target/x86_64-unknown-linux-musl/release/ec0d "$APPDIR/usr/bin/ec0d"
-          chmod +x "$APPDIR/usr/bin/ec0d"
+          cp rust-core/target/x86_64-unknown-linux-musl/release/ec0-mcp "$APPDIR/usr/bin/ec0-mcp"
+          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp"
           "$APPDIR/usr/bin/ec0d" --version
+          "$APPDIR/usr/bin/ec0-mcp" --version
           cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
           cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"

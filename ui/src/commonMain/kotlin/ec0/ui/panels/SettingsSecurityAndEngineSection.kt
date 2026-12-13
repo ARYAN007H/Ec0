@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ec0.engine.api.Ec0EngineRegistry
 import ec0.ui.models.SettingsState
@@ -278,32 +279,31 @@ internal fun SettingsSecurityAndEngineSection(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "Session Safety Number (verify on both devices)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                sessionSecurity.safetyNumber,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                        Text(
+                            "Identity Safety Number (verify on both devices)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            sessionSecurity.safetyNumber,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                         FilledTonalButton(
                             onClick = bridge::copySafetyNumber,
                             shape = Ec0Shapes.pill,
                         ) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy", maxLines = 1, softWrap = false)
+                            Text("Copy Safety Number", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -316,11 +316,13 @@ internal fun SettingsSecurityAndEngineSection(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Forward-Secrecy Key Ratchet · Epoch #${sessionSecurity.rekeyEpoch}",
+                        "Key Ratchet · Epoch #${sessionSecurity.rekeyEpoch}",
                         style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "Session keys automatically ratchet every 30 min (or rotate on demand)",
+                        "Session keys ratchet automatically every 30 min",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

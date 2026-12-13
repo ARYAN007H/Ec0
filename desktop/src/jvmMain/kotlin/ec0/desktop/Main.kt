@@ -65,7 +65,7 @@ fun main(args: Array<String>) {
                 Usage: ec0 [command]
                   (no args)                     Launch desktop UI (or wake existing tray instance)
                   --tray, --background          Start silently in system tray (ideal for login autostart)
-                  --daemon                      Run headless continuity daemon (ec0d)
+                  --daemon                      Run headless continuity daemon (Ec0HeadlessDaemon)
                   --show / --hide               Show or hide the running ec0 window
                   --status                      Print JSON status from running daemon
                   --doctor [--json]             Run system health diagnostics

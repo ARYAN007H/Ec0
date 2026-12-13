@@ -74,19 +74,19 @@ compose.desktop {
     }
 }
 
-// Ensure bundled native resources (e.g. ec0d) retain +x permissions in staging & distributables.
+// Ensure bundled native resources (ec0d and ec0-mcp) retain +x permissions in staging & distributables.
 tasks.matching { it.name.contains("AppResources", ignoreCase = true) || it.name == "createReleaseDistributable" }.configureEach {
     doLast {
         layout.buildDirectory.dir("compose").get().asFile
             .walkTopDown()
-            .filter { it.isFile && it.name == "ec0d" }
+            .filter { it.isFile && (it.name == "ec0d" || it.name == "ec0-mcp") }
             .forEach { it.setExecutable(true, false) }
     }
 }
 
 // OpenJDK 17 jpackage LinuxDebBundler resets files under /opt/ec0/lib/app/resources/ to 0644.
-// Repack the generated .deb with 0755 on ec0d, a convenience /opt/ec0/bin/ec0d symlink, and
-// the systemd user service unit so `ec0d` executes cleanly on Debian/Ubuntu out of the box.
+// Repack the generated .deb with 0755 on ec0d and ec0-mcp, convenience /opt/ec0/bin/* symlinks,
+// and the systemd user service unit so both binaries execute cleanly on Debian/Ubuntu out of the box.
 tasks.matching { it.name == "packageReleaseDeb" }.configureEach {
     doLast {
         val debDir = layout.buildDirectory.dir("compose/binaries/main-release/deb").get().asFile
@@ -103,12 +103,14 @@ tasks.matching { it.name == "packageReleaseDeb" }.configureEach {
                 }
             }
             execCmd("dpkg-deb", "-R", debFile.absolutePath, stageDir.absolutePath)
-            val packagedEc0d = File(stageDir, "opt/ec0/lib/app/resources/ec0d")
-            if (packagedEc0d.isFile) {
-                execCmd("chmod", "0755", packagedEc0d.absolutePath)
-                val binDir = File(stageDir, "opt/ec0/bin")
-                binDir.mkdirs()
-                execCmd("ln", "-sfn", "../lib/app/resources/ec0d", File(binDir, "ec0d").absolutePath)
+            val binDir = File(stageDir, "opt/ec0/bin")
+            listOf("ec0d", "ec0-mcp").forEach { nativeBin ->
+                val packaged = File(stageDir, "opt/ec0/lib/app/resources/$nativeBin")
+                if (packaged.isFile) {
+                    execCmd("chmod", "0755", packaged.absolutePath)
+                    binDir.mkdirs()
+                    execCmd("ln", "-sfn", "../lib/app/resources/$nativeBin", File(binDir, nativeBin).absolutePath)
+                }
             }
             val systemdSrc = rootProject.file("packaging/systemd/ec0d.service")
             if (systemdSrc.isFile) {

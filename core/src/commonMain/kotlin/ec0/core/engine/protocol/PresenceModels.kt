@@ -40,7 +40,7 @@ data class PresenceBeaconInfo(
     val wifiSignalPct: Int = -1,
 ) {
     init {
-        require(batteryPct in 0..100) { "batteryPct must be in 0..100 (got $batteryPct)" }
+        require(batteryPct in -1..100) { "batteryPct must be in -1..100 (got $batteryPct)" }
         require(storageFreeMb >= 0 && storageTotalMb >= 0) { "Storage MB values must be non-negative" }
         require(wifiSignalPct in -1..100) { "wifiSignalPct must be in -1..100 (got $wifiSignalPct)" }
     }

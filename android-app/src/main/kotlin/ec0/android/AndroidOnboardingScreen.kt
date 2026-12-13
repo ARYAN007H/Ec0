@@ -687,23 +687,24 @@ private fun SetupPermissionCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
                     onClick = onPrimaryClick,
                     shape = Ec0Shapes.pill,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(primaryButtonLabel, fontWeight = FontWeight.SemiBold)
+                    Text(primaryButtonLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
                 if (secondaryButtonLabel != null && onSecondaryClick != null) {
                     OutlinedButton(
                         onClick = onSecondaryClick,
                         shape = Ec0Shapes.pill,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(secondaryButtonLabel, fontWeight = FontWeight.SemiBold)
+                        Text(secondaryButtonLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
             }

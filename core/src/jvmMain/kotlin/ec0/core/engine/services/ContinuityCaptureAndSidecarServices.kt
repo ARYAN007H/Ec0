@@ -69,6 +69,9 @@ class ContinuityCaptureService(
     @Volatile
     var onCaptureDeliveredHandler: ((ReceivedCapturePayload) -> Unit)? = null
 
+    @Volatile
+    var onCaptureCancelledHandler: ((requestId: String, reason: String) -> Unit)? = null
+
     private val _activePendingRequest = MutableStateFlow<PendingCaptureRequest?>(null)
     val activePendingRequest: StateFlow<PendingCaptureRequest?> = _activePendingRequest.asStateFlow()
 
@@ -86,6 +89,42 @@ class ContinuityCaptureService(
             category = ContinuityCaptureProtocol.CATEGORY_CAPTURE,
             timestampMs = timestampMs,
         )
+    }
+
+    fun sendCaptureCancelled(
+        requestId: String,
+        reason: String = "cancelled_on_phone",
+        session: Ec0Session,
+        timestampMs: Long = clockMs(),
+    ) {
+        session.sendInfo(
+            infoType = ContinuityCaptureProtocol.INFO_CAPTURE_CANCELLED,
+            infoBody = buildJsonObject {
+                put("request_id", requestId)
+                put("reason", reason.take(64))
+            },
+            category = ContinuityCaptureProtocol.CATEGORY_CAPTURE,
+            timestampMs = timestampMs,
+        )
+    }
+
+    fun cancelActivePendingCapture(reason: String = "cancelled_by_desktop"): PendingCaptureRequest? {
+        val current = _activePendingRequest.value ?: return null
+        pending.remove(current.requestId)
+        _activePendingRequest.value = null
+        onCaptureCancelledHandler?.invoke(current.requestId, reason)
+        return current
+    }
+
+    fun expirePendingIfTimedOut(): PendingCaptureRequest? {
+        val current = _activePendingRequest.value ?: return null
+        if (clockMs() - current.createdAtMs > REQUEST_TTL_MS) {
+            pending.remove(current.requestId)
+            _activePendingRequest.value = null
+            onCaptureCancelledHandler?.invoke(current.requestId, "timeout")
+            return current
+        }
+        return null
     }
 
     fun requestCaptureFromPhone(
@@ -133,6 +172,18 @@ class ContinuityCaptureService(
                 }
                 true
             }
+            ContinuityCaptureProtocol.INFO_CAPTURE_CANCELLED -> {
+                val reqId = (body["request_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                val reason = (body["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "cancelled"
+                if (reqId.isNotBlank()) {
+                    pending.remove(reqId)
+                    if (_activePendingRequest.value?.requestId == reqId) {
+                        _activePendingRequest.value = null
+                    }
+                    onCaptureCancelledHandler?.invoke(reqId, reason)
+                }
+                true
+            }
             ContinuityCaptureProtocol.INFO_CAPTURE_RESULT -> {
                 pruneExpired()
                 val info = CaptureResultInfo.fromJsonObject(body)
@@ -166,12 +217,15 @@ class ContinuityCaptureService(
             val e = iter.next()
             if (now - e.value.createdAtMs > REQUEST_TTL_MS) {
                 iter.remove()
+                if (_activePendingRequest.value?.requestId == e.key) {
+                    _activePendingRequest.value = null
+                }
             }
         }
     }
 
     companion object {
-        const val REQUEST_TTL_MS: Long = 5 * 60_000L
+        const val REQUEST_TTL_MS: Long = 90_000L
     }
 }
 
@@ -201,6 +255,7 @@ internal class SidecarStreamServer(
     private val expectedToken: ByteArray,
     private val encoderArgv: List<String>,
     private val onClientConnectionChanged: (Boolean) -> Unit = {},
+    private val onEncoderExited: (exitCode: Int, stderrTail: String) -> Unit = { _, _ -> },
 ) : Closeable {
 
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -208,7 +263,9 @@ internal class SidecarStreamServer(
     private var encoderProcess: Process? = null
     private var acceptThread: Thread? = null
     private var pumpThread: Thread? = null
+    private var stderrThread: Thread? = null
     private val clientLock = Any()
+    private val stderrTail = StringBuilder()
 
     @Volatile
     private var clientSocket: java.net.Socket? = null
@@ -221,6 +278,12 @@ internal class SidecarStreamServer(
 
     val boundPort: Int
         get() = serverSocket?.localPort ?: requestedPort
+
+    val stderrSnapshot: String
+        get() = synchronized(stderrTail) { stderrTail.toString().trim() }
+
+    val isEncoderAlive: Boolean
+        get() = encoderProcess?.isAlive == true
 
     fun start(): Int {
         if (!running.compareAndSet(false, true)) return boundPort
@@ -237,10 +300,36 @@ internal class SidecarStreamServer(
         }
         serverSocket = ss
 
-        val proc = ProcessBuilder(encoderArgv)
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
-            .start()
+        val proc = try {
+            ProcessBuilder(encoderArgv).start()
+        } catch (e: Exception) {
+            running.set(false)
+            runCatching { ss.close() }
+            serverSocket = null
+            throw e
+        }
         encoderProcess = proc
+
+        stderrThread = Thread({
+            runCatching {
+                proc.errorStream.bufferedReader().use { reader ->
+                    val cbuf = CharArray(512)
+                    while (true) {
+                        val n = reader.read(cbuf)
+                        if (n <= 0) break
+                        synchronized(stderrTail) {
+                            stderrTail.append(cbuf, 0, n)
+                            if (stderrTail.length > MAX_STDERR_CHARS) {
+                                stderrTail.delete(0, stderrTail.length - MAX_STDERR_CHARS)
+                            }
+                        }
+                    }
+                }
+            }
+        }, "ec0-sidecar-err").apply {
+            isDaemon = true
+            start()
+        }
 
         acceptThread = Thread({ acceptLoop(ss) }, "ec0-sidecar-accept").apply {
             isDaemon = true
@@ -334,6 +423,16 @@ internal class SidecarStreamServer(
             }
         } catch (_: Exception) {
             // Encoder exited cleanly or was stopped.
+        } finally {
+            if (running.get()) {
+                val exitCode = runCatching {
+                    proc.waitFor(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (proc.isAlive) -1 else proc.exitValue()
+                }.getOrDefault(-1)
+                runCatching { stderrThread?.join(250L) }
+                val tail = stderrSnapshot
+                onEncoderExited(exitCode, tail)
+            }
         }
     }
 
@@ -351,11 +450,14 @@ internal class SidecarStreamServer(
         encoderProcess = null
         runCatching { acceptThread?.interrupt() }
         runCatching { pumpThread?.interrupt() }
+        runCatching { stderrThread?.interrupt() }
         acceptThread = null
         pumpThread = null
+        stderrThread = null
     }
 
     companion object {
+        internal const val MAX_STDERR_CHARS: Int = 1024
         internal fun containsAnnexBConfigNal(data: ByteArray): Boolean {
             var i = 0
             while (i + 4 < data.size) {
@@ -414,6 +516,9 @@ class SidecarDisplayService(
 
     @Volatile
     var onRemoteSidecarStopHandler: (() -> Unit)? = null
+
+    @Volatile
+    var onSidecarErrorHandler: ((String) -> Unit)? = null
 
     private val _state = MutableStateFlow(SidecarSessionState())
     val state: StateFlow<SidecarSessionState> = _state.asStateFlow()
@@ -685,6 +790,7 @@ class SidecarDisplayService(
                 }
 
                 val serverResult = runCatching {
+                    lateinit var srvRef: SidecarStreamServer
                     val srv = SidecarStreamServer(
                         requestedPort = effectiveCmd.streamPort,
                         expectedToken = tokenBytes,
@@ -692,8 +798,68 @@ class SidecarDisplayService(
                         onClientConnectionChanged = { connected ->
                             _state.value = _state.value.copy(clientConnected = connected)
                         },
+                        onEncoderExited = { exitCode, stderrTail ->
+                            val cleanStderr = stderrTail.lineSequence()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .lastOrNull()
+                                .orEmpty()
+                            val detail = buildString {
+                                append("Sidecar encoder exited (code $exitCode)")
+                                if (cleanStderr.isNotBlank()) append(": ${cleanStderr.take(180)}")
+                                else if (isWayland && waylandRecorder == null) {
+                                    append(": install wf-recorder or wl-screenrec for Wayland capture")
+                                }
+                            }
+                            var notified = false
+                            lock.lock()
+                            try {
+                                if (streamServer === srvRef) {
+                                    runCatching { srvRef.close() }
+                                    streamServer = null
+                                    createdHyprHeadlessOutput?.let { outName ->
+                                        tryRemoveHyprlandVirtualDisplay(outName)
+                                        createdHyprHeadlessOutput = null
+                                    }
+                                    if (_state.value.active && session != null && !session.isClosed) {
+                                        runCatching {
+                                            session.sendCmd(
+                                                cmdType = SidecarDisplayProtocol.CMD_SIDECAR_STOP,
+                                                cmdBody = buildJsonObject { put("reason", "encoder_exited") },
+                                                category = SidecarDisplayProtocol.CATEGORY_SIDECAR,
+                                                timestampMs = clockMs(),
+                                            )
+                                        }
+                                    }
+                                    _state.value = _state.value.copy(
+                                        active = false,
+                                        clientConnected = false,
+                                        errorDetail = detail,
+                                    )
+                                    notified = true
+                                }
+                            } finally {
+                                lock.unlock()
+                            }
+                            if (notified) {
+                                onSidecarErrorHandler?.invoke(detail)
+                            }
+                        },
                     )
+                    srvRef = srv
                     val boundPort = srv.start()
+                    // Give the encoder 220ms to detect immediate startup failures (missing X11 display / bad wf-recorder flags)
+                    runCatching { Thread.sleep(220L) }
+                    if (!srv.isEncoderAlive) {
+                        val err = srv.stderrSnapshot.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.lastOrNull()
+                            ?: if (isWayland && waylandRecorder == null) {
+                                "Wayland session requires wf-recorder or wl-screenrec for Sidecar"
+                            } else {
+                                "Sidecar encoder exited immediately on startup"
+                            }
+                        runCatching { srv.close() }
+                        throw IllegalStateException(err)
+                    }
                     streamServer = srv
                     boundPort
                 }
@@ -709,16 +875,24 @@ class SidecarDisplayService(
                     }
                 } else {
                     // Fallback to launcher.spawnProcess if direct server failed (e.g. unit tests with fake launcher)
-                    val fallback = runCatching {
-                        encoderProcess = launcher.spawnProcess(
-                            buildSidecarEncoderArgv(
-                                cmd = effectiveCmd,
-                                displaySource = detectActiveX11Display(),
-                                listenHost = "0.0.0.0",
-                            ),
-                        )
+                    val fallback = if (launcher === SystemProcessLauncher) {
+                        Result.failure<Unit>(serverResult.exceptionOrNull() ?: IllegalStateException("Sidecar encoder failed"))
+                    } else {
+                        runCatching {
+                            encoderProcess = launcher.spawnProcess(
+                                buildSidecarEncoderArgv(
+                                    cmd = effectiveCmd,
+                                    displaySource = detectActiveX11Display(),
+                                    listenHost = "0.0.0.0",
+                                ),
+                            )
+                        }
                     }
                     if (fallback.isFailure) {
+                        createdHyprHeadlessOutput?.let { outName ->
+                            tryRemoveHyprlandVirtualDisplay(outName)
+                            createdHyprHeadlessOutput = null
+                        }
                         launchError = serverResult.exceptionOrNull()?.message
                             ?: fallback.exceptionOrNull()?.message
                             ?: "Could not start Sidecar encoder (install wf-recorder or ffmpeg)"

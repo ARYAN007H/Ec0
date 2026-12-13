@@ -33,7 +33,7 @@ Configure your preferred tier in **ec0 Desktop → Settings → Power Mode (`Ctr
 ## 2. Quick Setup (1 Minute)
 
 ### Step A — Install `ec0-mcp`
-If you installed the ec0 `.deb` / `.rpm` package, `ec0-mcp` is already bundled at `/opt/ec0/lib/app/resources/ec0-mcp`. You can also run the helper script or build from source:
+If you installed the ec0 `.deb` / `.rpm` package, `ec0-mcp` is already bundled at `/opt/ec0/bin/ec0-mcp` (symlinked from `/opt/ec0/lib/app/resources/ec0-mcp`). If you use the AppImage, invoke it with `./ec0-*.AppImage --mcp`. You can also run the helper script or build from source:
 
 ```bash
 # Option 1: Install helper (links bundled binary or downloads latest static musl release)
@@ -105,12 +105,12 @@ You have live access to the user's paired Android phones and tablets through the
 
 ## 4. Complete Tool, Resource & Prompt Reference
 
-### Tools (25)
-- **Fleet & Security**: `ec0_get_status`, `ec0_list_devices`, `ec0_select_active_device`, `ec0_connect_device`, `ec0_rotate_session_keys`, `ec0_revoke_device`
+### Tools (30)
+- **Fleet & Security**: `ec0_get_status`, `ec0_get_pairing_qr`, `ec0_list_devices`, `ec0_select_active_device`, `ec0_connect_device`, `ec0_rotate_session_keys`, `ec0_revoke_device`
 - **Clipboard & Handoff**: `ec0_get_clipboard`, `ec0_send_clipboard`, `ec0_handoff_url`, `ec0_get_active_tabs`
 - **Files & Phone Storage (VFS)**: `ec0_send_file`, `ec0_list_remote_files`, `ec0_read_remote_file`
 - **Notifications, SMS & Focus**: `ec0_list_notifications`, `ec0_dismiss_notification`, `ec0_reply_notification`, `ec0_list_sms_threads`, `ec0_send_sms`, `ec0_set_focus_mode`
-- **Media, Camera, Screen & Input**: `ec0_media_control`, `ec0_ring_device`, `ec0_camera_control`, `ec0_screen_mirror_control`, `ec0_remote_input`, `ec0_launch_phone_app`
+- **Media, Camera, Screen, Sidecar, Capture & Input**: `ec0_media_control`, `ec0_ring_device`, `ec0_camera_control`, `ec0_screen_mirror_control`, `ec0_sidecar_control`, `ec0_universal_control`, `ec0_capture_from_phone`, `ec0_audio_control`, `ec0_remote_input`, `ec0_launch_phone_app`
 
 ### Resources (5)
 - `ec0://status` — Live engine status, transport, cipher suite, and active permission tier
@@ -127,16 +127,15 @@ You have live access to the user's paired Android phones and tablets through the
 
 ---
 
-## 5. Headless Mode (`ec0d` Native Rust Daemon)
+## 5. Headless Mode (`ec0 --daemon` & Standalone `ec0d`)
 
-If you want `ec0-mcp` and authenticated loopback WebDAV available at ~5 MB RAM even when the desktop GUI window is closed, enable the bundled systemd user unit:
+The bundled systemd user unit (`packaging/systemd/ec0d.service`) launches `/opt/ec0/bin/ec0 --daemon` (`Ec0HeadlessDaemon`), keeping full post-quantum Android continuity, loopback WebDAV, and the 30-tool AI Agent Bridge online without a desktop window:
 
 ```bash
-mkdir -p ~/.local/bin ~/.config/systemd/user
-cp ec0d ~/.local/bin/ec0d && chmod +x ~/.local/bin/ec0d
+mkdir -p ~/.config/systemd/user
 cp packaging/systemd/ec0d.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now ec0d.service
 ```
 
-`ec0d --daemon` binds strictly to `127.0.0.1`, writes `~/.config/ec0/agent-bridge.json` with POSIX `0600` permissions, and responds to `ec0-mcp` immediately.
+Both `ec0 --daemon` and the lightweight ~5 MB standalone Rust `ec0d --daemon` local loopback helper bind strictly to `127.0.0.1`, write `~/.config/ec0/agent-bridge.json` with POSIX `0600` permissions, and respond to `ec0-mcp` immediately.

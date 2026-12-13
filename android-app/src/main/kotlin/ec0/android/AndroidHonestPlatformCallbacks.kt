@@ -140,8 +140,24 @@ class AndroidHonestPlatformCallbacks(
     override fun onPhoneTouch(command: PhoneTouchCommand): Boolean =
         Ec0UniversalControlAccessibilityService.onPhoneTouchCommand(command)
 
-    override fun onCursorHandoff(command: CursorHandoffCommand): Boolean =
-        Ec0UniversalControlAccessibilityService.onCursorHandoff(command)
+    override fun onCursorHandoff(command: CursorHandoffCommand): Boolean {
+        val handled = Ec0UniversalControlAccessibilityService.onCursorHandoff(command)
+        if (!handled &&
+            command.action == CursorHandoffCommand.ACTION_ENTER &&
+            !Ec0UniversalControlAccessibilityService.isConnected()
+        ) {
+            val accessibilityIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            postProActionNotification(
+                notifId = UNIVERSAL_CONTROL_ACCESSIBILITY_NOTIF_ID,
+                title = "Enable ec0 Accessibility for Universal Control",
+                text = "Your PC cursor crossed onto this phone. Tap to enable ec0 under Installed Apps in Accessibility settings.",
+                launchIntent = accessibilityIntent,
+            )
+        }
+        return handled
+    }
 
     override fun onCameraControlCommand(command: CamDroidControlCommand): CameraStatusInfo? =
         cameraStreamer?.handleCommand(command)
@@ -566,5 +582,6 @@ class AndroidHonestPlatformCallbacks(
         private const val PRO_HANDOFF_CHANNEL_ID = "ec0_continuity_handoff"
         private const val SIDECAR_NOTIF_ID = 49892
         private const val BROWSER_HANDOFF_NOTIF_ID = 49893
+        private const val UNIVERSAL_CONTROL_ACCESSIBILITY_NOTIF_ID = 49894
     }
 }

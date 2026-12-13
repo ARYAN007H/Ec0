@@ -79,8 +79,9 @@ fun TransfersPanel(bridge: UiBridge) {
                 SectionHeader("Transfers", badge = transfers.size.toString())
                 Text(
                     buildString {
-                        append("$active active · $incoming incoming · ${transfers.size - incoming} outgoing")
-                        if (completedBytes > 0L) append(" · ${formatByteSize(completedBytes)} transferred")
+                        append("$active active · $incoming received")
+                        if (transfers.size > incoming) append(" · ${transfers.size - incoming} sent")
+                        if (completedBytes > 0L) append(" · ${formatByteSize(completedBytes)}")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

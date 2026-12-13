@@ -134,6 +134,7 @@ class Ec0SidecarStreamReceiver(
     private val codecName: String,
     private val surface: Surface,
     private val onStatus: (String) -> Unit = {},
+    private val onUnreachable: (String) -> Unit = {},
 ) : Closeable {
 
     private val log = Logger.getLogger("ec0.android.sidecar")
@@ -158,16 +159,18 @@ class Ec0SidecarStreamReceiver(
         val isHevc = codecName.equals("hevc", ignoreCase = true)
         val mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         var attempt = 0
+        var consecutiveFailures = 0
         while (running.get()) {
             attempt++
-            onStatus(if (attempt == 1) "Connecting to $host:$port…" else "Reconnecting to $host:$port…")
+            onStatus(if (attempt == 1) "Connecting to $host:$port…" else "Reconnecting ($attempt/$MAX_AUTO_RETRIES)…")
             var sock: Socket? = null
             var decoder: MediaCodec? = null
+            var receivedAnyFrame = false
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
                     soTimeout = 10_000
-                    connect(InetSocketAddress(host, port), 5_000)
+                    connect(InetSocketAddress(host, port), 4_000)
                 }
                 activeSocket = sock
 
@@ -205,6 +208,8 @@ class Ec0SidecarStreamReceiver(
                 while (running.get()) {
                     val n = input.read(readBuf)
                     if (n <= 0) break
+                    receivedAnyFrame = true
+                    consecutiveFailures = 0
                     val nals = splitter.feed(readBuf, n)
                     for (nal in nals) {
                         if (!running.get()) break
@@ -231,7 +236,18 @@ class Ec0SidecarStreamReceiver(
             } catch (e: Exception) {
                 if (running.get()) {
                     log.fine("Sidecar stream interrupted: ${e.message}")
-                    onStatus("Waiting for desktop stream…")
+                    if (!receivedAnyFrame) {
+                        consecutiveFailures++
+                    }
+                    if (consecutiveFailures >= MAX_AUTO_RETRIES) {
+                        running.set(false)
+                        val msg = "Desktop stream unreachable ($host:$port). Check Linux firewall or Wayland screen recorder (wf-recorder)."
+                        onStatus("Stream unreachable")
+                        onUnreachable(msg)
+                        break
+                    } else {
+                        onStatus("Waiting for desktop stream ($consecutiveFailures/$MAX_AUTO_RETRIES)…")
+                    }
                 }
             } finally {
                 runCatching { decoder?.stop() }
@@ -239,6 +255,17 @@ class Ec0SidecarStreamReceiver(
                 if (activeDecoder === decoder) activeDecoder = null
                 runCatching { sock?.close() }
                 if (activeSocket === sock) activeSocket = null
+            }
+
+            if (running.get() && !receivedAnyFrame) {
+                consecutiveFailures++
+                if (consecutiveFailures >= MAX_AUTO_RETRIES) {
+                    running.set(false)
+                    val msg = "Desktop Sidecar stream closed without video ($host:$port). Verify wf-recorder or X11 display on PC."
+                    onStatus("Stream closed")
+                    onUnreachable(msg)
+                    break
+                }
             }
 
             if (running.get()) {
@@ -254,6 +281,10 @@ class Ec0SidecarStreamReceiver(
         runCatching { workerThread?.interrupt() }
         workerThread = null
     }
+
+    companion object {
+        internal const val MAX_AUTO_RETRIES: Int = 6
+    }
 }
 
 /**
@@ -265,6 +296,8 @@ class SidecarDisplayActivity : Activity() {
 
     private var surfaceView: SurfaceView? = null
     private var statusPill: TextView? = null
+    private var errorOverlay: LinearLayout? = null
+    private var errorDetailText: TextView? = null
     private var receiver: Ec0SidecarStreamReceiver? = null
     private var currentCommand: SidecarStartCommand? = null
     private var controlsVisible: Boolean = true
@@ -341,6 +374,43 @@ class SidecarDisplayActivity : Activity() {
         toolbarContainer = toolbar
         root.addView(toolbar)
 
+        val errMsgView = TextView(this).apply {
+            setTextColor(0xFFE4E4E7.toInt())
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(32, 16, 32, 24)
+        }
+        errorDetailText = errMsgView
+
+        val retryBtn = TextView(this).apply {
+            text = "Retry Connection"
+            setTextColor(Color.BLACK)
+            textSize = 13f
+            setBackgroundColor(0xFFFAFAFA.toInt())
+            setPadding(36, 18, 36, 18)
+            setOnClickListener {
+                errorOverlay?.visibility = View.GONE
+                surfaceView?.holder?.surface?.takeIf { it.isValid }?.let { startReceiverForSurface(it) }
+            }
+        }
+
+        val errPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xE609090B.toInt())
+            setPadding(48, 36, 48, 36)
+            visibility = View.GONE
+            addView(errMsgView)
+            addView(retryBtn)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            )
+        }
+        errorOverlay = errPanel
+        root.addView(errPanel)
+
         setContentView(root)
         enterImmersiveMode()
 
@@ -397,9 +467,14 @@ class SidecarDisplayActivity : Activity() {
         val cmd = currentCommand ?: return
         val host = cmd.streamHost ?: Ec0CompanionService.connectedDesktopHost()
         if (host.isNullOrBlank()) {
-            runOnUiThread { statusPill?.text = "No desktop host IP available" }
+            runOnUiThread {
+                statusPill?.text = "No desktop host IP available"
+                errorDetailText?.text = "No desktop host IP available for Sidecar display."
+                errorOverlay?.visibility = View.VISIBLE
+            }
             return
         }
+        runOnUiThread { errorOverlay?.visibility = View.GONE }
         val rx = Ec0SidecarStreamReceiver(
             host = host,
             port = cmd.streamPort,
@@ -412,10 +487,18 @@ class SidecarDisplayActivity : Activity() {
                 runOnUiThread {
                     statusPill?.text = msg
                     if (msg.startsWith("Connected") && controlsVisible) {
+                        errorOverlay?.visibility = View.GONE
                         toolbarContainer?.postDelayed({
                             toolbarContainer?.alpha = 0.35f
                         }, 3_000L)
                     }
+                }
+            },
+            onUnreachable = { errMsg ->
+                runOnUiThread {
+                    toolbarContainer?.alpha = 1f
+                    errorDetailText?.text = errMsg
+                    errorOverlay?.visibility = View.VISIBLE
                 }
             },
         )

@@ -533,6 +533,9 @@ class Ec0CameraStreamer(
     @Volatile
     private var liveSource: CameraXFrameSource? = null
 
+    @Volatile
+    private var lastSwitchCameraAtMs: Long = 0L
+
     /** Re-promote hook: Ec0CompanionService upgrades its FGS type on arming. */
     @Volatile
     var onArming: (() -> Unit)? = null
@@ -576,6 +579,11 @@ class Ec0CameraStreamer(
                 )
             }
             is CamDroidControlCommand.SwitchCamera -> {
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastSwitchCameraAtMs < SWITCH_CAMERA_DEBOUNCE_MS) {
+                    return currentStatusLocked(reason = null)
+                }
+                lastSwitchCameraAtMs = nowMs
                 frontCameraRequested = !frontCameraRequested
                 if (frontCameraRequested) flashEnabledState = false
                 liveSource?.setFacing(back = !frontCameraRequested)
@@ -626,7 +634,7 @@ class Ec0CameraStreamer(
         v4l2DevicePath = CamDroidConstants.DEFAULT_V4L2_DEVICE,
         codec = activeCodec,
         resolution = "${activeProfile.width}x${activeProfile.height}",
-        fps = activeProfile.fps,
+        fps = (liveSource?.measuredFps ?: activeProfile.fps).coerceIn(1, activeProfile.fps),
         audioEnabled = false,
         frontCamera = frontCameraRequested,
         flashEnabled = flashEnabledState,
@@ -773,6 +781,10 @@ class Ec0CameraStreamer(
 
     fun shutdown() = synchronized(lock) {
         disarmLocked("service shutdown")
+    }
+
+    companion object {
+        private const val SWITCH_CAMERA_DEBOUNCE_MS = 350L
     }
 }
 

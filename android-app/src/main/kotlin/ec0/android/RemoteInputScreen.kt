@@ -351,9 +351,10 @@ fun RemoteInputScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (onClose != null) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -362,44 +363,57 @@ fun RemoteInputScreen(
                         if (presenterMode) "Presenter Remote" else "Remote Input",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (sessionLive && negotiated) {
-                            if (presenterMode) {
+                        when {
+                            sessionLive && negotiated && presenterMode -> {
                                 val mins = presenterElapsedSec / 60L
                                 val secs = presenterElapsedSec % 60L
                                 "Slide timer ${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
-                            } else {
-                                "Encrypted low-latency trackpad & keyboard"
                             }
-                        } else {
-                            "Waiting for paired desktop"
+                            sessionLive && negotiated -> "Encrypted trackpad & keyboard"
+                            sessionLive -> "Desktop remote input needs setup"
+                            else -> "Waiting for paired desktop"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 FilledTonalIconButton(
                     onClick = { presenterMode = !presenterMode },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         Icons.Filled.Slideshow,
                         contentDescription = "Toggle Presenter Mode",
                         tint = if (presenterMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                // Sensitivity toggle chip
-                if (!presenterMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            }
+
+            if (!presenterMode && sessionLive && negotiated) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Pointer speed",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(1.0f to "1×", 1.6f to "1.6×", 2.4f to "2.4×").forEach { (value, label) ->
                             val selected = abs(sensitivity - value) < 0.05f
                             FilledTonalButton(
                                 onClick = { sensitivity = value },
                                 shape = Ec0Shapes.pill,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = if (selected) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -407,7 +421,7 @@ fun RemoteInputScreen(
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall)
+                                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -417,7 +431,9 @@ fun RemoteInputScreen(
             if (!sessionLive) {
                 HonestCard("No active desktop connection — pair and connect to your PC first.")
             } else if (!negotiated) {
-                HonestCard("Waiting for the desktop to advertise remote input support.")
+                HonestCard(
+                    "Desktop remote input isn't enabled yet. On your PC, open ec0 -> Settings -> Needs Attention -> Enable uinput (or grant /dev/uinput access) so your phone trackpad can move the cursor.",
+                )
             } else {
                 // Integrated Now Playing & PC Media Controls
                 if (mediaSession != null || onMediaControl != null) {

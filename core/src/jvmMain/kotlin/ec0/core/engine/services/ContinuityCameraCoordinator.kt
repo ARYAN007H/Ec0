@@ -592,32 +592,40 @@ class ContinuityCameraCoordinator(
     }
 
     /**
-     * Applies a [CamDroidControlCommand] locally to the active CamDroid TCP
-     * control stream (if connected) AND optionally sends a signed
-     * `cam_control` command envelope over [session].
+     * Applies a [CamDroidControlCommand] over a SINGLE canonical channel to prevent
+     * duplicate command execution (e.g. `SwitchCamera` firing twice and toggling Back -> Front -> Back).
+     *
+     * Prefers the signed, E2E-encrypted `cam_control` envelope over [session] whenever connected;
+     * falls back to the raw CamDroid TCP receiver/transport only when no [session] is passed
+     * (e.g. direct/local stream tests or legacy CamDroid clients).
      */
     fun sendControlCommand(
         command: CamDroidControlCommand,
         session: Ec0Session? = null,
         timestampMs: Long = System.currentTimeMillis(),
     ): Ec0Envelope? = synchronized(lock) {
-        val receiver = activeReceiver
-        if (receiver != null && !receiver.sendControl(command)) {
-            updateStatusLocked(
-                _status.value.copy(
-                    state = CameraStreamState.ERROR,
-                    reason = "Camera control channel lost — receiver socket closed",
-                ),
+        val envelope = if (session != null) {
+            session.sendCmd(
+                cmdType = CMD_CAMERA_CONTROL,
+                cmdBody = command.toJsonObject(),
+                category = CATEGORY_CAMERA,
+                timestampMs = timestampMs,
             )
+        } else {
+            val receiver = activeReceiver
+            if (receiver != null && !receiver.sendControl(command)) {
+                updateStatusLocked(
+                    _status.value.copy(
+                        state = CameraStreamState.ERROR,
+                        reason = "Camera control channel lost — receiver socket closed",
+                    ),
+                )
+            }
+            activeTransport?.sendPacket(CamDroidV1Codec.controlCommandPacket(command))
+            null
         }
-        activeTransport?.sendPacket(CamDroidV1Codec.controlCommandPacket(command))
         applyCommandToStatusLocked(command)
-        return session?.sendCmd(
-            cmdType = CMD_CAMERA_CONTROL,
-            cmdBody = command.toJsonObject(),
-            category = CATEGORY_CAMERA,
-            timestampMs = timestampMs,
-        )
+        return envelope
     }
 
     /**

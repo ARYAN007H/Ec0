@@ -168,16 +168,17 @@ internal fun TileButton(
         onClick = onClick,
         enabled = enabled,
         shape = Ec0Shapes.pill,
+        border = if (subtle && enabled) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
         contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
         colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = when {
                 destructive -> MaterialTheme.colorScheme.errorContainer
-                subtle -> MaterialTheme.colorScheme.surfaceContainerHighest
+                subtle -> MaterialTheme.colorScheme.surfaceContainerHigh
                 else -> MaterialTheme.colorScheme.primary
             },
             contentColor = when {
                 destructive -> MaterialTheme.colorScheme.onErrorContainer
-                subtle -> MaterialTheme.colorScheme.onSurfaceVariant
+                subtle -> MaterialTheme.colorScheme.onSurface
                 else -> MaterialTheme.colorScheme.onPrimary
             },
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,

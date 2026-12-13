@@ -266,6 +266,41 @@ object HkdfSha256 {
         return groups.joinToString(" · ")
     }
 
+    /**
+     * Computes a deterministic, role-symmetric 16-digit Identity Safety Number
+     * (`"XXXX · XXXX · XXXX · XXXX"`) bound strictly to the two pinned Ed25519
+     * identity public keys (`min(pubA, pubB) || max(pubA, pubB)`).
+     *
+     * Unlike ephemeral session-ID digests, this fingerprint stays 100% identical
+     * on phone and desktop across silent TCP/Wi-Fi reconnects (Signal-style
+     * Contact Key Verification) so both devices always display the exact same digits.
+     */
+    fun computeIdentitySafetyNumber(
+        localPubRaw32: ByteArray,
+        peerPubRaw32: ByteArray,
+    ): String {
+        require(localPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
+        require(peerPubRaw32.size == EngineConstants.ED25519_KEY_BYTES)
+        val firstIsLocal = compareUnsignedLex(localPubRaw32, peerPubRaw32) <= 0
+        val k1 = if (firstIsLocal) localPubRaw32 else peerPubRaw32
+        val k2 = if (firstIsLocal) peerPubRaw32 else localPubRaw32
+        val tag = "ec0-identity-safety-number-v1".encodeToByteArray()
+        val preimage = ByteArray(tag.size + 32 + 32)
+        tag.copyInto(preimage, 0)
+        k1.copyInto(preimage, tag.size)
+        k2.copyInto(preimage, tag.size + 32)
+        val digest = Sha256.digest(preimage)
+        val groups = (0 until 4).map { idx ->
+            val base = idx * 4
+            val v = ((digest[base].toInt() and 0x7f) shl 24) or
+                ((digest[base + 1].toInt() and 0xff) shl 16) or
+                ((digest[base + 2].toInt() and 0xff) shl 8) or
+                (digest[base + 3].toInt() and 0xff)
+            (v % 10_000).toString().padStart(4, '0')
+        }
+        return groups.joinToString(" · ")
+    }
+
     private fun compareUnsignedLex(a: ByteArray, b: ByteArray): Int {
         for (i in a.indices) {
             val ai = a[i].toInt() and 0xff

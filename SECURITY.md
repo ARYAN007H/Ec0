@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to `main` and shipped in the latest tagged release for Linux (`.deb`, `.rpm`, AppImage, Flatpak), Android (`direct` and `play` flavors), and the `ec0-relay` binary/container.
+Security fixes are applied to `main` and shipped in the latest tagged release for Linux (`.deb`, `.rpm`, AppImage), Android (`direct` and `play` flavors), and the `ec0-relay` / `ec0-mcp` / `ec0d` static binaries.
 
 ## Cryptographic Design & Threat Model
 

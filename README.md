@@ -35,7 +35,7 @@ Open-source **Android ↔ Linux** Continuity suite built with **Kotlin Multiplat
 - **Continuity Camera, Capture & Audio**: Phone camera exposed as a Linux webcam (`v4l2loopback`) with PipeWire virtual microphone, remote photo / document scan / sketch capture, instant screenshot previews, and two-way audio routing.
 - **Notifications, Calls, SMS & Handoff**: Notification mirroring with inline reply, incoming/active call HUD, SMS thread sync, Focus/DND sync, browser tab & media timestamp handoff, and loopback WebDAV phone drive mounting (`~/Ec0-Phone`).
 - **Off-LAN Blind Relay & Direct Transfers**: Resumable SHA-256 verified file transfers over LAN, USB-C `adb forward`, Wi-Fi Direct, or a self-hosted `ec0-relay` server that forwards only encrypted frames.
-- **Simple Mode + Power Mode & Rust AI Agent (MCP) Server**: Clean, jargon-free Everyday UI by default with one-key (`Ctrl+Shift+P`) Power Mode unlocking crypto inspection, codec tuning, Blind Relay, and **`ec0-mcp`** — a static Rust Model Context Protocol server exposing 25 tools over an authenticated loopback bridge with 3-tier permissions (`Read-Only`, `Standard`, `Full Control`).
+- **Simple Mode + Power Mode & Rust AI Agent (MCP) Server**: Clean, jargon-free Everyday UI by default with one-key (`Ctrl+Shift+P`) Power Mode unlocking crypto inspection, codec tuning, Blind Relay, and **`ec0-mcp`** — a static Rust Model Context Protocol server exposing 30 tools over an authenticated loopback bridge with 3-tier permissions (`Read-Only`, `Standard`, `Full Control`).
 
 ## Repository Layout
 

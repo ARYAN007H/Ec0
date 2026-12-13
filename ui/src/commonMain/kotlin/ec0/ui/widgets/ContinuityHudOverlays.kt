@@ -278,6 +278,7 @@ fun FloatingOtpSnifferPill(
 @Composable
 fun PendingCaptureStatusPill(
     mode: String,
+    onCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val label = when (mode.lowercase()) {
@@ -295,7 +296,7 @@ fun PendingCaptureStatusPill(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
@@ -316,6 +317,17 @@ fun PendingCaptureStatusPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Cancel capture request",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
     }
 }

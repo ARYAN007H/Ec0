@@ -1,18 +1,18 @@
 [Unit]
-Description=ec0 Native Rust Continuity Background Daemon (Loopback WebDAV + Unix IPC + MCP Agent Bridge)
+Description=ec0 Continuity Background Daemon (Ec0HeadlessDaemon + Loopback WebDAV + MCP Bridge)
 Documentation=https://aryan007h.github.io/Ec0/
 After=network-online.target graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/ec0d --daemon --agent-tier standard
+ExecStart=/opt/ec0/bin/ec0 --daemon
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
 PrivateTmp=yes
 RestrictNamespaces=yes
-MemoryHigh=32M
-MemoryMax=64M
+MemoryHigh=384M
+MemoryMax=512M
 
 [Install]
 WantedBy=default.target

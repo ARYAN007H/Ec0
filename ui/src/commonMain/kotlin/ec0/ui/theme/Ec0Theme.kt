@@ -31,20 +31,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// ---- Motion: expressive springs (bouncy for entrances, snappy for taps) ----
+// ---- Motion: calm, crisp springs + reduced-motion CompositionLocal ----
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
 object Ec0Motion {
-    fun <T> bouncy() = spring<T>(dampingRatio = 0.58f, stiffness = Spring.StiffnessMediumLow)
-    fun <T> snappy() = spring<T>(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
-    fun <T> gentle() = spring<T>(dampingRatio = 0.92f, stiffness = Spring.StiffnessLow)
+    fun <T> bouncy() = spring<T>(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+    fun <T> snappy() = spring<T>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium)
+    fun <T> gentle() = spring<T>(dampingRatio = 0.94f, stiffness = Spring.StiffnessLow)
 }
 
-// ---- Shapes: crisp architectural drafting geometry (Blueprint / Daylight) ----
+// ---- Shapes: crisp architectural drafting geometry with true capsule pills ----
 object Ec0Shapes {
     val hero = RoundedCornerShape(10.dp)
     val card = RoundedCornerShape(8.dp)
     val tile = RoundedCornerShape(6.dp)
     val chip = RoundedCornerShape(4.dp)
-    val pill = RoundedCornerShape(6.dp)
+    val pill = RoundedCornerShape(50)
 }
 
 // ---- Expressive Typography: crisp display scale, generous weight contrast, tabular figures ----
@@ -55,6 +57,7 @@ val Ec0Typography: Typography = Typography(
         fontSize = 34.sp,
         lineHeight = 40.sp,
         letterSpacing = (-0.5).sp,
+        fontFeatureSettings = "tnum",
     ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -62,6 +65,7 @@ val Ec0Typography: Typography = Typography(
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.3).sp,
+        fontFeatureSettings = "tnum",
     ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -69,6 +73,7 @@ val Ec0Typography: Typography = Typography(
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum",
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -76,6 +81,7 @@ val Ec0Typography: Typography = Typography(
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.15).sp,
+        fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -83,6 +89,7 @@ val Ec0Typography: Typography = Typography(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -90,24 +97,28 @@ val Ec0Typography: Typography = Typography(
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.05.sp,
+        fontFeatureSettings = "tnum",
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 16.sp,
+        lineHeight = 23.sp,
+        fontFeatureSettings = "tnum",
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
+        fontFeatureSettings = "tnum",
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 17.sp,
+        fontFeatureSettings = "tnum",
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -265,7 +276,7 @@ private val DaylightLight = lightScheme(
     tertiary = Color(0xFFB84A2D), onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFF5DDD4), onTertiaryContainer = Color(0xFF5A1D0D),
     surface = Color(0xFFF3EEE2), onSurface = Color(0xFF172E22), onSurfaceVariant = Color(0xFF4A6457),
-    outline = Color(0xFF8FA296), outlineVariant = Color(0xFFD5CEBD),
+    outline = Color(0xFF5E7568), outlineVariant = Color(0xFFD5CEBD),
     containerLowest = Color(0xFFFAF6EC), containerLow = Color(0xFFF7F2E7),
     container = Color(0xFFEEE7D7), containerHigh = Color(0xFFE6DEC9), containerHighest = Color(0xFFDDD4BC),
 )
@@ -292,7 +303,7 @@ private val StudioLight = lightScheme(
     tertiary = Color(0xFF2563EB), onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFDBEAFE), onTertiaryContainer = Color(0xFF1E3A8A),
     surface = Color(0xFFFFFFFF), onSurface = Color(0xFF09090B), onSurfaceVariant = Color(0xFF52525B),
-    outline = Color(0xFFA1A1AA), outlineVariant = Color(0xFFE4E4E7),
+    outline = Color(0xFF71717A), outlineVariant = Color(0xFFE4E4E7),
     containerLowest = Color(0xFFFFFFFF), containerLow = Color(0xFFFAFAFB),
     container = Color(0xFFF4F4F6), containerHigh = Color(0xFFECEEF1), containerHighest = Color(0xFFE4E4E7),
 )
@@ -414,24 +425,30 @@ private val Ec0ShapeScale = Shapes(
     extraLarge = Ec0Shapes.hero,
 )
 
+fun resolveEc0ColorScheme(dark: Boolean, seed: Ec0Seed = Ec0Seed.STUDIO): ColorScheme = when (seed) {
+    Ec0Seed.ARCHITECTURAL -> if (dark) BlueprintDark else DaylightLight
+    Ec0Seed.STUDIO -> if (dark) StudioDark else StudioLight
+    Ec0Seed.AMBER -> if (dark) AmberDark else AmberLight
+    Ec0Seed.VIOLET -> if (dark) VioletDark else VioletLight
+    Ec0Seed.TEAL -> if (dark) TealDark else TealLight
+    Ec0Seed.COBALT -> if (dark) CobaltDark else CobaltLight
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun Ec0Theme(
     dark: Boolean,
     seed: Ec0Seed = Ec0Seed.STUDIO,
     dynamicColorScheme: ColorScheme? = null,
+    reducedMotion: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val scheme = dynamicColorScheme ?: when (seed) {
-        Ec0Seed.ARCHITECTURAL -> if (dark) BlueprintDark else DaylightLight
-        Ec0Seed.STUDIO -> if (dark) StudioDark else StudioLight
-        Ec0Seed.AMBER -> if (dark) AmberDark else AmberLight
-        Ec0Seed.VIOLET -> if (dark) VioletDark else VioletLight
-        Ec0Seed.TEAL -> if (dark) TealDark else TealLight
-        Ec0Seed.COBALT -> if (dark) CobaltDark else CobaltLight
-    }
+    val scheme = dynamicColorScheme ?: resolveEc0ColorScheme(dark = dark, seed = seed)
     val extended = semanticColorsFor(dark = dark, scheme = scheme)
-    CompositionLocalProvider(LocalEc0Colors provides extended) {
+    CompositionLocalProvider(
+        LocalEc0Colors provides extended,
+        LocalReducedMotion provides reducedMotion,
+    ) {
         MaterialExpressiveTheme(
             colorScheme = scheme,
             motionScheme = MotionScheme.expressive(),

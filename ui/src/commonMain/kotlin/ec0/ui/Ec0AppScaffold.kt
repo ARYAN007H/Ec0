@@ -13,6 +13,9 @@ package ec0.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -83,6 +86,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -101,6 +107,7 @@ import ec0.ui.theme.Ec0Motion
 import ec0.ui.theme.Ec0Seed
 import ec0.ui.theme.Ec0Shapes
 import ec0.ui.theme.Ec0Theme
+import ec0.ui.theme.LocalReducedMotion
 import ec0.ui.theme.ec0Colors
 import ec0.ui.widgets.ClipboardArrivalToast
 import ec0.ui.widgets.CommandPaletteOverlay
@@ -145,6 +152,7 @@ fun Ec0App(
     val statusBanner by bridge.statusBanner.collectAsState()
     val embeddedMirrorFrame by bridge.embeddedMirrorFrame.collectAsState()
     val embeddedMirrorActive by bridge.embeddedMirrorActive.collectAsState()
+    val mirrorPoppedOut by bridge.mirrorPoppedOut.collectAsState()
     val mirrorRunning by bridge.mirrorRunning.collectAsState()
     val activeCalls by bridge.activeCalls.collectAsState()
     val callAudioOnPc by bridge.callAudioOnPc.collectAsState()
@@ -158,7 +166,8 @@ fun Ec0App(
     var onboardingDismissed by remember { mutableStateOf(false) }
     var paletteOpen by remember { mutableStateOf(false) }
 
-    // Global transient status toast visible across ALL sections (auto-dismisses after 4.5s)
+    // Global transient status toast visible across ALL sections (auto-dismisses after 4.5s
+    // and clears backing StateFlow so stale notices never replay on Activity/window resume).
     var visibleStatusToast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(statusBanner) {
         val msg = statusBanner?.takeIf { it.isNotBlank() }
@@ -167,6 +176,7 @@ fun Ec0App(
             delay(4_500L)
             if (visibleStatusToast == msg) {
                 visibleStatusToast = null
+                bridge.clearStatusBanner()
             }
         }
     }
@@ -384,10 +394,14 @@ fun Ec0App(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .then(if (compact) Modifier.statusBarsPadding() else Modifier)
-                        .padding(top = 14.dp, start = 16.dp, end = 16.dp),
+                        .padding(top = 14.dp, start = 16.dp, end = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     pendingCaptureMode?.let { mode ->
-                        PendingCaptureStatusPill(mode = mode)
+                        PendingCaptureStatusPill(
+                            mode = mode,
+                            onCancel = bridge::cancelPhoneCapture,
+                        )
                     }
                 }
 
@@ -427,7 +441,8 @@ fun Ec0App(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .then(if (compact) Modifier.statusBarsPadding() else Modifier)
-                        .padding(top = 16.dp, end = 16.dp, start = 16.dp),
+                        .padding(top = 16.dp, end = 16.dp, start = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     pendingOtpUi?.let { otp ->
                         FloatingOtpSnifferPill(
@@ -493,7 +508,8 @@ fun Ec0App(
                             start = 20.dp,
                             end = 20.dp,
                             bottom = if (compact) 88.dp else 20.dp,
-                        ),
+                        )
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     visibleStatusToast?.let { msg ->
                         Surface(
@@ -524,14 +540,17 @@ fun Ec0App(
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 IconButton(
-                                    onClick = { visibleStatusToast = null },
-                                    modifier = Modifier.size(26.dp),
+                                    onClick = {
+                                        visibleStatusToast = null
+                                        bridge.clearStatusBanner()
+                                    },
+                                    modifier = Modifier.size(if (compact) 44.dp else 32.dp),
                                 ) {
                                     Icon(
                                         Icons.Filled.Close,
                                         contentDescription = "Dismiss",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -550,7 +569,8 @@ fun Ec0App(
                             start = 20.dp,
                             end = 20.dp,
                             bottom = if (compact) 88.dp else 20.dp,
-                        ),
+                        )
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     clipboardToast?.let { toast ->
                         ClipboardArrivalToast(
@@ -561,8 +581,8 @@ fun Ec0App(
                     }
                 }
 
-                // Embedded Zero-ADB interactive Mirror Viewport
-                if (embeddedMirrorActive || embeddedMirrorFrame != null) {
+                // Embedded Zero-ADB interactive Mirror Viewport (docked unless popped out into standalone Window)
+                if ((embeddedMirrorActive || embeddedMirrorFrame != null) && !mirrorPoppedOut) {
                     MirrorViewportOverlay(
                         bridge = bridge,
                         onStop = bridge::stopScreenMirror,
@@ -809,16 +829,17 @@ private fun SectionContent(
     pickFile: (onPicked: (Any?) -> Unit) -> Unit,
     compact: Boolean,
 ) {
+    val reducedMotion = LocalReducedMotion.current
     AnimatedContent(
         targetState = section,
         transitionSpec = {
-            val forward = targetState.ordinal >= initialState.ordinal
-            val slideSpec = Ec0Motion.snappy<IntOffset>()
-            val fadeSpec = Ec0Motion.snappy<Float>()
-            (slideInHorizontally(slideSpec) { if (forward) it / 8 else -it / 8 } + fadeIn(fadeSpec))
-                .togetherWith(
-                    slideOutHorizontally(slideSpec) { if (forward) -it / 8 else it / 8 } + fadeOut(fadeSpec),
-                )
+            if (reducedMotion) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                // Non-overlapping fade-out then fade-in prevents double-exposure ghosting on tab switches.
+                fadeIn(animationSpec = tween(durationMillis = 120, delayMillis = 60))
+                    .togetherWith(fadeOut(animationSpec = tween(durationMillis = 60)))
+            }
         },
         label = "section",
     ) { s ->

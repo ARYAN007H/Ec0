@@ -231,11 +231,19 @@ internal fun ContinuityHubController.broadcastPresenceBeaconsImpl() {
 
 internal fun ContinuityHubController.broadcastPresenceBeaconToImpl(deviceId: String) {
     val session = node.activeSessionFor(deviceId) ?: return
+    val battery = ec0.core.engine.linux.LinuxEnvironmentProbe.readLinuxBatteryState()
+    val caps = _linuxCapabilities.value
+    val inputReady = caps.uinputWritable ||
+        (caps.hasYdotool && ec0.core.engine.linux.LinuxEnvironmentProbe.isYdotoolDaemonReady()) ||
+        (caps.displayServer == ec0.core.engine.linux.LinuxDisplayServer.X11 && caps.hasXdotool)
     val beacon = PresenceBeaconInfo(
-        batteryPct = 100,
-        isCharging = true,
+        batteryPct = battery?.first ?: -1,
+        isCharging = battery?.second ?: false,
         screenOn = true,
-        capabilities = desktopBeaconCapabilities(mediaControlSupported = hasMprisMediaSupportImpl()),
+        capabilities = desktopBeaconCapabilities(
+            mediaControlSupported = hasMprisMediaSupportImpl(),
+            inputInjectionReady = inputReady,
+        ),
     )
     runCatching { node.presenceService.broadcastBeacon(beacon, session) }
 }

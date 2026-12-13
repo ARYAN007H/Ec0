@@ -186,6 +186,9 @@ interface UiBridge {
     /** Transient status/honest-error strip (mirror failures, scan results, …). */
     val statusBanner: StateFlow<String?> get() = MutableStateFlow(null)
 
+    /** Clears the transient status banner once dismissed or auto-expired so it never replays on remount. */
+    fun clearStatusBanner() {}
+
     /** Screen mirror running? */
     val mirrorRunning: StateFlow<Boolean> get() = MutableStateFlow(false)
 
@@ -241,6 +244,7 @@ interface UiBridge {
     fun lockRemoteWorkstation() {}
     fun toggleUsbTunnel() {}
     fun openRemoteHandoff() {}
+    fun dismissRemoteHandoff() {}
     fun sendHandoffUrl(url: String) {}
     fun installDesktopIntegration() {}
     fun setupV4l2Loopback() {}
@@ -312,6 +316,7 @@ interface UiBridge {
 
     /** Feature #2: Insert from Phone (photo / document_scan / sketch). */
     fun requestPhoneCapture(mode: String) {}
+    fun cancelPhoneCapture() {}
 
     /** Feature #3: Loopback authenticated WebDAV mount URL (null if unmounted). */
     val webDavMountUrl: StateFlow<String?> get() = MutableStateFlow(null)
@@ -385,8 +390,20 @@ interface UiBridge {
     /** Saves the current embedded mirror frame as a JPEG screenshot in Downloads. */
     fun saveMirrorScreenshot() {}
 
-    /** Re-launches the active Zero-ADB mirror stream in an external ffplay window. */
+    /** True when the live Zero-ADB mirror viewport is popped out into a dedicated desktop window. */
+    val mirrorPoppedOut: StateFlow<Boolean> get() = MutableStateFlow(false)
+
+    /** Toggles the native interactive pop-out mirror window without restarting MediaProjection. */
+    fun setMirrorPoppedOut(poppedOut: Boolean) {}
+
+    /** Pops the active Zero-ADB mirror stream out into a dedicated interactive window. */
     fun popOutMirrorWindow() {}
+
+    /** True when a USB or Wireless ADB device is connected (required for per-app virtual display streaming). */
+    val adbReadyForAppStreaming: StateFlow<Boolean> get() = MutableStateFlow(false)
+
+    /** True when the paired phone advertises Wi-Fi Direct Turbo support. */
+    val peerSupportsWifiDirect: StateFlow<Boolean> get() = MutableStateFlow(false)
 
     /** Monotonic trigger incremented when tray or `--command-palette` requests the Quick Command Palette. */
     val commandPaletteTrigger: StateFlow<Long> get() = MutableStateFlow(0L)

@@ -123,11 +123,16 @@ import kotlinx.serialization.json.buildJsonObject
  * Pure mapping (same-commit tested): the desktop's honest beacon capability set —
  * what THIS machine genuinely offers a paired phone.
  */
-fun desktopBeaconCapabilities(mediaControlSupported: Boolean): Set<EngineCapability> = buildSet {
+fun desktopBeaconCapabilities(
+    mediaControlSupported: Boolean,
+    inputInjectionReady: Boolean = true,
+): Set<EngineCapability> = buildSet {
     add(EngineCapability.FILE)
     add(EngineCapability.CLIPBOARD)
     add(EngineCapability.NOTIFICATION)
-    add(EngineCapability.INPUT)
+    if (inputInjectionReady) {
+        add(EngineCapability.INPUT)
+    }
     add(EngineCapability.AUDIO_HANDOFF)
     add(EngineCapability.CAPTURE)
     add(EngineCapability.SIDECAR)
@@ -309,8 +314,16 @@ class ContinuityHubController(
         onHandoffChanged = { cmd ->
             val entering = cmd.action == CursorHandoffCommand.ACTION_ENTER
             universalControlInputOverlay.setActive(entering)
+            val localEdge = node.universalControlService.configuredEdge.value.wireName
             _statusBanner.value = if (entering) {
-                "Universal Control active on paired phone (entered ${cmd.edge.wireName} edge · Esc to return)"
+                val activePeerId = node.universalControlService.activeRemotePeerId.value?.lowercase()
+                val peerCaps = activePeerId?.let { node.peerPresence.value[it]?.capabilities }
+                val missingInputHint = if (peerCaps != null && EngineCapability.INPUT !in peerCaps) {
+                    " · Enable ec0 Accessibility Service on phone for cursor overlay"
+                } else {
+                    ""
+                }
+                "Universal Control active · crossed $localEdge edge -> phone ${cmd.edge.wireName} edge (Esc to return)$missingInputHint"
             } else {
                 "Cursor returned to local desktop"
             }
@@ -385,6 +398,10 @@ class ContinuityHubController(
         _statusBanner.value = message
     }
 
+    fun clearStatusBanner() {
+        _statusBanner.value = ""
+    }
+
     internal val _autoSyncClipboard = MutableStateFlow(true)
     val autoSyncClipboard: StateFlow<Boolean> = _autoSyncClipboard.asStateFlow()
 
@@ -413,6 +430,13 @@ class ContinuityHubController(
 
     internal val _embeddedMirrorActive = MutableStateFlow(false)
     val embeddedMirrorActive: StateFlow<Boolean> = _embeddedMirrorActive.asStateFlow()
+
+    internal val _mirrorPoppedOut = MutableStateFlow(false)
+    val mirrorPoppedOut: StateFlow<Boolean> = _mirrorPoppedOut.asStateFlow()
+
+    fun setMirrorPoppedOut(poppedOut: Boolean) {
+        _mirrorPoppedOut.value = poppedOut && (_embeddedMirrorActive.value || _embeddedMirrorFrame.value != null)
+    }
 
     internal val embeddedMirrorGeneration = AtomicLong(0L)
 
@@ -498,6 +522,16 @@ class ContinuityHubController(
         node.universalControlService.onRemoteCursorHandoffHandler = { cmd ->
             if (cmd.action == CursorHandoffCommand.ACTION_LEAVE) {
                 screenEdgeWatcher.onRemoteReturnedToLocal(cmd)
+            }
+        }
+        node.sidecarDisplayService.onSidecarErrorHandler = { detail ->
+            _statusBanner.value = detail
+        }
+        node.continuityCaptureService.onCaptureCancelledHandler = { _, reason ->
+            _statusBanner.value = when (reason) {
+                "timeout" -> "Continuity Capture timed out after 90s"
+                "cancelled_on_phone" -> "Continuity Capture cancelled on phone"
+                else -> "Continuity Capture cancelled"
             }
         }
         var lastSidecarTouchPx: Pair<Int, Int>? = null
@@ -636,8 +670,13 @@ class ContinuityHubController(
         scope.launch(Dispatchers.IO) {
             val activity = node.remoteHandoffActivity.value ?: return@launch
             val opened = node.handoffAndProximityService.openActiveRemoteHandoffLocally()
+            node.handoffAndProximityService.clearRemoteHandoff()
             _statusBanner.value = if (opened) "Opened handoff link: ${activity.url}" else "Validated link ready: ${activity.url}"
         }
+    }
+
+    fun dismissRemoteHandoff() {
+        node.handoffAndProximityService.clearRemoteHandoff()
     }
 
     fun sendUrlHandoffToPhone(rawUrl: String, title: String = "Desktop Tab") {
@@ -655,7 +694,12 @@ class ContinuityHubController(
                 node.handoffAndProximityService.sendHandoffOpen(url = trimmed, title = title, session = session)
                 _statusBanner.value = "Sent link to paired device: $trimmed"
             } catch (e: Exception) {
-                _statusBanner.value = "Rejected unsafe link: ${e.message}"
+                val rawErr = e.message?.trim().orEmpty()
+                _statusBanner.value = if (rawErr.startsWith("Rejected unsafe", ignoreCase = true)) {
+                    rawErr
+                } else {
+                    "Rejected unsafe link: $rawErr"
+                }
             }
         }
     }
@@ -1112,6 +1156,7 @@ class ContinuityHubController(
     fun togglePhoneAudioSink() = togglePhoneAudioSinkImpl()
     fun toggleCallAudioHandoff() = toggleCallAudioHandoffImpl()
     fun requestPhoneCapture(mode: String, autoPaste: Boolean = false) = requestPhoneCaptureImpl(mode, autoPaste)
+    fun cancelPhoneCapture() = cancelPhoneCaptureImpl()
     fun toggleSidecarDisplay(width: Int = 1920, height: Int = 1080, fps: Int = 60) = toggleSidecarDisplayImpl(width, height, fps)
     fun requestSmsSync() = requestSmsSyncImpl()
     fun sendSmsMessage(address: String, body: String): Boolean = sendSmsMessageImpl(address, body)

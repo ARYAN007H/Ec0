@@ -318,12 +318,20 @@ class HandoffAndProximityService(
         )
     }
 
+    fun clearRemoteHandoff() {
+        _remoteHandoffActivity.value = null
+    }
+
     fun openActiveRemoteHandoffLocally(): Boolean {
         val activity = _remoteHandoffActivity.value ?: return false
         val argv = buildXdgOpenCommand(activity.url)
-        return runCatching {
+        val ok = runCatching {
             launcher.runBlockingCommand(argv, timeoutMs = 3_000L).exitCode == 0
         }.getOrDefault(false)
+        if (ok) {
+            _remoteHandoffActivity.value = null
+        }
+        return ok
     }
 
     fun triggerFindMyPhoneRing(

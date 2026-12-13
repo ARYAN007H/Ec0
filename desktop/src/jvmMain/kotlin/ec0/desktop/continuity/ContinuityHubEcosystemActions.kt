@@ -162,7 +162,15 @@ internal fun ContinuityHubController.requestPhoneCaptureImpl(mode: String, autoP
             session = session,
         )
         _statusBanner.value = "Requested $mode from paired phone (${req.requestId.take(6)})"
+        scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(ec0.core.engine.services.ContinuityCaptureService.REQUEST_TTL_MS + 500L)
+            node.continuityCaptureService.expirePendingIfTimedOut()
+        }
     }
+}
+
+internal fun ContinuityHubController.cancelPhoneCaptureImpl() {
+    node.continuityCaptureService.cancelActivePendingCapture(reason = "cancelled_by_desktop")
 }
 
 internal fun ContinuityHubController.resolveRoutedLocalIpForPeer(peerIp: String?): String {

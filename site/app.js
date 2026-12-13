@@ -265,11 +265,11 @@
     },
     power: {
       heading: "Every wire, key, decoder, and AI agent exposed on demand.",
-      lead: "Press Ctrl+Shift+P anywhere to unlock Power Mode: inspect ML-KEM-768 Safety Numbers, tune Wayland RemoteDesktop Portal vs uinput, pick hardware video decode backends, manage 0-RTT tickets, and configure the 25-tool Rust MCP server.",
+      lead: "Press Ctrl+Shift+P anywhere to unlock Power Mode: inspect ML-KEM-768 Safety Numbers, tune Wayland RemoteDesktop Portal vs uinput, pick hardware video decode backends, manage 0-RTT tickets, and configure the 30-tool Rust MCP server.",
       bullets: [
         "<strong>01. Post-Quantum Vault</strong> — Inspect live ML-KEM-768 + X25519 cipher suite, 16-digit Safety Number, and 30-minute key ratchet epoch.",
         "<strong>02. Input &amp; Decode Diagnostics</strong> — Verify Wayland RemoteDesktop Portal, uinput ACLs, VA-API / NVDEC probe results, and RTT.",
-        "<strong>03. Headless Rust ec0d + systemd</strong> — Keep loopback WebDAV, clipboard state, and AI Agent IPC running at ~5 MB RAM with GUI closed.",
+        "<strong>03. Headless systemd Daemon</strong> — Run <code>ec0 --daemon</code> for full background Android continuity, WebDAV, and AI Agent IPC with GUI closed (or standalone ~5 MB Rust <code>ec0d</code> for local loopback state).",
         "<strong>04. Granular MCP Tiers</strong> — Toggle Read-Only, Standard, or Full-Control permissions for Claude, Cursor, Windsurf, and Codex.",
       ],
       plateLabel: "ELEVATION · POWER INSPECTOR",
@@ -279,7 +279,7 @@
         ["Transport Lanes", "0-RTT Resume · Priority Multiplexer"],
         ["Wayland Input", "org.freedesktop.portal.RemoteDesktop"],
         ["HW Video Probe", "/dev/dri/renderD* · NVDEC · Vulkan"],
-        ["Agent Bridge", "127.0.0.1 · 0600 Bearer · 25 Tools"],
+        ["Agent Bridge", "127.0.0.1 · 0600 Bearer · 30 Tools"],
         ["Systemd Unit", "systemctl --user enable --now ec0d"],
       ],
     },
@@ -353,19 +353,19 @@ Derive early_key + fresh session  ══════ Active in ~15 ms (zero repl
 [Lane 2: BULK_FILE]       64 KiB file stream chunks  ──▶ Yields cleanly`,
     },
     agent: {
-      tag: "STAGE 04 · HEADLESS EC0D & RUST MCP",
-      title: "Always-on 5 MB Rust daemon backing 25 MCP tools.",
-      copy: "ec0d runs quietly under systemd --user, serving authenticated loopback WebDAV and the JSON Agent Bridge (~/.config/ec0/agent-bridge.json, mode 0600). Claude Desktop, Cursor, Windsurf, or Codex connect via ec0-mcp over stdio.",
+      tag: "STAGE 04 · HEADLESS DAEMON & RUST MCP",
+      title: "Always-on headless daemon backing 30 MCP tools.",
+      copy: "The systemd unit runs ec0 --daemon (full headless Android continuity, WebDAV, and authenticated loopback Agent Bridge at ~/.config/ec0/agent-bridge.json, mode 0600), while standalone ec0d provides a ~5 MB local loopback helper. Claude Desktop, Cursor, Windsurf, or Codex connect via ec0-mcp over stdio.",
       diagram: `AI Agent (Claude / Cursor / Codex)
         │  JSON-RPC 2.0 (stdio)
         ▼
    ec0-mcp (Rust static binary)
         │  127.0.0.1 + 256-bit Bearer (0600)
         ▼
-   ec0d Daemon (~5 MB RAM) or ec0 Desktop GUI
+   ec0 --daemon (or ec0 Desktop GUI)
         │  ML-KEM-768 + X25519 Encrypted Tunnel
         ▼
-   Android Phone + Tablet (25 tools · 3 permission tiers)`,
+   Android Phone + Tablet (30 tools · 3 permission tiers)`,
     },
   };
 
@@ -416,13 +416,13 @@ chmod +x ec0-*.AppImage
     android: {
       label: "MOBILE · ANDROID 9+ DIRECT APK",
       code: `# Download signed APK from GitHub Releases (no Google Play required)
-gh release download --repo ARYAN007H/Ec0 --pattern '*direct-release*.apk'
-adb install ec0-direct-release.apk`,
+gh release download --repo ARYAN007H/Ec0 --pattern '*direct*.apk'
+adb install ec0-android-direct.apk`,
     },
     daemon: {
-      label: "HEADLESS · RUST EC0D SYSTEMD USER UNIT",
-      code: `mkdir -p ~/.local/bin ~/.config/systemd/user
-cp ec0d ~/.local/bin/ec0d && chmod +x ~/.local/bin/ec0d
+      label: "HEADLESS · SYSTEMD USER DAEMON (EC0 --DAEMON)",
+      code: `# After installing the ec0 .deb or .rpm package (/opt/ec0/bin/ec0):
+mkdir -p ~/.config/systemd/user
 cp packaging/systemd/ec0d.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now ec0d.service`,
@@ -430,7 +430,7 @@ systemctl --user enable --now ec0d.service`,
     mcp: {
       label: "AI AGENTS · RUST EC0-MCP ONE-COMMAND INSTALL",
       code: `bash packaging/mcp/install-mcp.sh --client claude
-# Or generate config for Cursor / Windsurf / Codex / Claude Code:
+# Bundled at /opt/ec0/bin/ec0-mcp (.deb/.rpm) or ./ec0-*.AppImage --mcp
 ec0-mcp --print-config cursor`,
     },
   };

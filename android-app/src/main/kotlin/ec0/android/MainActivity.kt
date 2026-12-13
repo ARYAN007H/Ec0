@@ -250,11 +250,10 @@ class MainActivity : ComponentActivity() {
                 ) {
                     ContinuityCaptureSheet(
                         request = incomingCapture!!,
-                        onDeliver = { result ->
-                            val ok = Ec0CompanionService.deliverCaptureResult(result)
-                            if (!ok) Ec0CompanionService.dismissCaptureRequest()
+                        onDeliver = { result, onComplete ->
+                            Ec0CompanionService.deliverCaptureResultAsync(result, onComplete)
                         },
-                        onCancel = { Ec0CompanionService.dismissCaptureRequest() },
+                        onCancel = { Ec0CompanionService.cancelCaptureRequest() },
                     )
                 }
                 return@setContent
