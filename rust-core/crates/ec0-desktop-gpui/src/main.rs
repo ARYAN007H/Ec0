@@ -1185,7 +1185,7 @@ fn run_in_process_bench() {
     // 3. 64-Bit WebSocket Masked Framing over 64 MiB
     let t2 = Instant::now();
     for _ in 0..1024 {
-        let frame = ws_encode_frame(0x02, &payload, Some([0x37, 0xfa, 0x21, 0x3d]));
+        let frame = ws_encode_frame(0x02, true, Some([0x37, 0xfa, 0x21, 0x3d]), &payload);
         assert!(frame.len() > payload.len());
     }
     let ws_mbs = 64.0 / t2.elapsed().as_secs_f64();
