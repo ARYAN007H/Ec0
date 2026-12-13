@@ -69,12 +69,21 @@ jobs:
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml -p ec0-desktop-gpui
           GPUI_BIN="rust-core/target/release/ec0"
           ls -lh "$GPUI_BIN"
+          ldd "$GPUI_BIN"
           "$GPUI_BIN" --version
           "$GPUI_BIN" --help
           "$GPUI_BIN" --bench
-          mkdir -p native-handoff
+          mkdir -p native-handoff/lib
           cp "$GPUI_BIN" native-handoff/ec0
           chmod +x native-handoff/ec0
+          ldd "$GPUI_BIN" | awk '/=> \// {print $1, $3}' | while read -r soname libpath; do
+            case "$soname" in
+              libxkbcommon*.so*|libxcb-xkb.so*|libxcb-render.so*|libxcb-shape.so*|libxcb-xfixes.so*)
+                cp -L "$libpath" "native-handoff/lib/$soname"
+                ;;
+            esac
+          done
+          ls -lh native-handoff/lib/
 
       - name: Build Static musl Daemons (ec0d, ec0-relay & ec0-mcp)
         run: |
@@ -162,7 +171,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ec0-native-handoff
-          path: native-handoff/*
+          path: native-handoff/**
           retention-days: 1
 
       - name: Upload resolved Cargo.lock
@@ -223,15 +232,19 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           APPDIR="$RUNNER_TEMP/ec0.AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
           cp native-handoff/ec0 "$APPDIR/usr/bin/ec0"
           cp native-handoff/ec0d "$APPDIR/usr/bin/ec0d"
           cp native-handoff/ec0-mcp "$APPDIR/usr/bin/ec0-mcp"
           cp native-handoff/ec0-relay "$APPDIR/usr/bin/ec0-relay"
+          if [ -d native-handoff/lib ]; then
+            cp -a native-handoff/lib/. "$APPDIR/usr/lib/"
+          fi
           chmod +x "$APPDIR/usr/bin/ec0" "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp" "$APPDIR/usr/bin/ec0-relay"
-          "$APPDIR/usr/bin/ec0" --version
+          LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$APPDIR/usr/bin/ec0" --version
           "$APPDIR/usr/bin/ec0d" --version
           "$APPDIR/usr/bin/ec0-mcp" --version
+          "$APPDIR/usr/bin/ec0-relay" --version
           cp packaging/appimage/ec0.png "$APPDIR/ec0.png"
           cp packaging/appimage/ec0.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"
           cp packaging/appimage/AppRun "$APPDIR/AppRun"

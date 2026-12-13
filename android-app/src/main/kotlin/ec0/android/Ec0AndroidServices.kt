@@ -97,19 +97,32 @@ class Ec0UniversalControlAccessibilityService : AccessibilityService() {
     }
 }
 
-/** Zero-interruption Share Sheet & PROCESS_TEXT trampoline into the Rust engine. */
+/** Zero-interruption Share Sheet, PROCESS_TEXT, and App Shortcut trampoline into the Rust engine. */
 class Ec0QuickShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ec0CompanionService.ensureStarted(this)
-        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
-            ?: intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
-        if (!sharedText.isNullOrBlank()) {
-            CoroutineScope(Dispatchers.IO).launch {
-                if (sharedText.trim().startsWith("http://") || sharedText.trim().startsWith("https://")) {
-                    Ec0NativeBridge.dispatch(Ec0NativeBridge.cmdSendHandoffUrl(sharedText.trim()))
-                } else {
-                    Ec0NativeBridge.dispatch(Ec0NativeBridge.cmdPushClipboard(sharedText))
+        when (intent?.action) {
+            "ec0.android.action.QUICK_PUSH_CLIPBOARD" -> {
+                startService(Intent(this, Ec0CompanionService::class.java).setAction(Ec0CompanionService.ACTION_PUSH_CLIPBOARD))
+            }
+            "ec0.android.action.QUICK_LOCK_PC" -> {
+                startService(Intent(this, Ec0CompanionService::class.java).setAction(Ec0CompanionService.ACTION_LOCK_PC))
+            }
+            "ec0.android.action.QUICK_TOGGLE_FOCUS" -> {
+                startService(Intent(this, Ec0CompanionService::class.java).setAction(Ec0CompanionService.ACTION_TOGGLE_FOCUS))
+            }
+            else -> {
+                val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                if (!sharedText.isNullOrBlank()) {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        if (sharedText.trim().startsWith("http://") || sharedText.trim().startsWith("https://")) {
+                            Ec0NativeBridge.dispatch(Ec0NativeBridge.cmdSendHandoffUrl(sharedText.trim()))
+                        } else {
+                            Ec0NativeBridge.dispatch(Ec0NativeBridge.cmdPushClipboard(sharedText))
+                        }
+                    }
                 }
             }
         }

@@ -29,6 +29,15 @@ pub const DEFAULT_TCP_PORT: u16 = 53318;
 pub const DEFAULT_UDP_BEACON_PORT: u16 = 53317;
 pub const SENSITIVE_CLIPBOARD_TTL_MS: u64 = 30_000;
 pub const OTP_BANNER_TTL_MS: u64 = 60_000;
+pub const MAX_FILE_TRANSFER_BYTES: u64 = 256 * 1024 * 1024;
+
+struct PendingFile {
+    id: String,
+    filename: String,
+    total_bytes: u64,
+    expected_sha256: Option<String>,
+    buf: Vec<u8>,
+}
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
@@ -625,7 +634,7 @@ impl Ec0Runtime {
         let mut rekey_timer = tokio::time::interval(std::time::Duration::from_secs(1800));
         rekey_timer.tick().await; // skip immediate tick
 
-        let mut pending_file: Option<(String, String, u64, Vec<u8>)> = None;
+        let mut pending_file: Option<PendingFile> = None;
 
         loop {
             tokio::select! {
@@ -672,16 +681,28 @@ impl Ec0Runtime {
                             }
                         }
                         Ok((FRAME_BULK_CHUNK, bytes)) => {
-                            let completed =
-                                if let Some((_, _, expected_len, buf)) = pending_file.as_mut() {
-                                    buf.extend_from_slice(&bytes);
-                                    buf.len() as u64 >= *expected_len
-                                } else {
-                                    false
-                                };
+                            let overflowed = pending_file.as_ref().is_some_and(|pf| {
+                                pf.buf.len() as u64 + bytes.len() as u64 > MAX_FILE_TRANSFER_BYTES
+                            });
+                            if overflowed {
+                                pending_file = None;
+                                self.set_banner("Rejected oversized file transfer".to_string());
+                                continue;
+                            }
+                            let completed = if let Some(pf) = pending_file.as_mut() {
+                                pf.buf.extend_from_slice(&bytes);
+                                pf.buf.len() as u64 >= pf.total_bytes
+                            } else {
+                                false
+                            };
                             if completed {
-                                if let Some((id, filename, _, data)) = pending_file.take() {
-                                    self.finalize_received_file(&id, &filename, &data);
+                                if let Some(pf) = pending_file.take() {
+                                    self.finalize_received_file(
+                                        &pf.id,
+                                        &pf.filename,
+                                        &pf.buf,
+                                        pf.expected_sha256.as_deref(),
+                                    );
                                 }
                             }
                         }
@@ -701,7 +722,13 @@ impl Ec0Runtime {
         }
     }
 
-    fn finalize_received_file(&self, id: &str, filename: &str, data: &[u8]) {
+    fn finalize_received_file(
+        &self,
+        id: &str,
+        filename: &str,
+        data: &[u8],
+        expected_sha256: Option<&str>,
+    ) {
         let safe_name = Path::new(filename)
             .file_name()
             .and_then(|s| s.to_str())
@@ -712,9 +739,28 @@ impl Ec0Runtime {
         if !vfs_is_inside_root(&root_str, &target_str) {
             return;
         }
+        let digest = hex_encode(&sha256_digest(data));
+        if let Some(expected) = expected_sha256 {
+            if !expected.eq_ignore_ascii_case(&digest) {
+                if let Ok(mut st) = self.state.lock() {
+                    st.transfers.insert(
+                        0,
+                        TransferDto {
+                            id: id.to_string(),
+                            filename: safe_name.to_string(),
+                            bytes_done: data.len() as u64,
+                            total_bytes: data.len() as u64,
+                            sha256_verified: false,
+                            status: "SHA-256 mismatch (rejected)".to_string(),
+                        },
+                    );
+                    st.status_banner = format!("Rejected {safe_name}: SHA-256 mismatch");
+                }
+                return;
+            }
+        }
         let part = self.config.vfs_root.join(format!(".{safe_name}.ec0part"));
         if std::fs::write(&part, data).is_ok() {
-            let digest = hex_encode(&sha256_digest(data));
             if std::fs::rename(&part, &target).is_ok() {
                 if let Ok(mut st) = self.state.lock() {
                     st.transfers.insert(
@@ -738,11 +784,7 @@ impl Ec0Runtime {
         }
     }
 
-    fn handle_inbound_json(
-        &self,
-        v: &serde_json::Value,
-        pending_file: &mut Option<(String, String, u64, Vec<u8>)>,
-    ) {
+    fn handle_inbound_json(&self, v: &serde_json::Value, pending_file: &mut Option<PendingFile>) {
         let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
         match kind {
             "clipboard" => {
@@ -947,7 +989,26 @@ impl Ec0Runtime {
                     .unwrap_or("file.bin")
                     .to_string();
                 let total_bytes = v.get("total_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
-                *pending_file = Some((id, filename, total_bytes, Vec::with_capacity(total_bytes as usize)));
+                let expected_sha256 = v
+                    .get("sha256")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                if total_bytes > MAX_FILE_TRANSFER_BYTES {
+                    *pending_file = None;
+                    self.set_banner(format!("Rejected oversized file offer: {filename}"));
+                } else if total_bytes == 0 {
+                    *pending_file = None;
+                    self.finalize_received_file(&id, &filename, &[], expected_sha256.as_deref());
+                } else {
+                    let prealloc = total_bytes.min(1024 * 1024) as usize;
+                    *pending_file = Some(PendingFile {
+                        id,
+                        filename,
+                        total_bytes,
+                        expected_sha256,
+                        buf: Vec::with_capacity(prealloc),
+                    });
+                }
             }
             _ => {}
         }
@@ -1538,6 +1599,56 @@ mod tests {
         });
         assert!(!desktop.snapshot().connected);
         assert!(desktop.snapshot().paired_peers.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn file_transfer_rejects_sha256_mismatch_and_handles_zero_byte_offer() {
+        let base = std::env::temp_dir().join(format!("ec0-rt-sha-{}", now_ms()));
+        let rt = Ec0Runtime::start(RuntimeConfig {
+            data_dir: base.join("cfg"),
+            vfs_root: base.join("vfs"),
+            alias: "Verifier".to_string(),
+            platform: "linux-gpui".to_string(),
+            tcp_port: 0,
+            enable_udp_beacon: false,
+            enable_linux_services: false,
+            override_seed_hex: None,
+        })
+        .await
+        .expect("start runtime");
+
+        let mut pending = None;
+        rt.handle_inbound_json(
+            &serde_json::json!({
+                "kind": "file_offer",
+                "id": "bad-1",
+                "filename": "tampered.bin",
+                "total_bytes": 5,
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            }),
+            &mut pending,
+        );
+        let pf = pending.take().expect("pending file created");
+        rt.finalize_received_file(&pf.id, &pf.filename, b"hello", pf.expected_sha256.as_deref());
+        assert!(!base.join("vfs").join("tampered.bin").exists());
+        assert!(!rt.snapshot().transfers[0].sha256_verified);
+
+        let empty_digest = hex_encode(&sha256_digest(&[]));
+        rt.handle_inbound_json(
+            &serde_json::json!({
+                "kind": "file_offer",
+                "id": "empty-1",
+                "filename": "empty.txt",
+                "total_bytes": 0,
+                "sha256": empty_digest
+            }),
+            &mut pending,
+        );
+        assert!(pending.is_none());
+        assert!(base.join("vfs").join("empty.txt").exists());
+        assert!(rt.snapshot().transfers[0].sha256_verified);
 
         let _ = std::fs::remove_dir_all(&base);
     }

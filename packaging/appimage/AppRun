@@ -3,6 +3,7 @@
 # Single source of truth used by build.yml and release.yml when assembling ec0.AppImage.
 set -eu
 HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 case "${1:-}" in
   --daemon|--full-daemon)
