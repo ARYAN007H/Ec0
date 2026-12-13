@@ -103,72 +103,72 @@
   const FLOWS = {
     edge: {
       code: "DETAIL A · EDGE-DRAG & CONTROL",
-      metric: "60 Hz · 0-Copy",
-      title: "Drag a file past your monitor edge straight onto your phone.",
-      desc: "Universal Control fuses with AirDrop-style transfers: slide a dragged file against your configured screen edge and ec0 hands it over the encrypted lane directly to your paired phone, while Wayland RemoteDesktop Portal injects pointer and keyboard events cleanly.",
+      metric: "Opposite-Edge · 60 Hz",
+      title: "Glide across your monitor edge — and extend onto your phone.",
+      desc: "Push your cursor off the right edge of your Linux monitor and it enters naturally from the left edge of your phone (enforced via opposite-edge involution in Rust). Drag files across the barrier to send instantly, or turn your phone into a real extended Sidecar 2nd display.",
       rails: ["rail-linux-phone"],
       packets: ["pkt-phone"],
       nodes: ["linux", "phone"],
       specs: [
         ["Input sink", "Wayland RemoteDesktop Portal -> uinput -> xdotool"],
-        ["Edge trigger", "Configurable monitor barrier + file drop hook"],
+        ["Edge handoff", "Opposite-edge barrier involution + file drop hook"],
         ["Lane priority", "Control & realtime input preempt bulk file chunks"],
       ],
     },
     clipboard: {
       code: "DETAIL B · CLIPBOARD & 2FA FAN-OUT",
-      metric: "< 12 ms · 30s TTL",
+      metric: "30s Scrub · 60s OTP",
       title: "One copy fans out across phone and tablet — secrets scrub themselves.",
-      desc: "Clipboard updates broadcast concurrently to every linked device over AEAD-authenticated frames. Detected 2FA/OTP codes never enter long-term history and scrub automatically from desktop memory after 30 seconds.",
+      desc: "Clipboard updates broadcast concurrently to every linked device over cached-cipher Rust AEAD frames. Sensitive entries scrub automatically after 30 seconds, while detected 2FA/OTP banners offer 1-click Copy & Auto-Type for 60 seconds.",
       rails: ["rail-linux-phone", "rail-linux-tablet"],
       packets: ["pkt-phone", "pkt-tablet"],
       nodes: ["linux", "phone", "tablet"],
       specs: [
         ["Fan-out", "Concurrent delivery across all active sessions"],
-        ["2FA Hygiene", "Ephemeral 30s auto-scrub + instant Undo toast"],
+        ["2FA Hygiene", "30s sensitive auto-scrub · 60s OTP quick-paste"],
         ["Shelf cap", "20-item local ring with search and pinning"],
       ],
     },
     media: {
-      code: "DETAIL C · HARDWARE MIRROR & CAMERA",
-      metric: "VA-API / NVDEC · 60 FPS",
-      title: "GPU-decoded screen mirror and 1080p Continuity Camera.",
-      desc: "LinuxHardwareVideoDecoderProbe detects VA-API (/dev/dri/renderD*), NVIDIA NVDEC, or Vulkan acceleration automatically, passing hardware decode flags into ffmpeg and scrcpy with graceful software fallback.",
-      rails: ["rail-linux-phone"],
-      packets: ["pkt-phone"],
-      nodes: ["linux", "phone"],
+      code: "DETAIL C · HARDWARE MIRROR, SIDECAR & CAM",
+      metric: "VA-API / NVDEC · EXIF-Safe",
+      title: "GPU-decoded mirror, Sidecar 2nd screen, and 1080p Continuity Camera.",
+      desc: "LinuxHardwareVideoDecoderProbe selects VA-API (/dev/dri/renderD*), NVIDIA NVDEC, or Vulkan decode automatically, while Rust's segment-aware JPEG scanner handles camera frames with embedded EXIF thumbnails without truncation.",
+      rails: ["rail-linux-phone", "rail-linux-tablet"],
+      packets: ["pkt-phone", "pkt-tablet"],
+      nodes: ["linux", "phone", "tablet"],
       specs: [
         ["HW probe", "VA-API -> NVDEC -> Vulkan -> CPU fallback"],
-        ["Webcam sink", "v4l2loopback /dev/video10 (OBS, Meet, Zoom)"],
-        ["Zero-ADB", "Token-gated H.264 stream with touch return"],
+        ["Webcam sink", "v4l2loopback /dev/video10 + PipeWire virtual mic"],
+        ["Sidecar & Mirror", "Virtual 2nd display + zero-ADB H.264 touch stream"],
       ],
     },
     proximity: {
-      code: "DETAIL D · 0-RTT RESUME & BLE PROXIMITY",
-      metric: "~15 ms · 15s Grace",
-      title: "Instant Wi-Fi/cellular roaming and walk-away workstation lock.",
-      desc: "ChaCha20-Poly1305 single-use resumption tickets restore sessions in ~15 ms when switching networks or failing over to the blind relay. Rolling-median BLE RSSI hysteresis locks Linux via loginctl when you step away and reconnects on approach.",
+      code: "DETAIL D · FAIL-CLOSED 0-RTT & PROXIMITY",
+      metric: "Fail-Closed · 15s Grace",
+      title: "Single-use 0-RTT roaming and walk-away workstation lock.",
+      desc: "ChaCha20-Poly1305 single-use resumption tickets fail closed if the anti-replay cache saturates with unexpired entries (falling back to full 1-RTT ML-KEM-768 + X25519 instead of ever evicting an unexpired ticket). BLE RSSI hysteresis locks Linux via loginctl when you step away.",
       rails: ["rail-linux-phone", "rail-linux-relay", "rail-relay-phone"],
       packets: ["pkt-phone", "pkt-relay"],
       nodes: ["linux", "phone", "relay"],
       specs: [
-        ["0-RTT ticket", "ChaCha20-Poly1305 + anti-replay nonce window"],
+        ["0-RTT ticket", "ChaCha20-Poly1305 · fail-closed anti-replay cache"],
         ["RSSI filter", "Rolling median + EMA hysteresis (-68 / -82 dBm)"],
-        ["Off-LAN path", "Zero-knowledge blind relay with E2E encryption"],
+        ["Off-LAN path", "Zero-knowledge blind relay (ec0-relay, 689 KiB)"],
       ],
     },
     mcp: {
       code: "DETAIL E · RUST MCP AGENT CHANNEL",
-      metric: "25 Tools · 127.0.0.1",
+      metric: "30 Tools · 127.0.0.1",
       title: "Let Claude, Cursor, or Codex drive your phone through Rust.",
-      desc: "ec0-mcp is a static ~600 KB Rust stdio server speaking MCP JSON-RPC 2.0 to the authenticated loopback bridge hosted by ec0 desktop or the headless ec0d daemon (~5 MB RAM), gated by Read-Only, Standard, or Full-Control permission tiers.",
+      desc: "ec0-mcp is a static musl Rust stdio server speaking MCP JSON-RPC 2.0 to the authenticated loopback bridge hosted by ec0 desktop or headless ec0 --daemon (alongside the 0.97 MiB RSS standalone Rust ec0d helper), gated by Read-Only, Standard, or Full-Control tiers.",
       rails: ["rail-linux-mcp", "rail-linux-phone", "rail-linux-tablet"],
       packets: ["pkt-mcp", "pkt-phone"],
       nodes: ["mcp", "linux", "phone"],
       specs: [
         ["Loopback auth", "256-bit bearer token in 0600 agent-bridge.json"],
-        ["Daemon mode", "ec0d systemd unit keeps MCP online headless"],
-        ["Safety gates", "Strict URL allowlist, path jail, 3 permission tiers"],
+        ["Daemon mode", "ec0 --daemon systemd unit + 0.97 MiB ec0d helper"],
+        ["Safety gates", "Rust URL allowlist, root-jailed VFS, 3 permission tiers"],
       ],
     },
   };
@@ -244,41 +244,41 @@
   // -------------------------------------------------------------------------
   const UX_MODES = {
     simple: {
-      heading: "Four plain-English actions. Zero protocol vocabulary.",
-      lead: "Open ec0 for the first time and you see a single paired device card, a one-tap QR link, and everyday tools: Clipboard, Send Files, Mirror Screen, and Use Phone as Webcam. No cipher names, ports, or flags interrupt your day.",
+      heading: "Calm Control Center upfront. Zero protocol jargon.",
+      lead: "Open ec0 and you see a clean paired device card and everyday tiles: Screen Mirror, Extend Display (Sidecar), Universal Control, Phone Webcam, Clipboard, and Focus. No cipher names, ports, or 100 toggles get in your way.",
       bullets: [
-        "<strong>01. Copy &amp; Paste Everywhere</strong> — Copy on your phone, paste on Linux; 2FA codes auto-scrub after 30 seconds.",
-        "<strong>02. Edge-Drag File Drop</strong> — Push any file to the edge of your screen to drop it onto your phone without picking up a cable.",
+        "<strong>01. Universal Clipboard &amp; 2FA</strong> — Copy on phone, paste on Linux; sensitive secrets scrub in 30s and 2FA banners auto-dismiss after 60s.",
+        "<strong>02. Opposite-Edge Control &amp; Sidecar</strong> — Glide your pointer off the right edge onto your phone's left edge, drag files across, or use your phone as a 2nd screen.",
         "<strong>03. Walk-Away Lock</strong> — Step away from your desk with your phone in your pocket and Linux locks after a 15-second grace period.",
-        "<strong>04. One-Click Hardware Mirror</strong> — Launch your phone screen with automatic VA-API or NVDEC GPU decode and instant touch forwarding.",
+        "<strong>04. One-Click Hardware Mirror &amp; Webcam</strong> — Launch phone mirroring with VA-API/NVDEC decode or stream 1080p Continuity Camera to <code>/dev/video10</code>.",
       ],
       plateLabel: "ELEVATION · SIMPLE SURFACE",
       plateShortcut: "DEFAULT",
       rows: [
         ["Device Pairing", "Scan QR · Automatic LAN & USB"],
         ["Clipboard & 2FA", "Instant Sync · 30s Secret Scrub"],
-        ["Screen Edge Drop", "Drag to Edge -> Phone Downloads"],
+        ["Extended Sidecar", "Phone as Virtual 2nd Monitor"],
         ["Video Decode", "Auto GPU (VA-API / NVDEC)"],
         ["Walk-Away Guard", "BLE RSSI Hysteresis · 15s Grace"],
-        ["Background Daemon", "ec0d Rust Service · ~5 MB RAM"],
+        ["Rust Helper", "ec0d Static musl · 0.97 MiB RSS"],
       ],
     },
     power: {
       heading: "Every wire, key, decoder, and AI agent exposed on demand.",
-      lead: "Press Ctrl+Shift+P anywhere to unlock Power Mode: inspect ML-KEM-768 Safety Numbers, tune Wayland RemoteDesktop Portal vs uinput, pick hardware video decode backends, manage 0-RTT tickets, and configure the 30-tool Rust MCP server.",
+      lead: "Press Ctrl+Shift+P anywhere to unlock Power Mode: inspect ML-KEM-768 Safety Numbers, verify native Rust libec0_core.so offload, tune Wayland RemoteDesktop Portal vs uinput, pick GPU video decoders, and configure the 30-tool Rust MCP server.",
       bullets: [
-        "<strong>01. Post-Quantum Vault</strong> — Inspect live ML-KEM-768 + X25519 cipher suite, 16-digit Safety Number, and 30-minute key ratchet epoch.",
+        "<strong>01. Rust Hyper-Core &amp; PQ Vault</strong> — Inspect live Cryspen libcrux ML-KEM-768 + X25519 cipher suite, 16-digit Safety Number, and 64-bit BE key ratchet epoch.",
         "<strong>02. Input &amp; Decode Diagnostics</strong> — Verify Wayland RemoteDesktop Portal, uinput ACLs, VA-API / NVDEC probe results, and RTT.",
-        "<strong>03. Headless systemd Daemon</strong> — Run <code>ec0 --daemon</code> for full background Android continuity, WebDAV, and AI Agent IPC with GUI closed (or standalone ~5 MB Rust <code>ec0d</code> for local loopback state).",
+        "<strong>03. Headless systemd Daemon</strong> — Run <code>ec0 --daemon</code> for full background Android continuity, WebDAV, and AI Agent IPC with GUI closed (plus 0.97 MiB RSS standalone Rust <code>ec0d</code> helper).",
         "<strong>04. Granular MCP Tiers</strong> — Toggle Read-Only, Standard, or Full-Control permissions for Claude, Cursor, Windsurf, and Codex.",
       ],
       plateLabel: "ELEVATION · POWER INSPECTOR",
       plateShortcut: "CTRL+SHIFT+P",
       rows: [
-        ["Crypto & Audit", "ML-KEM-768 + X25519 · Ed25519 TOFU"],
-        ["Transport Lanes", "0-RTT Resume · Priority Multiplexer"],
+        ["Native Core", "libec0_core.so · 290 MB/s AEAD"],
+        ["WebSocket Plane", "Rust 64-bit XOR · 3.35 GB/s"],
+        ["Crypto & Audit", "libcrux ML-KEM-768 · 89.2 µs"],
         ["Wayland Input", "org.freedesktop.portal.RemoteDesktop"],
-        ["HW Video Probe", "/dev/dri/renderD* · NVDEC · Vulkan"],
         ["Agent Bridge", "127.0.0.1 · 0600 Bearer · 30 Tools"],
         ["Systemd Unit", "systemctl --user enable --now ec0d"],
       ],
@@ -320,50 +320,50 @@
   // -------------------------------------------------------------------------
   const STAGES = {
     pqc: {
-      tag: "STAGE 01 · FIPS 203 + RFC 7748",
-      title: "Hybrid ML-KEM-768 + X25519 inside native Rust JNI.",
-      copy: "Every session derives directional ChaCha20-Poly1305 AEAD keys from both Cryspen's formally verified ML-KEM-768 implementation and X25519, authenticated with TOFU-pinned Ed25519 identities and a 16-digit Safety Number.",
+      tag: "STAGE 01 · FIPS 203 + CACHED RUST AEAD",
+      title: "Cryspen libcrux ML-KEM-768 + fused cached-cipher AEAD in Rust.",
+      copy: "Every session derives directional ChaCha20-Poly1305 AEAD keys from Cryspen's formally verified ML-KEM-768 (89.2 µs via JNI, 6.6× faster than JVM) and X25519, then keeps pre-initialized ciphers inside a zero-unsafe Rust handle registry (290.4 MB/s AEAD, 3.35 GB/s 64-bit WebSocket framing) with explicit Drop zeroization.",
       diagram: `Initiator (Linux)                        Responder (Android)
 ─────────────────                        ───────────────────
-Ed25519 + X25519 + ML-KEM-768 ek ──────▶ Validate FIPS 203 ek
+Ed25519 + X25519 + ML-KEM-768 ek ──────▶ Validate FIPS 203 ek (libcrux)
                                          Encapsulate ct (1088 B) + X25519
 Verify Ed25519 + Decapsulate ss ◀─────── Signed ServerHello + ct
-HKDF-SHA256(x25519_ss || mlkem_ss) ═════ Directional ChaCha20-Poly1305
-Safety Number: 8421 · 0934 · 5172 · 4408  (forward-secret rekey / 30m)`,
+HKDF-SHA256(x25519_ss || mlkem_ss) ═════ Cached Rust ChaCha20-Poly1305
+Safety Number: 8421 · 0934 · 5172 · 4408  (64-bit BE rekey / 30m)`,
     },
     zerortt: {
-      tag: "STAGE 02 · 0-RTT FAST RESUME",
-      title: "Encrypted single-use tickets reconnect network hops in ~15 ms.",
-      copy: "When your laptop wakes from suspend or your phone hops from Wi-Fi to 5G relay, ec0 presents an AEAD-sealed resumption ticket derived via HKDF-SHA256. Each ticket ID is consumed once inside a bounded anti-replay cache with strict TTL expiry.",
+      tag: "STAGE 02 · FAIL-CLOSED 0-RTT RESUME",
+      title: "Single-use AEAD tickets with fail-closed flood protection.",
+      copy: "When your laptop wakes or your phone switches between Wi-Fi and relay, ec0 presents a ChaCha20-Poly1305 resumption ticket. Both Rust and Kotlin enforce single-use anti-replay caches that fail closed under unexpired saturation (falling back cleanly to 1-RTT PQC instead of evicting an unexpired ticket).",
       diagram: `Resume Cache (ec0-crypto)                Session Transport
 ─────────────────────────                ─────────────────
 Seal ticket(peer_id, epoch, exp, psk) ─▶ Encrypted 0-RTT Ticket (AEAD)
 Wi-Fi -> 5G / Wake from sleep            Present ticket + early-data frame
-Check TTL + Single-Use Nonce Set  ◀───── Constant-time verify & consume
-Derive early_key + fresh session  ══════ Active in ~15 ms (zero replay)`,
+Prune expired -> Fail-closed if full  ◀─ Constant-time verify & consume
+Derive early_key + fresh session  ══════ Active (zero replay window)`,
     },
     lanes: {
-      tag: "STAGE 03 · MULTIPLEXED PRIORITY LANES",
-      title: "Bulk file transfers never stall your cursor or clipboard.",
-      copy: "Instead of FIFO head-of-line blocking behind a 2 GB video upload, Ec0Session schedules outbound frames across three priority queues: CONTROL_HIGH (clipboard, focus, calls) > INPUT_REALTIME (60 Hz cursor/keys) > BULK_FILE.",
-      diagram: `Outbound Scheduler (Ec0Session)
-───────────────────────────────
+      tag: "STAGE 03 · 64-BIT WS + PRIORITY LANES",
+      title: "3.35 GB/s Rust WebSocket framing with zero head-of-line blocking.",
+      copy: "Outbound frames are masked via 64-bit word-wide single-allocation Rust framing and scheduled across three priority queues: CONTROL_HIGH > INPUT_REALTIME > BULK_FILE, while large files offload to a dedicated session-bound Bulk TCP Data Plane.",
+      diagram: `Outbound Scheduler (Ec0Session + Rust WS)
+─────────────────────────────────────────
 [Lane 0: CONTROL_HIGH]    Clipboard / 2FA / Handoff  ──▶ Dispatched first
-[Lane 1: INPUT_REALTIME]  Pointer / Key / Edge Drop  ──▶ Sub-8 ms budget
-[Lane 2: BULK_FILE]       64 KiB file stream chunks  ──▶ Yields cleanly`,
+[Lane 1: INPUT_REALTIME]  60 Hz Pointer / Key / Edge ──▶ Preempts bulk
+[Lane 2: BULK_FILE]       Session-bound Bulk TCP     ──▶ 290 MB/s AEAD`,
     },
     agent: {
-      tag: "STAGE 04 · HEADLESS DAEMON & RUST MCP",
+      tag: "STAGE 04 · HEADLESS DAEMON & 30-TOOL MCP",
       title: "Always-on headless daemon backing 30 MCP tools.",
-      copy: "The systemd unit runs ec0 --daemon (full headless Android continuity, WebDAV, and authenticated loopback Agent Bridge at ~/.config/ec0/agent-bridge.json, mode 0600), while standalone ec0d provides a ~5 MB local loopback helper. Claude Desktop, Cursor, Windsurf, or Codex connect via ec0-mcp over stdio.",
+      copy: "The systemd unit runs ec0 --daemon (full headless Android continuity, WebDAV, and authenticated loopback Agent Bridge at ~/.config/ec0/agent-bridge.json, mode 0600), while standalone ec0d provides a 0.97 MiB RSS static musl local helper. Claude, Cursor, Windsurf, or Codex connect via ec0-mcp over stdio.",
       diagram: `AI Agent (Claude / Cursor / Codex)
-        │  JSON-RPC 2.0 (stdio)
+        │  JSON-RPC 2.0 (stdio · 0.50 ms CLI start)
         ▼
-   ec0-mcp (Rust static binary)
+   ec0-mcp (Rust static musl binary)
         │  127.0.0.1 + 256-bit Bearer (0600)
         ▼
    ec0 --daemon (or ec0 Desktop GUI)
-        │  ML-KEM-768 + X25519 Encrypted Tunnel
+        │  ML-KEM-768 + X25519 · Cached Rust AEAD
         ▼
    Android Phone + Tablet (30 tools · 3 permission tiers)`,
     },

@@ -45,6 +45,7 @@
         </nav>
 
         <div class="topbar-actions">
+          <a class="icon-btn" href="../">Overview</a>
           <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Switch theme">
             <span id="themeToggleLabel">Light</span>
           </button>
@@ -58,7 +59,7 @@
         <div class="panel-head">
           <div>
             <h1>Control Center</h1>
-            <p class="subtitle">Direct local Wi-Fi · Rust core + Kotlin UI</p>
+            <p class="subtitle">Direct local Wi-Fi · Rust Hyper-Core + Kotlin UI</p>
           </div>
           <div class="head-actions">
             <button class="btn-secondary" id="findPhoneBtn" type="button">Ring Phone</button>
@@ -270,7 +271,7 @@
               <button class="btn-secondary" id="copyOtpBtn" type="button">Copy</button>
             </div>
             <div class="secret-notice hidden" id="secretNotice">
-              Sensitive credential detected — auto-expires from clipboard in 60s.
+              Sensitive credential detected — auto-expires from clipboard in 30s.
             </div>
             <ul class="shelf-list" id="shelfList"></ul>
           </div>
@@ -307,8 +308,8 @@
       <section class="panel" id="panel-benchmarks" role="tabpanel">
         <div class="panel-head">
           <div>
-            <h1>Rust + Kotlin Engine</h1>
-            <p class="subtitle">Native Rust cryptography &amp; daemon with Kotlin Compose UI</p>
+            <h1>Rust Hyper-Core + Kotlin UI</h1>
+            <p class="subtitle">Verified CI benchmarks (Run #49145511099) · libcrux ML-KEM-768, cached AEAD, 64-bit WS &amp; ec0d</p>
           </div>
           <div class="seg-row compact-seg" role="tablist" aria-label="Benchmark category">
             <button class="seg-btn active" data-bench="crypto" type="button">Crypto</button>

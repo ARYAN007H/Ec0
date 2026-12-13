@@ -138,4 +138,4 @@ systemctl --user daemon-reload
 systemctl --user enable --now ec0d.service
 ```
 
-Both `ec0 --daemon` and the lightweight ~5 MB standalone Rust `ec0d --daemon` local loopback helper bind strictly to `127.0.0.1`, write `~/.config/ec0/agent-bridge.json` with POSIX `0600` permissions, and respond to `ec0-mcp` immediately.
+Both `ec0 --daemon` and the lightweight standalone Rust `ec0d --daemon` local loopback helper (~0.97 MiB idle RSS, 860.9 KiB static-musl binary) bind strictly to `127.0.0.1`, write `~/.config/ec0/agent-bridge.json` with POSIX `0600` permissions, and respond to `ec0-mcp` immediately.

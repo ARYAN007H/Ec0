@@ -4,6 +4,7 @@ import {
   extractOtpCode,
   isSensitiveClipboard,
   isVfsRequestSafe,
+  isInsideCanonicalRoot,
   pushClipboardShelf,
   computeHybridDelta,
   computeBarWidths,
@@ -25,12 +26,17 @@ test("isSensitiveClipboard detects API tokens and secrets", () => {
   assert.equal(isSensitiveClipboard("https://github.com/ARYAN007H/Ec0"), false);
 });
 
-test("isVfsRequestSafe blocks directory traversal and sibling prefix bypass", () => {
+test("isVfsRequestSafe blocks directory traversal, sibling bypass, and empty-root counterexample", () => {
   const roots = ["/storage/emulated/0/DCIM", "/storage/emulated/0/Download"];
   assert.equal(isVfsRequestSafe("/storage/emulated/0/DCIM/Camera/IMG_4821.dng", roots).allowed, true);
   assert.equal(isVfsRequestSafe("/storage/emulated/0/DCIM/../../etc/passwd", roots).allowed, false);
   assert.equal(isVfsRequestSafe("/storage/emulated/0/DCIM_evil/secret.txt", roots).allowed, false);
   assert.equal(isVfsRequestSafe("/storage/emulated/0/DCIM/\u0000evil", roots).allowed, false);
+  // Counterexample #2 regressions: empty root must NEVER authorize paths; "/" must remain reflexive.
+  assert.equal(isInsideCanonicalRoot("", "/etc/passwd"), false);
+  assert.equal(isInsideCanonicalRoot("/etc", ""), false);
+  assert.equal(isInsideCanonicalRoot("/", "/"), true);
+  assert.equal(isInsideCanonicalRoot("/", "/etc/passwd"), true);
 });
 
 test("pushClipboardShelf deduplicates and caps at 20 items", () => {
@@ -45,18 +51,32 @@ test("pushClipboardShelf deduplicates and caps at 20 items", () => {
   assert.equal(same[0].text, "clip-24");
 });
 
-test("verified benchmark deltas and raw MiB sizes match Run #48646746242 without zip/raw mixing", () => {
-  assert.equal(CI_RUN_META.hybridRunId, "48646746242");
+test("verified benchmark deltas and raw MiB sizes match Run #49145511099 without zip/raw mixing", () => {
+  assert.equal(CI_RUN_META.hybridRunId, "49145511099");
+  assert.equal(CI_RUN_META.ec0dIdleRssMiB, 0.97);
+
+  const mlkem = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "mlkem");
+  const mlkemDelta = computeHybridDelta(mlkem);
+  assert.equal(mlkemDelta.improved, true);
+  assert.equal(mlkemDelta.label, "6.57× faster");
 
   const aead = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "aead");
   const aeadDelta = computeHybridDelta(aead);
   assert.equal(aeadDelta.improved, true);
-  assert.equal(aeadDelta.label, "4.66× faster");
+  assert.equal(aeadDelta.label, "2.92× faster");
+
+  const ws = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "ws_frame");
+  const wsDelta = computeHybridDelta(ws);
+  assert.equal(wsDelta.improved, true);
+  assert.equal(wsDelta.label, "1.30× faster");
 
   const sha = VERIFIED_BENCHMARK_GROUPS.crypto.metrics.find((m) => m.id === "sha256");
   const shaDelta = computeHybridDelta(sha);
   assert.equal(shaDelta.improved, true);
-  assert.equal(shaDelta.label, "8.17× faster");
+  assert.equal(shaDelta.label, "6.45× faster");
+
+  const ram = VERIFIED_BENCHMARK_GROUPS.footprint.metrics.find((m) => m.id === "idle_ram");
+  assert.equal(ram.hybrid.value, 0.97);
 
   const apk = VERIFIED_BENCHMARK_GROUPS.packages.metrics.find((m) => m.id === "android_apk");
   const apkDelta = computeHybridDelta(apk);
@@ -71,7 +91,7 @@ test("verified benchmark deltas and raw MiB sizes match Run #48646746242 without
   assert.equal(appimage.hybrid.value, 55.36);
   assert.equal(appimage.rust.value, 3.82);
 
-  const widths = computeBarWidths(aead);
+  const widths = computeBarWidths(ws);
   assert.equal(widths.hybrid, 100);
   assert.ok(widths.kotlin > 0 && widths.kotlin < widths.hybrid);
 });

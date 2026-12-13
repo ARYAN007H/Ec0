@@ -48,3 +48,17 @@ ec0 is structured with strict module boundaries so the **UI**, **Engine**, **Pla
 | **Android Service** | `Ec0CompanionService.kt` (2,217 lines) | `Ec0CompanionService.kt`, `CompanionServiceHost.kt`, `Ec0CompanionServiceHelpers.kt`, `AndroidHonestPlatformCallbacks.kt`, `ColorOsBatteryHelper.kt` |
 | **Desktop Bridge** | `DesktopBridge.kt` (1,701 lines) | `DesktopBridge.kt`, `DesktopBridgeVfsAndTransfers.kt`, `DesktopBridgeMcpHelper.kt` |
 | **Desktop Continuity Hub** | `ContinuityHubController.kt` (2,611 lines) | `ContinuityHubController.kt`, `ContinuityHubLoopsAndIpc.kt`, `ContinuityHubMirrorAndCamera.kt`, `ContinuityHubEcosystemActions.kt` |
+
+## Rust Hyper-Core JNI Primitives (`ec0-ffi`, Zero `unsafe`)
+
+Hot-path cryptography, wire framing, and validation execute in compiled Rust (`libec0_core.so`, statically linked with zero `unsafe` blocks in `ec0-ffi`), leaving Kotlin as a thin Compose UI and OS-service shell:
+
+| Subsystem | Rust Entry Points (`ec0-crypto` / `ec0-protocol` → `ec0-ffi`) | Role |
+| :--- | :--- | :--- |
+| **Post-Quantum KEM** | `mlkem768_keygen`, `mlkem768_encaps`, `mlkem768_decaps` | Formally verified Cryspen `libcrux-ml-kem =0.0.12` (FIPS 203) |
+| **Cached AEAD Sessions** | `aead_session_create`, `aead_session_seal_frame`, `aead_session_open_frame`, `aead_session_rekey`, `aead_session_destroy` | Fused single-allocation RFC 8439 ChaCha20-Poly1305 sessions stored in Rust `OnceLock<Mutex<HashMap<i64, Arc<RwLock<CachedAeadSession>>>>>` with `Drop` zeroization |
+| **64-Bit WebSocket Framing** | `ws_encode_frame`, `ws_xor_mask_in_place` | Single-allocation RFC 6455 header encoding and 8-byte word-wide auto-vectorizable masking |
+| **KDF, Hashing & SAS** | `sha256`, `hkdf_sha256_extract`, `hkdf_sha256_expand`, `compute_sas_16`, `compute_identity_safety_number` | Unified RFC 5869 HKDF, file integrity hashing, and 16-digit Safety Numbers |
+| **Protocol & Security Guards** | `vfs_is_inside_root`, `extract_otp_code`, `normalize_handoff_url`, `find_jpeg_frame_bounds`, `ReplayWindow64`, `ZeroRttReplayCache` | Canonical VFS confinement, zero-regex OTP scanner, EXIF-aware JPEG parser, O(1) anti-replay, and fail-closed 0-RTT ticket cache |
+
+For formal invariant proofs, the 6 counterexamples discovered and fixed, and full CI benchmark logs, see [docs/INVARIANTS_AND_PERF.md](INVARIANTS_AND_PERF.md).

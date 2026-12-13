@@ -72,3 +72,27 @@ During systematic invariant formalization across both Rust and Kotlin, **6 real 
   - `property_replay_window_and_handoff_url_invariants`
 - **Kotlin Deterministic Property Suite**: `core/src/jvmTest/kotlin/ec0/core/engine/PropertyAndInvariantSuiteTest.kt`
 - **Cross-Language Rust JNI Parity & Benchmark Suite** (`EC0_REQUIRE_NATIVE_RUST=1`): `core/src/jvmTest/kotlin/ec0/core/engine/nativebridge/RustHybridBridgeTest.kt`
+
+---
+
+## 4. Measured CI Performance (Run `#49145511099`, commit `7291e29`)
+
+Verbatim measurements recorded on GitHub Actions `ubuntu-latest` (`Verify Rust Core, Security, JNI & Tests`):
+
+| Metric | Rust Hyper-Core | JVM / Kotlin Baseline | Speedup / Reduction |
+|---|---:|---:|---:|
+| **ML-KEM-768 Round-Trip** (`libcrux-ml-kem =0.0.12`) | **89.2 µs** | 586.3 µs (BouncyCastle) | **6.57× faster** |
+| **Cached-Cipher AEAD (64 MiB, 64 KiB frames)** | **290.4 MB/s** | 99.3 MB/s (JDK 17 JCA) | **2.92× faster** |
+| **64-Bit WebSocket Masked Framing (64 MiB)** | **3,346.6 MB/s** | 2,565.9 MB/s (unrolled single-alloc Kotlin) | **1.30× faster** |
+| **SHA-256 Digest (64 MiB)** | **1,277.4 MB/s** | 197.9 MB/s (pure-Kotlin `Sha256.kt`, Run `#48646746242`) | **6.45× faster** |
+| **`ec0d --daemon` Idle VmRSS** | **992 KB (0.97 MiB)** | ~125 MiB (idle JVM + Skiko) | **~129× smaller** |
+| **`ec0d --help` CLI Startup (15-run median)** | **0.50 ms** | 77.23 ms (bare JVM) | **154× faster** |
+
+### Raw Stripped Native Binary Sizes (Run `#49145511099`)
+
+| Artifact | Raw Bytes | Size |
+|---|---:|---:|
+| `ec0d` (`x86_64-unknown-linux-musl`) | `881,544 B` | **860.9 KiB** |
+| `ec0-relay` (`x86_64-unknown-linux-musl`) | `705,384 B` | **688.9 KiB** |
+| `libec0_core.so` (Linux `x86_64`, glibc 2.31) | `1,055,944 B` | **1.01 MiB** |
+| `libec0_core.so` (Android `arm64-v8a`) | `651,680 B` | **636.4 KiB** |

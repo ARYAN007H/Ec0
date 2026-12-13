@@ -1,7 +1,7 @@
 # ec0 Threat Model & Security Posture
 
-**Scope:** Hybrid Production Architecture (PR #40 — Cryspen `libcrux-ml-kem` + Rust core + Kotlin/Compose shells + stateless `ec0-relay`).  
-**Honesty Notice:** ec0 implements formally verified ML-KEM-768 (`libcrux-ml-kem`) and automated CI supply-chain/fuzzing checks, **not** FIPS 140-3 government module validation and **not yet** an independent third-party audit. An external security audit is a planned milestone prior to commercial paid subscriptions.
+**Scope:** Production Rust Hyper-Core Architecture (Cryspen `libcrux-ml-kem` + Rust Hyper-Core + Kotlin/Compose shells + stateless `ec0-relay`).  
+**Honesty Notice:** ec0 implements formally verified ML-KEM-768 (`libcrux-ml-kem`) and automated CI supply-chain/fuzzing/property checks, **not** FIPS 140-3 government module validation and **not yet** an independent third-party audit. An external security audit is a planned milestone prior to commercial paid subscriptions.
 
 ---
 
@@ -24,7 +24,7 @@
 - **Mitigations:**
   1. Long-term Ed25519 seed is wrapped by Android Keystore / StrongBox (`HardwareKeySealer`), preventing raw extraction from disk without device unlock.
   2. **One-Click Revocation:** From the Linux desktop, clicking **Revoke Device** (`revokePeerAndKillSession`) immediately terminates the live socket, flushes queued outbox frames, and deletes the phone's pin. Because TOFU is disabled by default, the stolen phone is permanently locked out.
-  3. **Sensitive Clipboard Scrubbing:** Detected API tokens/passwords auto-scrub after 45 seconds and are never persisted long-term.
+  3. **Sensitive Clipboard Scrubbing:** Detected API tokens/passwords auto-scrub after **30 seconds** (`ClipboardShelfManager.sensitiveTtlMs = 30_000L`) and are never persisted long-term.
 - **Residual Risk:** If the phone is unlocked *before* the user revokes it, the attacker holds valid session credentials until revocation occurs.
 
 ### Scenario B: Compromised or Malicious Blind Relay (`ec0-relay`)
@@ -38,17 +38,18 @@
 ### Scenario C: Malicious or Compromised Paired Device
 - **Attacker Capability:** A previously trusted peer attempts privilege escalation on the host (path traversal, remote input abuse, memory exhaustion, or fake biometric unlock).
 - **Mitigations:**
-  1. **VFS Containment:** Both Kotlin (`VfsPathGuard`) and Rust (`ec0-protocol` + `fs::canonicalize`) reject `..`, backslashes, NUL/control bytes, sibling prefix escapes, and symlink escapes outside granted roots; verified by 10,000+ deterministic fuzz iterations in CI.
+  1. **VFS Containment:** Both Kotlin (`VfsPathGuard`) and Rust (`ec0-protocol` + `fs::canonicalize`) reject empty roots, `..`, backslashes, NUL/control bytes, sibling prefix escapes, and symlink escapes outside granted roots; verified by property tests and 10,000+ deterministic fuzz iterations in CI.
   2. **Capability Gating:** Remote keyboard/pointer input (`InputShareService`) requires explicit per-peer capability grant and drops keystrokes immediately upon capability revocation.
   3. **Biometric Unlock Bounds:** Desktop unlock challenges use 32-byte single-use nonces, 5–30 s TTL, constant-time compare, and a hard cap (`MAX_PENDING_CHALLENGES = 32`).
-  4. **Transfer Integrity:** Every chunked file lands in a `.ec0part` staging file and is atomically promoted only after full SHA-256 verification.
+  4. **Transfer Integrity & Domain Separation:** Every bulk stream derives a `sessionId32`-bound ChaCha20-Poly1305 key via HKDF-SHA256, lands in a `.ec0part` staging file, and is atomically promoted only after full SHA-256 verification.
 
 ### Scenario D: Hostile Local Wi-Fi / LAN Attacker
-- **Attacker Capability:** Passive sniffing, active MITM, connection flooding, or oversized handshake frames on public Wi-Fi.
+- **Attacker Capability:** Passive sniffing, active MITM, connection flooding, 0-RTT ticket flooding, or oversized handshake frames on public Wi-Fi.
 - **Mitigations:**
   1. Pre-auth WebSocket frames are capped at **64 KiB**, with a global semaphore (32 permits), per-IP concurrency limit (4 per IP), and 50 s socket timeout.
   2. Deferred QR pinning prevents an attacker who overhears a QR nonce from poisoning `PersistentPinStore` or burning the single-use token before proving Ed25519 private key possession.
-  3. Android disables global cleartext traffic (`usesCleartextTraffic="false"`), permitting cleartext strictly for `127.0.0.1` / `localhost`.
+  3. **Fail-Closed 0-RTT Anti-Replay:** `ZeroRttReplayCache` / `ZeroRttResumptionManager` never evicts unexpired ticket entries under flood; when full, new 0-RTT tickets fail closed and fall back to a full 1-RTT X25519 + ML-KEM-768 handshake (see [docs/INVARIANTS_AND_PERF.md](INVARIANTS_AND_PERF.md)).
+  4. Android disables global cleartext traffic (`usesCleartextTraffic="false"`), permitting cleartext strictly for `127.0.0.1` / `localhost`.
 
 ### Scenario E: Malicious Browser Page on Local Machine (DNS Rebinding)
 - **Attacker Capability:** JavaScript on a malicious website rebinds a domain to `127.0.0.1` to probe local WebDAV.
