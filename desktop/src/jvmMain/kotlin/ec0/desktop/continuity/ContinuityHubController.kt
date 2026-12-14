@@ -951,10 +951,8 @@ class ContinuityHubController(
     }
 
     fun returnCursorToLocalDesktop() {
-        scope.launch(Dispatchers.IO) {
-            node.universalControlService.returnCursorToLocal(session = activeSessionOrNull())
-            _statusBanner.value = "Returned cursor focus to local desktop"
-        }
+        screenEdgeWatcher.forceReturnToLocal()
+        _statusBanner.value = "Returned cursor focus to local desktop"
     }
 
     fun toggleInstantHotspot(enable: Boolean) {
