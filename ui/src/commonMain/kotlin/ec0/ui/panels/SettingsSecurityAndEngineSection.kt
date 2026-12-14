@@ -6,6 +6,7 @@
  */
 package ec0.ui.panels
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,12 +20,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -359,9 +362,26 @@ internal fun SettingsSecurityAndEngineSection(
         }
 
         SettingsCard("Off-LAN Blind Relay") {
+            var showRelayGuide by remember { mutableStateOf(false) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Enable self-hosted relay fallback", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("Enable self-hosted relay fallback", style = MaterialTheme.typography.titleSmall)
+                        IconButton(
+                            onClick = { showRelayGuide = !showRelayGuide },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = "How Off-LAN Blind Relay works",
+                                tint = if (showRelayGuide) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     Text(
                         "Used only when direct LAN discovery fails (cellular or isolated Wi-Fi). The relay sees ciphertext only.",
                         style = MaterialTheme.typography.bodySmall,
@@ -374,6 +394,49 @@ internal fun SettingsSecurityAndEngineSection(
                         bridge.updateSettings { s -> s.copy(blindRelayEnabled = enabled) }
                     },
                 )
+            }
+            AnimatedVisibility(visible = showRelayGuide) {
+                Surface(
+                    shape = Ec0Shapes.chip,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp),
+                    ) {
+                        Text(
+                            "How to self-host ec0-relay (zero-knowledge)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "Run the bundled static binary on any VPS or home server with TCP port 53330 open:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Surface(
+                            shape = Ec0Shapes.chip,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "ec0-relay --bind 0.0.0.0:53330 --auth-token <secret>",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            )
+                        }
+                        Text(
+                            "Enter the exact same Host, Port, and Token on both Linux and Android. End-to-end ML-KEM-768 + ChaCha20-Poly1305 encryption happens on-device — the relay only forwards opaque ciphertext.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             if (settings.blindRelayEnabled) {
                 var hostDraft by remember(settings.blindRelayHost) { mutableStateOf(settings.blindRelayHost) }

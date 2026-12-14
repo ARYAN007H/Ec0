@@ -206,7 +206,8 @@ class DesktopIntegrationRegressionTest {
                 cmds.any { it == listOf("dolphin", "webdav://ec0:${server.authToken}@127.0.0.1:$port/") },
                 "should include authenticated loopback dolphin URI",
             )
-            assertTrue(cmds.any { it == listOf("gio", "open", "dav://ec0@127.0.0.1:$port/") })
+            val expectedGio = VfsLoopbackWebDavServer.resolveSystemGioExecutable()
+            assertTrue(cmds.any { it == listOf(expectedGio, "open", "dav://ec0@127.0.0.1:$port/") })
             assertTrue(cmds.any { it == listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$port/") })
         } finally {
             server.close()

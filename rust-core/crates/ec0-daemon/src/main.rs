@@ -3,16 +3,17 @@
 //!
 //! Responsibilities:
 //!  - Authenticated, Host-validated loopback WebDAV server (`127.0.0.1`) serving the
-//!    path-guarded VFS directory (`--vfs-root`, default `~/Ec0-Phone-Root`).
-//!  - Single-instance Unix Domain Socket IPC (`STATUS`, `TOGGLE_DND`, `CLIP:...`) for
-//!    instant CLI/tray/desktop signaling while the Compose GUI stays closed until needed.
-//!
-//! Note: End-to-end encrypted LAN peer WebSocket/PQ sessions (`ML-KEM-768 + X25519`)
-//! run through `Ec0Server` accelerated via `libec0_core.so`.
+//!    path-guarded VFS directory (`--vfs-root`, default `~/Ec0-Phone-Root`) and
+//!    authenticated `/_ec0/status-bar.json` for Waybar / Noctalia / Hyprpanel.
+//!  - Single-instance Unix Domain Socket IPC (`STATUS`, `WAYBAR`, `TOGGLE_DND`, `CLIP:...`,
+//!    `DROP:...`, `POCKET`, `SWITCH:...`, `USB_PROBE`, `AUDIT`, `APPROVE:...`, `REJECT:...`).
+//!  - Authenticated loopback AI Agent Bridge (`ec0-mcp`) with clipboard vault auto-expiry,
+//!    multi-device mesh routing, webcam studio state, notification quick actions, and
+//!    auditable per-tool confirmation prompts.
 
 use ec0_engine::{
     default_agent_bridge_path, generate_session_token_hex, run_loopback_agent_bridge,
-    run_loopback_webdav, write_agent_bridge_descriptor_0600, ContinuityHub, DaemonConfig,
+    run_loopback_webdav_with_hub, write_agent_bridge_descriptor_0600, ContinuityHub, DaemonConfig,
 };
 use std::env;
 use std::path::PathBuf;
@@ -30,8 +31,17 @@ USAGE:
 OPTIONS:
     --daemon                Run authenticated loopback WebDAV + Unix IPC + MCP Agent Bridge
     --status                Query running ec0d daemon over Unix IPC
-    --toggle-dnd            Toggle Focus / Do Not Disturb synchronization
-    --sync-clipboard T      Push clipboard text into the running daemon shelf
+    --waybar                Output single-line Waybar / Noctalia / Hyprpanel JSON status pill
+    --toggle-dnd            Toggle Focus / Do Not Disturb synchronization across mesh
+    --sync-clipboard [T]    Push T (or current Linux clipboard if omitted) into the daemon vault
+    --pocket-drop FILE      Enqueue an absolute local file into the Pocket Shelf drop queue
+    --pocket-status         Query Pocket Shelf active transfer queue JSON
+    --switch-device TARGET  Switch active mesh device by device ID or alias
+    --usb-probe             Probe connected USB ADB devices and upgrade high-bandwidth transports
+    --audit                 Show recent MCP AI agent audit log and pending approval requests
+    --approve ID            Approve a pending MCP confirmation request by approval ID
+    --reject ID             Reject a pending MCP confirmation request by approval ID
+    --require-confirmation  Enable per-tool confirmation prompts for sensitive MCP calls in --daemon
     --webdav-port PORT      Loopback WebDAV port (default: 53320, 0 for ephemeral)
     --vfs-root DIR          Directory served via authenticated WebDAV (default: ~/Ec0-Phone-Root)
     --agent-tier TIER       Headless MCP bridge tier: read_only|standard|full_control (default: standard)
@@ -47,9 +57,10 @@ async fn main() -> ExitCode {
 
     let mut i = 0;
     let mut mode = "help";
-    let mut clip_payload: Option<String> = None;
+    let mut payload_arg: Option<String> = None;
     let mut agent_tier = "standard".to_string();
     let mut agent_bridge_file = default_agent_bridge_path();
+    let mut require_confirmation = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -63,54 +74,143 @@ async fn main() -> ExitCode {
             }
             "--daemon" => mode = "daemon",
             "--status" => mode = "status",
+            "--waybar" => mode = "waybar",
             "--toggle-dnd" => mode = "toggle-dnd",
+            "--pocket-status" => mode = "pocket-status",
+            "--usb-probe" => mode = "usb-probe",
+            "--audit" => mode = "audit",
+            "--require-confirmation" => require_confirmation = true,
             "--webdav-port" => {
-                if let Some(val) = args.get(i + 1) {
-                    if let Ok(port) = val.parse::<u16>() {
-                        cfg.webdav_port = port;
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --webdav-port requires a numeric port value (0-65535)");
+                    return ExitCode::from(2);
+                };
+                match val.parse::<u16>() {
+                    Ok(port) => cfg.webdav_port = port,
+                    Err(_) => {
+                        eprintln!("Error: invalid --webdav-port value '{val}' (expected 0-65535)");
+                        return ExitCode::from(2);
                     }
-                    i += 1;
                 }
+                i += 1;
             }
             "--vfs-root" => {
-                if let Some(val) = args.get(i + 1) {
-                    cfg.vfs_root = PathBuf::from(val);
-                    i += 1;
-                }
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --vfs-root requires a directory path");
+                    return ExitCode::from(2);
+                };
+                cfg.vfs_root = PathBuf::from(val);
+                i += 1;
             }
             "--agent-tier" => {
-                if let Some(val) = args.get(i + 1) {
-                    if matches!(val.as_str(), "read_only" | "standard" | "full_control") {
-                        agent_tier = val.clone();
-                    }
-                    i += 1;
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --agent-tier requires read_only, standard, or full_control");
+                    return ExitCode::from(2);
+                };
+                if !matches!(val.as_str(), "read_only" | "standard" | "full_control") {
+                    eprintln!(
+                        "Error: invalid --agent-tier '{val}' (expected read_only, standard, or full_control)"
+                    );
+                    return ExitCode::from(2);
                 }
+                agent_tier = val.clone();
+                i += 1;
             }
             "--agent-bridge-file" => {
-                if let Some(val) = args.get(i + 1) {
-                    agent_bridge_file = PathBuf::from(val);
-                    i += 1;
-                }
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --agent-bridge-file requires a file path");
+                    return ExitCode::from(2);
+                };
+                agent_bridge_file = PathBuf::from(val);
+                i += 1;
             }
             "--sync-clipboard" => {
                 mode = "clip";
-                if let Some(val) = args.get(i + 1) {
-                    clip_payload = Some(val.clone());
+                if let Some(val) = args.get(i + 1).filter(|v| !v.starts_with("--")) {
+                    payload_arg = Some(val.clone());
                     i += 1;
                 }
             }
-            _ => {}
+            "--pocket-drop" => {
+                mode = "pocket-drop";
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --pocket-drop requires an absolute file path");
+                    return ExitCode::from(2);
+                };
+                payload_arg = Some(val.clone());
+                i += 1;
+            }
+            "--switch-device" => {
+                mode = "switch-device";
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --switch-device requires a device ID or alias");
+                    return ExitCode::from(2);
+                };
+                payload_arg = Some(val.clone());
+                i += 1;
+            }
+            "--approve" => {
+                mode = "approve";
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --approve requires an approval ID");
+                    return ExitCode::from(2);
+                };
+                payload_arg = Some(val.clone());
+                i += 1;
+            }
+            "--reject" => {
+                mode = "reject";
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("Error: --reject requires an approval ID");
+                    return ExitCode::from(2);
+                };
+                payload_arg = Some(val.clone());
+                i += 1;
+            }
+            other => {
+                eprintln!("Unknown option: {other}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
         }
         i += 1;
     }
 
     match mode {
-        "daemon" => run_daemon(cfg, agent_tier, agent_bridge_file).await,
+        "daemon" => run_daemon(cfg, agent_tier, agent_bridge_file, require_confirmation).await,
         "status" => send_cli_cmd(&cfg, "STATUS").await,
+        "waybar" => send_cli_cmd(&cfg, "WAYBAR").await,
         "toggle-dnd" => send_cli_cmd(&cfg, "TOGGLE_DND").await,
+        "pocket-status" => send_cli_cmd(&cfg, "POCKET").await,
+        "usb-probe" => send_cli_cmd(&cfg, "USB_PROBE").await,
+        "audit" => send_cli_cmd(&cfg, "AUDIT").await,
         "clip" => {
-            let text = clip_payload.unwrap_or_default();
+            let text = match payload_arg {
+                Some(t) if !t.is_empty() => t,
+                _ => match read_system_clipboard_text() {
+                    Some(t) if !t.is_empty() => t,
+                    _ => {
+                        eprintln!("Error: clipboard is empty or wl-paste/xclip/xsel is unavailable; pass text explicitly via --sync-clipboard <TEXT>");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
             send_cli_cmd(&cfg, &format!("CLIP:{text}")).await
+        }
+        "pocket-drop" => {
+            let path = payload_arg.unwrap_or_default();
+            send_cli_cmd(&cfg, &format!("DROP:{path}")).await
+        }
+        "switch-device" => {
+            let target = payload_arg.unwrap_or_default();
+            send_cli_cmd(&cfg, &format!("SWITCH:{target}")).await
+        }
+        "approve" => {
+            let id = payload_arg.unwrap_or_default();
+            send_cli_cmd(&cfg, &format!("APPROVE:{id}")).await
+        }
+        "reject" => {
+            let id = payload_arg.unwrap_or_default();
+            send_cli_cmd(&cfg, &format!("REJECT:{id}")).await
         }
         _ => {
             print!("{USAGE}");
@@ -132,8 +232,18 @@ fn write_token_file_0600(path: &std::path::Path, token: &str) -> std::io::Result
     Ok(())
 }
 
-async fn run_daemon(cfg: DaemonConfig, agent_tier: String, agent_bridge_file: PathBuf) -> ExitCode {
+async fn run_daemon(
+    cfg: DaemonConfig,
+    agent_tier: String,
+    agent_bridge_file: PathBuf,
+    require_confirmation: bool,
+) -> ExitCode {
     let hub = ContinuityHub::new();
+    if require_confirmation {
+        hub.mcp_audit.lock().await.policy.enabled = true;
+    }
+    let _maintenance_task = hub.spawn_background_maintenance();
+
     let token = generate_session_token_hex();
     if let Err(e) = write_token_file_0600(&cfg.token_file_path, &token) {
         eprintln!(
@@ -142,13 +252,27 @@ async fn run_daemon(cfg: DaemonConfig, agent_tier: String, agent_bridge_file: Pa
         );
     }
 
-    match run_loopback_webdav(cfg.webdav_port, cfg.vfs_root.clone(), token.clone()).await {
+    match run_loopback_webdav_with_hub(
+        cfg.webdav_port,
+        cfg.vfs_root.clone(),
+        token.clone(),
+        Some(std::sync::Arc::clone(&hub)),
+    )
+    .await
+    {
         Ok(addr) => eprintln!(
-            "[ec0d] Authenticated loopback WebDAV listening on http://{addr} (root={})",
+            "[ec0d] Authenticated loopback WebDAV + status-bar listening on http://{addr} (root={})",
             cfg.vfs_root.display()
         ),
         Err(e) => {
-            if let Ok(addr) = run_loopback_webdav(0, cfg.vfs_root.clone(), token).await {
+            if let Ok(addr) = run_loopback_webdav_with_hub(
+                0,
+                cfg.vfs_root.clone(),
+                token,
+                Some(std::sync::Arc::clone(&hub)),
+            )
+            .await
+            {
                 eprintln!(
                     "[ec0d] Authenticated loopback WebDAV listening on http://{addr} (fallback: {e})"
                 );
@@ -180,7 +304,7 @@ async fn run_daemon(cfg: DaemonConfig, agent_tier: String, agent_bridge_file: Pa
             } else {
                 wrote_agent_descriptor = true;
                 eprintln!(
-                    "[ec0d] Authenticated loopback Agent Bridge listening on {addr} (tier={agent_tier})"
+                    "[ec0d] Authenticated loopback Agent Bridge listening on {addr} (tier={agent_tier}, confirm={require_confirmation})"
                 );
             }
         }
@@ -225,4 +349,31 @@ async fn send_cli_cmd(cfg: &DaemonConfig, cmd: &str) -> ExitCode {
         let _ = (cfg, cmd);
         ExitCode::FAILURE
     }
+}
+
+fn read_system_clipboard_text() -> Option<String> {
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-o", "-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    for (bin, args) in candidates {
+        let Ok(out) = std::process::Command::new(bin)
+            .args(*args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            if let Ok(text) = String::from_utf8(out.stdout) {
+                let cleaned = text.replace(['\r', '\n'], " ");
+                if !cleaned.trim().is_empty() {
+                    return Some(cleaned);
+                }
+            }
+        }
+    }
+    None
 }

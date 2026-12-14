@@ -533,6 +533,20 @@ internal fun ContinuityHubController.handleDaemonIpcCommandImpl(
             setFocusMode(mode)
             buildJsonObject { put("ok", true); put("mode", mode) }
         }
+        "toggle_dnd" -> {
+            val current = node.focusSyncService.focusState.value.mode
+            val next = if (current == FocusSyncProtocol.MODE_OFF) {
+                FocusSyncProtocol.MODE_DND
+            } else {
+                FocusSyncProtocol.MODE_OFF
+            }
+            setFocusMode(next)
+            buildJsonObject {
+                put("ok", true)
+                put("mode", next)
+                put("dnd", next != FocusSyncProtocol.MODE_OFF)
+            }
+        }
         "handoff_tab" -> {
             val url = (payload["url"] as? JsonPrimitive)?.content ?: ""
             val title = (payload["title"] as? JsonPrimitive)?.content ?: ""

@@ -100,6 +100,9 @@ sealed class Ec0CliCommand {
     /** Global Linux desktop shortcut trigger: pops open the Quick Command Palette in running ec0. */
     data object OpenCommandPalette : Ec0CliCommand()
 
+    /** Toggle Focus / Do Not Disturb mode via running daemon IPC. */
+    data object ToggleDnd : Ec0CliCommand()
+
     companion object {
         fun parse(args: Array<String>): Ec0CliCommand = parse(args.toList())
 
@@ -256,7 +259,7 @@ sealed class Ec0CliCommand {
 
                 "--install-desktop-integration" -> {
                     var targetDir: String? = null
-                    var binPath = "ec0"
+                    var binPath: String? = null
                     var i = 1
                     while (i < args.size) {
                         when (args[i]) {
@@ -273,7 +276,10 @@ sealed class Ec0CliCommand {
                             else -> throw IllegalArgumentException("Unknown option: ${args[i]}")
                         }
                     }
-                    InstallDesktopIntegration(dataHomeDir = targetDir, binaryExecPath = binPath)
+                    InstallDesktopIntegration(
+                        dataHomeDir = targetDir,
+                        binaryExecPath = binPath ?: LinuxAutostartManager.detectCurrentExecPath(),
+                    )
                 }
 
                 "--doctor" -> {
@@ -295,6 +301,7 @@ sealed class Ec0CliCommand {
                 "--sync-clipboard" -> SyncClipboard
                 "--ring-phone" -> RingPhone
                 "--status" -> DaemonStatus
+                "--toggle-dnd" -> ToggleDnd
                 "--auto-type-otp" -> AutoTypeOtp
                 "--command-palette", "--palette" -> OpenCommandPalette
                 "--mount-vfs" -> MountVfs(unmount = args.getOrNull(1) == "--unmount")
@@ -379,12 +386,12 @@ object LinuxDesktopIntegrationGenerator {
         Exec=$safeExec --auto-type-otp
 
         [Desktop Action MountPhone]
-        Name=Mount Phone Storage (~/Phone)
+        Name=Mount Phone Storage (~/Ec0-Phone)
         Exec=$safeExec --mount-vfs
 
         [Desktop Action ToggleFocus]
-        Name=Enable Focus / Do Not Disturb
-        Exec=$safeExec --focus dnd
+        Name=Toggle Focus / Do Not Disturb
+        Exec=$safeExec --toggle-dnd
         """.trimIndent() + "\n"
     }
 
@@ -467,7 +474,7 @@ object LinuxDesktopIntegrationGenerator {
      */
     fun install(
         xdgDataHome: File = defaultXdgDataHome(),
-        binaryExecPath: String = "ec0",
+        binaryExecPath: String = LinuxAutostartManager.detectCurrentExecPath(),
     ): InstalledDesktopFiles {
         val appsDir = File(xdgDataHome, "applications").apply { mkdirs() }
         val dolphinDir = File(xdgDataHome, "kio/servicemenus").apply { mkdirs() }
@@ -482,7 +489,13 @@ object LinuxDesktopIntegrationGenerator {
 
         val nautilusFile = File(nautilusDir, "Send via ec0 AirDrop")
         nautilusFile.writeText(buildNautilusScript(binaryExecPath))
-        nautilusFile.setExecutable(true)
+        nautilusFile.setExecutable(true, false)
+        runCatching {
+            java.nio.file.Files.setPosixFilePermissions(
+                nautilusFile.toPath(),
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"),
+            )
+        }
 
         val nemoFile = File(nemoDir, "ec0-airdrop.nemo_action")
         nemoFile.writeText(buildNemoAction(binaryExecPath))

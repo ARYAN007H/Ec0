@@ -407,7 +407,8 @@ class ContinuityFeatureMatrixTest {
             fileConn.disconnect()
 
             val openCmds = server.buildOpenInFileManagerCommands()
-            assertTrue(openCmds.any { it == listOf("gio", "open", "dav://ec0@127.0.0.1:$port/") })
+            val expectedGio = VfsLoopbackWebDavServer.resolveSystemGioExecutable()
+            assertTrue(openCmds.any { it == listOf(expectedGio, "open", "dav://ec0@127.0.0.1:$port/") })
             assertTrue(openCmds.any { it == listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$port/") })
 
             val mockGvfsTarget = File(tmpDir, "gvfs-mount").apply { mkdirs() }

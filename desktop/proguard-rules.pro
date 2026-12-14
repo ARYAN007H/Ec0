@@ -9,6 +9,14 @@
     public static void main(java.lang.String[]);
 }
 
+# Preserve enum values()/valueOf(String) across ProGuard optimization (required by TrustLevel,
+# TransferState, kotlinx.serialization enums, and reflection-based enum lookups — fixes BUG-01).
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep enum ec0.** { *; }
+
 # Kotlinx Serialization (protocol models, settings, PQ handshake payloads)
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -dontnote kotlinx.serialization.AnnotationsKt

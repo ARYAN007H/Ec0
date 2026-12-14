@@ -86,7 +86,8 @@ jobs:
           mkdir -p desktop/resources/linux-x64
           cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
           cp "$MCP_BIN" desktop/resources/linux-x64/ec0-mcp
-          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp
+          cp "$RELAY_BIN" desktop/resources/linux-x64/ec0-relay
+          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp desktop/resources/linux-x64/ec0-relay
 
       - name: Build Linux JNI (libec0_core.so) targeting glibc 2.31
         run: |
@@ -167,6 +168,36 @@ jobs:
           PACKAGED_MCP=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-mcp -type f | head -n 1)
           test -x "$PACKAGED_MCP"
           "$PACKAGED_MCP" --version
+          PACKAGED_RELAY=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-relay -type f | head -n 1)
+          test -x "$PACKAGED_RELAY"
+          "$PACKAGED_RELAY" --version
+          dpkg -c "$DEB_FILE" | grep -E 'usr/bin/ec0 '
+          dpkg -c "$DEB_FILE" | grep -E 'lib/udev/rules\.d/99-ec0-uinput\.rules$'
+          DIST_APP_LIB="desktop/build/compose/binaries/main-release/app/ec0/lib/app"
+          cat <<'JAVA' > "$RUNNER_TEMP/VerifyProGuardEnums.java"
+          import java.lang.reflect.Method;
+          public class VerifyProGuardEnums {
+              public static void main(String[] args) throws Exception {
+                  String[] enums = {
+                      "ec0.core.engine.crypto.TrustLevel",
+                      "ec0.core.engine.protocol.ClipboardContentKind",
+                      "ec0.core.engine.services.DiagnosticSeverity",
+                      "ec0.ui.models.DeviceType",
+                      "ec0.ui.models.ProtocolType"
+                  };
+                  for (String name : enums) {
+                      Class<?> cls = Class.forName(name);
+                      Object[] arr = (Object[]) cls.getMethod("values").invoke(null);
+                      if (arr.length == 0) throw new AssertionError(name + ".values() was empty");
+                      Object parsed = cls.getMethod("valueOf", String.class).invoke(null, ((Enum<?>) arr[0]).name());
+                      if (parsed != arr[0]) throw new AssertionError(name + ".valueOf() mismatch");
+                  }
+                  System.out.println("PASS: ProGuard preserved enum values()/valueOf() on release JARs");
+              }
+          }
+          JAVA
+          javac -cp "$DIST_APP_LIB/*" "$RUNNER_TEMP/VerifyProGuardEnums.java"
+          java -cp "$RUNNER_TEMP:$DIST_APP_LIB/*" VerifyProGuardEnums
           unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/arm64-v8a/libec0_core.so'
           unzip -l android-app/build/outputs/apk/direct/release/android-app-direct-release.apk | grep 'lib/x86_64/libec0_core.so'
           unzip -l android-app/build/outputs/bundle/playRelease/android-app-play-release.aab | grep 'base/lib/arm64-v8a/libec0_core.so'
@@ -178,7 +209,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d)
+      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d, ec0-mcp & ec0-relay)
         run: |
           set -euo pipefail
           curl -sL -o "$RUNNER_TEMP/appimagetool" \
@@ -190,9 +221,11 @@ jobs:
           cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
           cp rust-core/target/x86_64-unknown-linux-musl/release/ec0d "$APPDIR/usr/bin/ec0d"
           cp rust-core/target/x86_64-unknown-linux-musl/release/ec0-mcp "$APPDIR/usr/bin/ec0-mcp"
-          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp"
+          cp rust-core/target/x86_64-unknown-linux-musl/release/ec0-relay "$APPDIR/usr/bin/ec0-relay"
+          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp" "$APPDIR/usr/bin/ec0-relay"
           "$APPDIR/usr/bin/ec0d" --version
           "$APPDIR/usr/bin/ec0-mcp" --version
+          "$APPDIR/usr/bin/ec0-relay" --version
           cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
           cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"

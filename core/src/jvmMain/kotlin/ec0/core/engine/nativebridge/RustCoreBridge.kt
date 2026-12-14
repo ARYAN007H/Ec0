@@ -237,6 +237,30 @@ object RustCoreBridge {
     @JvmStatic
     private external fun nativeNormalizeHandoffUrl(raw: String): String?
 
+    @JvmStatic
+    private external fun nativeClassifyClipboard(text: String, mime: String): String?
+
+    @JvmStatic
+    private external fun nativeBuildResumeHandoffUrl(
+        rawUrl: String,
+        mediaPositionSec: Long,
+        selectedText: String?,
+    ): String?
+
+    @JvmStatic
+    private external fun nativeDetectDocumentBounds(
+        width: Int,
+        height: Int,
+        grayPixels: ByteArray,
+    ): IntArray?
+
+    @JvmStatic
+    private external fun nativeEnhanceDocumentContrast(
+        width: Int,
+        height: Int,
+        grayPixels: ByteArray,
+    ): ByteArray?
+
     // ---- Safe Kotlin typed wrappers ----
 
     /** Returns Pair(ek[1184], dk[2400]) or null if native engine unavailable. */
@@ -501,5 +525,42 @@ object RustCoreBridge {
     fun normalizeHandoffUrl(raw: String): String? {
         if (!isNativeAvailable) return null
         return runCatching { nativeNormalizeHandoffUrl(raw) }.getOrNull()
+    }
+
+    /** Smart Rust clipboard classifier returning `Pair(kind, sensitive)` or null if native unavailable. */
+    fun classifyClipboard(text: String, mime: String = "text/plain"): Pair<String, Boolean>? {
+        if (!isNativeAvailable) return null
+        val encoded = runCatching { nativeClassifyClipboard(text, mime) }.getOrNull() ?: return null
+        val sep = encoded.indexOf(':')
+        if (sep <= 0 || sep >= encoded.lastIndex) return null
+        val kind = encoded.substring(0, sep)
+        val sensitive = encoded.substring(sep + 1).equals("true", ignoreCase = true)
+        return kind to sensitive
+    }
+
+    /** Builds a resume URL with YouTube `&t=Ns` timestamp or W3C Text Fragment via Rust `ec0-protocol`. */
+    fun buildResumeHandoffUrl(
+        rawUrl: String,
+        mediaPositionSec: Long = 0L,
+        selectedText: String? = null,
+    ): String? {
+        if (!isNativeAvailable) return null
+        return runCatching {
+            nativeBuildResumeHandoffUrl(rawUrl, mediaPositionSec.coerceAtLeast(0L), selectedText)
+        }.getOrNull()
+    }
+
+    /** Detects tight document crop bounds `[left, top, right, bottom]` on an 8-bit grayscale buffer. */
+    fun detectDocumentBounds(width: Int, height: Int, grayPixels: ByteArray): IntArray? {
+        if (!isNativeAvailable || width <= 0 || height <= 0 || grayPixels.size != width * height) return null
+        val bounds = runCatching { nativeDetectDocumentBounds(width, height, grayPixels) }.getOrNull() ?: return null
+        return if (bounds.size == 4) bounds else null
+    }
+
+    /** Enhances scanned document contrast and white-paper balance on an 8-bit grayscale buffer. */
+    fun enhanceDocumentContrast(width: Int, height: Int, grayPixels: ByteArray): ByteArray? {
+        if (!isNativeAvailable || width <= 0 || height <= 0 || grayPixels.size != width * height) return null
+        val enhanced = runCatching { nativeEnhanceDocumentContrast(width, height, grayPixels) }.getOrNull() ?: return null
+        return if (enhanced.size == grayPixels.size) enhanced else null
     }
 }

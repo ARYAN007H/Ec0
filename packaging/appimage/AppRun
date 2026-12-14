@@ -15,6 +15,12 @@ case "${1:-}" in
       exec "$HERE/usr/bin/ec0-mcp" "$@"
     fi
     ;;
+  --relay)
+    shift
+    if [ -x "$HERE/usr/bin/ec0-relay" ]; then
+      exec "$HERE/usr/bin/ec0-relay" "$@"
+    fi
+    ;;
   --rust-daemon)
     shift
     if [ -x "$HERE/usr/bin/ec0d" ]; then
@@ -22,7 +28,11 @@ case "${1:-}" in
     fi
     ;;
   --status|--toggle-dnd|--sync-clipboard)
-    if [ -x "$HERE/usr/bin/ec0d" ]; then
+    CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ec0"
+    RT_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+    EC0D_SOCK_A="$RT_DIR/ec0d.sock"
+    EC0D_SOCK_B="/tmp/ec0-$(id -u)/ec0d.sock"
+    if [ ! -f "$CFG_DIR/daemon_ipc.json" ] && [ -x "$HERE/usr/bin/ec0d" ] && { [ -S "$EC0D_SOCK_A" ] || [ -S "$EC0D_SOCK_B" ]; }; then
       exec "$HERE/usr/bin/ec0d" "$@"
     fi
     ;;

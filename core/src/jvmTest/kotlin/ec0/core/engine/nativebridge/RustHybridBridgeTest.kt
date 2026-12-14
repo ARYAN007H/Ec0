@@ -210,6 +210,36 @@ class RustHybridBridgeTest {
             RustCoreBridge.computeIdentitySafetyNumber(pubB, pubA),
         )
         assertNull(RustCoreBridge.extractOtp("Dinner", "See you at 1830"))
+
+        // Smart clipboard classifier, resume handoff URL, and grayscale document vision JNI parity
+        val otpClass = assertNotNull(RustCoreBridge.classifyClipboard("Your Google code is 482910", "text/plain"))
+        assertEquals("otp", otpClass.first)
+        assertTrue(otpClass.second)
+        val urlClass = assertNotNull(RustCoreBridge.classifyClipboard("https://github.com/ARYAN007H/Ec0", "text/plain"))
+        assertEquals("url", urlClass.first)
+        assertFalse(urlClass.second)
+
+        val ytResume = assertNotNull(
+            RustCoreBridge.buildResumeHandoffUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ", 125L, null),
+        )
+        assertTrue(ytResume.contains("t=125s"), "Expected YouTube timestamp in $ytResume")
+        val textResume = assertNotNull(
+            RustCoreBridge.buildResumeHandoffUrl("https://example.org/docs", 0L, "post quantum"),
+        )
+        assertTrue(textResume.contains("#:~:text="), "Expected W3C text fragment in $textResume")
+
+        val docW = 16
+        val docH = 16
+        val gray = ByteArray(docW * docH) { idx ->
+            val x = idx % docW
+            val y = idx / docW
+            if (x in 3..12 && y in 4..11) 235.toByte() else 18.toByte()
+        }
+        val bounds = assertNotNull(RustCoreBridge.detectDocumentBounds(docW, docH, gray))
+        assertEquals(4, bounds.size)
+        assertTrue(bounds[0] in 0..4 && bounds[2] >= 11, "Unexpected bounds: ${bounds.contentToString()}")
+        val enhanced = assertNotNull(RustCoreBridge.enhanceDocumentContrast(docW, docH, gray))
+        assertEquals(gray.size, enhanced.size)
     }
 
     @Test

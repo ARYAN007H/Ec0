@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 
 use crate::bridge::{BridgeError, BridgeTransport};
 use crate::protocol::{
-    prompt_definitions, render_prompt, resource_definitions, tool_definitions, JsonRpcRequest,
-    JsonRpcResponse, AGENT_INTEGRATION_GUIDE, PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION,
+    is_supported_by_headless_ec0d, prompt_definitions, render_prompt, required_tier_for_tool,
+    resource_definitions, tool_definitions, JsonRpcRequest, JsonRpcResponse, PermissionTier,
+    AGENT_INTEGRATION_GUIDE, PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION,
 };
 
 pub struct McpServer<T: BridgeTransport> {
@@ -127,7 +128,31 @@ impl<T: BridgeTransport> McpServer<T> {
                 }),
             ),
             "ping" => JsonRpcResponse::ok(id, json!({})),
-            "tools/list" => JsonRpcResponse::ok(id, json!({ "tools": tool_definitions() })),
+            "tools/list" => {
+                let tier = self
+                    .transport
+                    .current_tier()
+                    .unwrap_or(PermissionTier::Standard);
+                let headless = self.transport.is_headless_ec0d();
+                let filtered: Vec<Value> = tool_definitions()
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|tool| {
+                        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if headless && !is_supported_by_headless_ec0d(name) {
+                            return false;
+                        }
+                        required_tier_for_tool(name)
+                            .map(|req| req <= tier)
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                JsonRpcResponse::ok(id, json!({ "tools": filtered }))
+            }
             "tools/call" => self.handle_tool_call(id, params),
             "resources/list" => {
                 JsonRpcResponse::ok(id, json!({ "resources": resource_definitions() }))
@@ -195,15 +220,18 @@ impl<T: BridgeTransport> McpServer<T> {
             );
         }
 
-        let mapped_tool = match uri {
-            "ec0://status" => "ec0_get_status",
-            "ec0://devices" => "ec0_list_devices",
-            "ec0://clipboard" => "ec0_get_clipboard",
-            "ec0://notifications" => "ec0_list_notifications",
+        let (mapped_tool, default_args) = match uri {
+            "ec0://status" => ("ec0_get_status", json!({})),
+            "ec0://status-bar" => ("ec0_get_status_bar", json!({})),
+            "ec0://devices" => ("ec0_list_devices", json!({})),
+            "ec0://clipboard" => ("ec0_get_clipboard", json!({})),
+            "ec0://notifications" => ("ec0_list_notifications", json!({})),
+            "ec0://pocket-shelf" => ("ec0_pocket_shelf", json!({"action": "list"})),
+            "ec0://audit" => ("ec0_mcp_audit", json!({"action": "list"})),
             _ => return JsonRpcResponse::err(id, -32002, format!("Unknown resource URI: {}", uri)),
         };
 
-        match self.transport.invoke(mapped_tool, json!({})) {
+        match self.transport.invoke(mapped_tool, default_args) {
             Ok(data) => JsonRpcResponse::ok(
                 id,
                 json!({
@@ -410,5 +438,132 @@ mod tests {
         );
         assert!(print_client_config("claude-code", "ec0-mcp").contains("claude mcp add ec0"));
         assert!(print_client_config("codex", "ec0-mcp").contains("[mcp_servers.ec0]"));
+    }
+
+    #[test]
+    fn tools_list_respects_permission_tier_and_rejects_unknown_params() {
+        let ro_srv = McpServer::new(MockBridge {
+            tier: PermissionTier::ReadOnly,
+        });
+        let ro_tools = ro_srv
+            .handle_raw_line(r#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#)
+            .unwrap()
+            .result
+            .unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(ro_tools, 10, "ReadOnly tier must expose 10 inspection tools");
+
+        let std_srv = McpServer::new(MockBridge {
+            tier: PermissionTier::Standard,
+        });
+        let std_tools = std_srv
+            .handle_raw_line(r#"{"jsonrpc":"2.0","id":21,"method":"tools/list"}"#)
+            .unwrap()
+            .result
+            .unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(std_tools, 33, "Standard tier must expose 33 tools");
+
+        let full_srv = McpServer::new(MockBridge {
+            tier: PermissionTier::FullControl,
+        });
+        let full_tools = full_srv
+            .handle_raw_line(r#"{"jsonrpc":"2.0","id":22,"method":"tools/list"}"#)
+            .unwrap()
+            .result
+            .unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(full_tools, 39, "FullControl tier must expose all 39 tools");
+
+        // Unknown parameter keys must be rejected instead of silently ignored
+        let bad_ring = std_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"ec0_ring_device","arguments":{"active":false}}}"#,
+            )
+            .unwrap();
+        assert_eq!(bad_ring.result.as_ref().unwrap()["isError"], true);
+        assert!(bad_ring.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown parameter 'active'"));
+
+        let bad_vfs_key = std_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"ec0_list_remote_files","arguments":{"path":"/../../etc/passwd"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(bad_vfs_key.result.as_ref().unwrap()["isError"], true);
+
+        // Sleep focus mode is accepted consistently
+        let sleep_ok = std_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"ec0_set_focus_mode","arguments":{"mode":"sleep"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(sleep_ok.result.as_ref().unwrap()["isError"], false);
+
+        // ReadOnly/Standard agents can read audit feed but CANNOT self-approve or weaken policy
+        let audit_list_ok = ro_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"ec0_mcp_audit","arguments":{"action":"list"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(audit_list_ok.result.as_ref().unwrap()["isError"], false);
+
+        let audit_self_approve_blocked = std_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"ec0_mcp_audit","arguments":{"action":"approve","approval_id":"deadbeef"}}}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            audit_self_approve_blocked.result.as_ref().unwrap()["isError"],
+            true
+        );
+        assert!(audit_self_approve_blocked.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PERMISSION_DENIED"));
+
+        // New status-bar resource works out of the box
+        let bar_res = ro_srv
+            .handle_raw_line(
+                r#"{"jsonrpc":"2.0","id":28,"method":"resources/read","params":{"uri":"ec0://status-bar"}}"#,
+            )
+            .unwrap();
+        assert!(bar_res.error.is_none());
+
+        // Headless ec0d mode filters tools/list to the 21 tools ec0d actually implements
+        struct HeadlessMockBridge;
+        impl BridgeTransport for HeadlessMockBridge {
+            fn current_tier(&self) -> Result<PermissionTier, BridgeError> {
+                Ok(PermissionTier::FullControl)
+            }
+            fn is_headless_ec0d(&self) -> bool {
+                true
+            }
+            fn invoke(&self, action: &str, params: Value) -> Result<Value, BridgeError> {
+                enforce_tool_policy(action, &params, PermissionTier::FullControl)?;
+                Ok(json!({ "echoAction": action }))
+            }
+        }
+        let headless_srv = McpServer::new(HeadlessMockBridge);
+        let headless_tools = headless_srv
+            .handle_raw_line(r#"{"jsonrpc":"2.0","id":29,"method":"tools/list"}"#)
+            .unwrap()
+            .result
+            .unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(
+            headless_tools, 21,
+            "Headless ec0d mode must advertise only its 21 natively supported tools"
+        );
     }
 }

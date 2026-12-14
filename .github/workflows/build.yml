@@ -85,7 +85,8 @@ jobs:
           mkdir -p desktop/resources/linux-x64 native-handoff
           cp "$EC0D_BIN" desktop/resources/linux-x64/ec0d
           cp "$MCP_BIN" desktop/resources/linux-x64/ec0-mcp
-          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp
+          cp "$RELAY_BIN" desktop/resources/linux-x64/ec0-relay
+          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp desktop/resources/linux-x64/ec0-relay
           cp "$EC0D_BIN" native-handoff/ec0d
           cp "$RELAY_BIN" native-handoff/ec0-relay
           cp "$MCP_BIN" native-handoff/ec0-mcp
@@ -236,7 +237,8 @@ jobs:
           cp native-handoff/libec0_core_linux.so core/src/jvmMain/resources/native/linux-x86_64/libec0_core.so
           cp native-handoff/ec0d desktop/resources/linux-x64/ec0d
           cp native-handoff/ec0-mcp desktop/resources/linux-x64/ec0-mcp
-          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp native-handoff/ec0d native-handoff/ec0-mcp native-handoff/ec0-relay
+          cp native-handoff/ec0-relay desktop/resources/linux-x64/ec0-relay
+          chmod +x desktop/resources/linux-x64/ec0d desktop/resources/linux-x64/ec0-mcp desktop/resources/linux-x64/ec0-relay native-handoff/ec0d native-handoff/ec0-mcp native-handoff/ec0-relay
           cp native-handoff/libec0_core_android_arm64.so android-app/src/main/jniLibs/arm64-v8a/libec0_core.so
           cp native-handoff/libec0_core_android_x86_64.so android-app/src/main/jniLibs/x86_64/libec0_core.so
 
@@ -245,7 +247,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Package Desktop (.deb / .rpm / distributable) + Runtime Execution Smoke Test
+      - name: Package Desktop (.deb / .rpm / distributable) + Runtime Execution & ProGuard Enum Smoke Test
         run: |
           set -euo pipefail
           gradle :desktop:packageReleaseDistributionForCurrentOS :desktop:createReleaseDistributable
@@ -253,19 +255,54 @@ jobs:
           DEB_FILE=$(ls desktop/build/compose/binaries/main-release/deb/*.deb | head -n 1)
           dpkg -c "$DEB_FILE" | grep -E 'resources/ec0d$'
           dpkg -c "$DEB_FILE" | grep -E 'resources/ec0-mcp$'
+          dpkg -c "$DEB_FILE" | grep -E 'resources/ec0-relay$'
+          dpkg -c "$DEB_FILE" | grep -E 'usr/bin/ec0 '
+          dpkg -c "$DEB_FILE" | grep -E 'lib/udev/rules\.d/99-ec0-uinput\.rules$'
           # Real execution smoke test inside extracted .deb (proves binaries boot, not just +x bits)
           rm -rf "$RUNNER_TEMP/deb-smoke"
           dpkg-deb -x "$DEB_FILE" "$RUNNER_TEMP/deb-smoke"
           PACKAGED_EC0D=$(find "$RUNNER_TEMP/deb-smoke" -name ec0d -type f | head -n 1)
           PACKAGED_EC0_MCP=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-mcp -type f | head -n 1)
+          PACKAGED_RELAY=$(find "$RUNNER_TEMP/deb-smoke" -name ec0-relay -type f | head -n 1)
           test -x "$PACKAGED_EC0D"
           test -x "$PACKAGED_EC0_MCP"
+          test -x "$PACKAGED_RELAY"
           file "$PACKAGED_EC0D" | grep -qiE 'statically linked|static-pie linked'
           file "$PACKAGED_EC0_MCP" | grep -qiE 'statically linked|static-pie linked'
+          file "$PACKAGED_RELAY" | grep -qiE 'statically linked|static-pie linked'
           "$PACKAGED_EC0D" --version
           "$PACKAGED_EC0_MCP" --version
+          "$PACKAGED_RELAY" --version
+          # Verify ProGuard kept enum values()/valueOf() across release JARs (prevents BUG-01 regression)
+          DIST_APP_LIB="desktop/build/compose/binaries/main-release/app/ec0/lib/app"
+          cat <<'JAVA' > "$RUNNER_TEMP/VerifyProGuardEnums.java"
+          import java.lang.reflect.Method;
+          public class VerifyProGuardEnums {
+              public static void main(String[] args) throws Exception {
+                  String[] enums = {
+                      "ec0.core.engine.crypto.TrustLevel",
+                      "ec0.core.engine.protocol.ClipboardContentKind",
+                      "ec0.core.engine.services.DiagnosticSeverity",
+                      "ec0.ui.models.DeviceType",
+                      "ec0.ui.models.ProtocolType"
+                  };
+                  for (String name : enums) {
+                      Class<?> cls = Class.forName(name);
+                      Method values = cls.getMethod("values");
+                      Object[] arr = (Object[]) values.invoke(null);
+                      if (arr.length == 0) throw new AssertionError(name + ".values() was empty");
+                      Method valueOf = cls.getMethod("valueOf", String.class);
+                      Object parsed = valueOf.invoke(null, ((Enum<?>) arr[0]).name());
+                      if (parsed != arr[0]) throw new AssertionError(name + ".valueOf() mismatch");
+                  }
+                  System.out.println("PASS: ProGuard preserved enum values()/valueOf() on all checked ec0 enums");
+              }
+          }
+          JAVA
+          javac -cp "$DIST_APP_LIB/*" "$RUNNER_TEMP/VerifyProGuardEnums.java"
+          java -cp "$RUNNER_TEMP:$DIST_APP_LIB/*" VerifyProGuardEnums
 
-      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d & ec0-mcp)
+      - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d, ec0-mcp & ec0-relay)
         run: |
           set -euo pipefail
           curl -sL -o "$RUNNER_TEMP/appimagetool" \
@@ -277,9 +314,11 @@ jobs:
           cp -a desktop/build/compose/binaries/main-release/app/ec0/. "$APPDIR/usr/"
           cp native-handoff/ec0d "$APPDIR/usr/bin/ec0d"
           cp native-handoff/ec0-mcp "$APPDIR/usr/bin/ec0-mcp"
-          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp"
+          cp native-handoff/ec0-relay "$APPDIR/usr/bin/ec0-relay"
+          chmod +x "$APPDIR/usr/bin/ec0d" "$APPDIR/usr/bin/ec0-mcp" "$APPDIR/usr/bin/ec0-relay"
           "$APPDIR/usr/bin/ec0d" --version
           "$APPDIR/usr/bin/ec0-mcp" --version
+          "$APPDIR/usr/bin/ec0-relay" --version
           cp desktop/build/compose/binaries/main-release/app/ec0/lib/ec0.png "$APPDIR/ec0.png"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
           cp "$APPDIR/ec0.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/ec0.png"

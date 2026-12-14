@@ -33,23 +33,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.TouchApp
@@ -85,9 +91,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ec0.ui.models.AndroidAppUi
+import ec0.ui.models.ClipboardShelfItemUi
 import ec0.ui.models.ConnectedPeerSummary
 import ec0.ui.models.MediaSessionUi
 import ec0.ui.models.NotificationItem
+import ec0.ui.models.SessionSecurityUi
 import ec0.ui.models.TransferState
 import ec0.ui.models.UiBridge
 import ec0.ui.models.UiDevice
@@ -153,13 +161,16 @@ fun HomePanel(
         val remoteHandoffUrl by bridge.remoteHandoffUrl.collectAsState()
         val ec0PairingQr by bridge.pairingQr.collectAsState()
         val bridgeSelectedPeerId by bridge.selectedPeerDeviceId.collectAsState()
+        val focusMode by bridge.focusMode.collectAsState()
+        val sessionSecurity by bridge.sessionSecurity.collectAsState()
         val remoteInputAvailable = bridge.remoteInput?.available?.collectAsState()?.value == true
         var showPairDeviceQr by remember { mutableStateOf(false) }
 
+        val rootMaxWidth = maxWidth
         val cols = when {
             compact -> 1
-            maxWidth.value >= 920f -> 3
-            maxWidth.value >= 560f -> 2
+            rootMaxWidth.value >= 920f -> 3
+            rootMaxWidth.value >= 560f -> 2
             else -> 1
         }
 
@@ -554,6 +565,49 @@ fun HomePanel(
                 TransferStrip(activeTransfers.takeLast(3).asReversed())
             }
 
+            // Desktop Quick Continuity & Recent Activity row (fills wide-window canvas with calm utility)
+            if (!compact) {
+                val twoCol = rootMaxWidth.value >= 720f
+                if (twoCol) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        QuickContinuityActionsCard(
+                            focusMode = focusMode,
+                            isPeerOnline = isPeerOnline,
+                            onSetFocus = bridge::setFocusMode,
+                            onCapture = bridge::requestPhoneCapture,
+                            onRingPhone = { bridge.triggerFindMyPhone(true) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        RecentClipboardAndLinkCard(
+                            clipboardShelf = clipboardShelf.take(3),
+                            sessionSecurity = sessionSecurity,
+                            isPeerOnline = isPeerOnline,
+                            onCopyEntry = bridge::copyClipboardShelfEntry,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    QuickContinuityActionsCard(
+                        focusMode = focusMode,
+                        isPeerOnline = isPeerOnline,
+                        onSetFocus = bridge::setFocusMode,
+                        onCapture = bridge::requestPhoneCapture,
+                        onRingPhone = { bridge.triggerFindMyPhone(true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    RecentClipboardAndLinkCard(
+                        clipboardShelf = clipboardShelf.take(3),
+                        sessionSecurity = sessionSecurity,
+                        isPeerOnline = isPeerOnline,
+                        onCopyEntry = bridge::copyClipboardShelfEntry,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
             // Compact Now Playing strip (only when media is active)
             mediaSession?.let { media ->
                 CompactMediaBar(media = media, onControl = bridge::sendMediaControl)
@@ -850,6 +904,230 @@ private fun CompactNotificationsCard(
                                 shape = Ec0Shapes.tile,
                             ) { Text("Send") }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickContinuityActionsCard(
+    focusMode: String,
+    isPeerOnline: Boolean,
+    onSetFocus: (String) -> Unit,
+    onCapture: (String) -> Unit,
+    onRingPhone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = Ec0Shapes.card,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Filled.DoNotDisturbOn,
+                    contentDescription = null,
+                    tint = if (focusMode != "off") ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    "Focus & Quick Capture",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    focusMode.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (focusMode != "off") ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                listOf("off" to "Off", "work" to "Work", "meeting" to "Meeting", "dnd" to "DND").forEach { (id, label) ->
+                    val selected = focusMode.equals(id, ignoreCase = true)
+                    Surface(
+                        onClick = { onSetFocus(id) },
+                        shape = Ec0Shapes.chip,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 7.dp),
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                FilledTonalButton(
+                    onClick = { onCapture("photo") },
+                    enabled = isPeerOnline,
+                    shape = Ec0Shapes.tile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Photo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = { onCapture("document_scan") },
+                    enabled = isPeerOnline,
+                    shape = Ec0Shapes.tile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Scan", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = { onCapture("sketch") },
+                    enabled = isPeerOnline,
+                    shape = Ec0Shapes.tile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Draw, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sketch", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = onRingPhone,
+                    enabled = isPeerOnline,
+                    shape = Ec0Shapes.tile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Ring", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentClipboardAndLinkCard(
+    clipboardShelf: List<ClipboardShelfItemUi>,
+    sessionSecurity: SessionSecurityUi,
+    isPeerOnline: Boolean,
+    onCopyEntry: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = Ec0Shapes.card,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = if (isPeerOnline && sessionSecurity.postQuantumActive) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    "Clipboard Shelf & Link",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    when {
+                        isPeerOnline && sessionSecurity.postQuantumActive -> "ML-KEM-768 · #${sessionSecurity.rekeyEpoch}"
+                        isPeerOnline -> "Encrypted · #${sessionSecurity.rekeyEpoch}"
+                        else -> "Standby"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (isPeerOnline) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (clipboardShelf.isEmpty()) {
+                Text(
+                    "Copy text, links, OTP codes, or screenshots on either device to sync them here instantly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                clipboardShelf.forEachIndexed { idx, item ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(Ec0Shapes.chip)
+                            .clickable { onCopyEntry(item.id) }
+                            .padding(vertical = 3.dp),
+                    ) {
+                        Surface(
+                            shape = Ec0Shapes.chip,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                item.smartKind,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            if (item.sensitive) "Sensitive item (click to copy)" else item.preview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = "Copy",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
             }

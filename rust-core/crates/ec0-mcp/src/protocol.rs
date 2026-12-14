@@ -40,6 +40,7 @@ impl PermissionTier {
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
+    #[allow(dead_code)]
     pub jsonrpc: Option<String>,
     pub id: Option<Value>,
     pub method: String,
@@ -93,7 +94,7 @@ impl JsonRpcResponse {
 pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
     use PermissionTier::*;
     match tool_name {
-        // Read-only inspection tools
+        // Read-only inspection tools (10)
         "ec0_get_status"
         | "ec0_get_pairing_qr"
         | "ec0_list_devices"
@@ -101,16 +102,22 @@ pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
         | "ec0_list_notifications"
         | "ec0_get_active_tabs"
         | "ec0_list_remote_files"
-        | "ec0_list_sms_threads" => Some(ReadOnly),
+        | "ec0_list_sms_threads"
+        | "ec0_get_status_bar"
+        | "ec0_mcp_audit" => Some(ReadOnly),
 
-        // Standard everyday continuity actions
+        // Standard everyday continuity actions (23)
         "ec0_select_active_device"
         | "ec0_connect_device"
         | "ec0_send_clipboard"
+        | "ec0_clipboard_vault"
+        | "ec0_pocket_shelf"
+        | "ec0_ocr_document"
         | "ec0_handoff_url"
         | "ec0_send_file"
         | "ec0_read_remote_file"
         | "ec0_dismiss_notification"
+        | "ec0_notification_rule"
         | "ec0_set_focus_mode"
         | "ec0_media_control"
         | "ec0_ring_device"
@@ -120,11 +127,14 @@ pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
         | "ec0_universal_control"
         | "ec0_capture_from_phone"
         | "ec0_audio_control"
+        | "ec0_usb_transport"
+        | "ec0_mesh_switch"
         | "ec0_rotate_session_keys" => Some(Standard),
 
-        // High-impact automation actions requiring explicit opt-in
+        // High-impact automation actions requiring explicit opt-in (6)
         "ec0_remote_input"
         | "ec0_reply_notification"
+        | "ec0_notification_action"
         | "ec0_send_sms"
         | "ec0_launch_phone_app"
         | "ec0_revoke_device" => Some(FullControl),
@@ -133,9 +143,144 @@ pub fn required_tier_for_tool(tool_name: &str) -> Option<PermissionTier> {
     }
 }
 
+/// Exact subset of MCP tools implemented natively by the standalone headless `ec0d` daemon.
+/// When `ec0-mcp` connects to `ec0d` (`daemon: "ec0d-rust"`), `tools/list` filters to these
+/// 21 tools so agents never see desktop-only phone session tools advertised as broken.
+pub fn is_supported_by_headless_ec0d(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "ec0_get_status"
+            | "ec0_get_status_bar"
+            | "ec0_list_devices"
+            | "ec0_select_active_device"
+            | "ec0_mesh_switch"
+            | "ec0_get_clipboard"
+            | "ec0_send_clipboard"
+            | "ec0_clipboard_vault"
+            | "ec0_pocket_shelf"
+            | "ec0_ocr_document"
+            | "ec0_handoff_url"
+            | "ec0_get_active_tabs"
+            | "ec0_list_notifications"
+            | "ec0_dismiss_notification"
+            | "ec0_reply_notification"
+            | "ec0_notification_action"
+            | "ec0_notification_rule"
+            | "ec0_camera_control"
+            | "ec0_usb_transport"
+            | "ec0_set_focus_mode"
+            | "ec0_mcp_audit"
+    )
+}
+
+/// Allowed JSON argument keys for each ec0 MCP tool (enforces `additionalProperties: false`).
+pub fn allowed_params_for_tool(tool_name: &str) -> Option<&'static [&'static str]> {
+    match tool_name {
+        "ec0_get_status"
+        | "ec0_list_devices"
+        | "ec0_rotate_session_keys"
+        | "ec0_get_status_bar" => Some(&[]),
+        "ec0_get_active_tabs" => Some(&["limit"]),
+        "ec0_get_pairing_qr" | "ec0_list_sms_threads" => Some(&["refresh"]),
+        "ec0_select_active_device" | "ec0_connect_device" => Some(&["device_id"]),
+        "ec0_revoke_device" => Some(&["device_id", "approval_id"]),
+        "ec0_get_clipboard" => Some(&["limit", "query", "kind", "pinned_only", "approval_id"]),
+        "ec0_list_notifications" => Some(&["limit", "grouped"]),
+        "ec0_send_clipboard" => Some(&["text", "mime", "sensitive", "ttl_ms", "target", "approval_id"]),
+        "ec0_clipboard_vault" => Some(&["action", "id", "query", "kind", "pinned_only", "limit"]),
+        "ec0_pocket_shelf" => Some(&["action", "file_path", "target", "id", "limit"]),
+        "ec0_ocr_document" => Some(&["image_path", "lang", "copy_to_clipboard"]),
+        "ec0_handoff_url" => Some(&[
+            "url",
+            "title",
+            "scroll_pct",
+            "scroll_y_px",
+            "media_position_sec",
+            "selected_text",
+            "target",
+        ]),
+        "ec0_send_file" => Some(&["file_path", "device_id", "approval_id"]),
+        "ec0_list_remote_files" | "ec0_read_remote_file" => Some(&["remote_path"]),
+        "ec0_dismiss_notification" => Some(&["notification_id"]),
+        "ec0_reply_notification" => Some(&["notification_id", "reply_text", "approval_id"]),
+        "ec0_notification_action" => {
+            Some(&["notification_id", "action", "action_id", "reply_text", "approval_id"])
+        }
+        "ec0_notification_rule" => Some(&[
+            "action",
+            "package_name",
+            "muted",
+            "allow_during_focus",
+            "auto_extract_otp",
+            "priority",
+        ]),
+        "ec0_send_sms" => Some(&["address", "body", "approval_id"]),
+        "ec0_set_focus_mode" | "ec0_capture_from_phone" => Some(&["mode"]),
+        "ec0_media_control" => Some(&["action", "volume_pct"]),
+        "ec0_ring_device" => Some(&["ring"]),
+        "ec0_camera_control" => Some(&[
+            "action",
+            "lens",
+            "preset",
+            "zoom_x100",
+            "exposure_ev_x10",
+            "auto_framing",
+            "portrait_blur_pct",
+            "target_fps",
+            "pip_preview",
+            "orientation_deg",
+        ]),
+        "ec0_screen_mirror_control" => Some(&["action", "device_id"]),
+        "ec0_sidecar_control" | "ec0_audio_control" => Some(&["action"]),
+        "ec0_universal_control" => Some(&["edge", "return_cursor"]),
+        "ec0_usb_transport" => Some(&[
+            "action",
+            "enabled",
+            "stream",
+            "serial",
+            "remote_port",
+            "local_port",
+        ]),
+        "ec0_mesh_switch" => Some(&[
+            "action",
+            "query",
+            "target",
+            "device_id",
+            "alias",
+            "device_type",
+            "online",
+            "battery_pct",
+            "charging",
+            "signal_dbm",
+            "usb_serial",
+        ]),
+        "ec0_mcp_audit" => Some(&[
+            "action",
+            "limit",
+            "approval_id",
+            "enabled",
+            "approval_ttl_ms",
+            "desktop_notifications",
+            "tools",
+        ]),
+        "ec0_remote_input" => Some(&[
+            "action",
+            "x_permille",
+            "y_permille",
+            "end_x_permille",
+            "end_y_permille",
+            "duration_ms",
+            "text",
+            "approval_id",
+        ]),
+        "ec0_launch_phone_app" => Some(&["package_name", "approval_id"]),
+        _ => None,
+    }
+}
+
 /// Complete catalog of ec0 MCP tools with concise descriptions and strict JSON Schemas.
 pub fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "ec0_get_status",
             "description": "Get live status of the ec0 continuity engine: active transport, connected device count, security suite, focus mode, mirror/sidecar/universal-control/camera state, and current AI permission tier.",
@@ -190,37 +335,65 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "ec0_get_clipboard",
-            "description": "Read the current desktop clipboard summary and recent non-sensitive cross-device clipboard shelf items.",
+            "description": "Search and read recent non-sensitive cross-device clipboard vault items with optional type/pinned filters and automatic 60s sensitive-item expiry.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+                    "query": { "type": "string", "description": "Optional case-insensitive search filter." },
+                    "kind": { "type": "string", "enum": ["text", "url", "otp", "code", "image", "secret"] },
+                    "pinned_only": { "type": "boolean", "default": false },
+                    "approval_id": { "type": "string", "description": "Optional user approval token if confirmation policy gates clipboard reads." }
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "ec0_send_clipboard",
-            "description": "Copy text to the local clipboard and immediately push it over the encrypted channel to a specific paired device or all connected devices.",
+            "description": "Copy text to the clipboard vault (auto-classifying secrets/OTPs with 60s auto-expiry) and push to a specific paired device or all connected devices.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "text": { "type": "string", "minLength": 1, "maxLength": 262144, "description": "UTF-8 text to sync to paired device clipboard(s)." },
-                    "target": { "type": "string", "default": "all", "description": "'all' (default) or a specific paired device_id." }
+                    "mime": { "type": "string", "default": "text/plain" },
+                    "sensitive": { "type": "boolean", "description": "Explicitly mark item sensitive for 60s auto-expiry and zeroization." },
+                    "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+                    "target": { "type": "string", "default": "all", "description": "'all' (default), 'active', or comma-separated paired device IDs/aliases." },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["text"],
                 "additionalProperties": false
             }
         },
         {
+            "name": "ec0_clipboard_vault",
+            "description": "Pin, unpin, search, remove, or purge expired items in the ec0 Clipboard History Vault.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["pin", "unpin", "remove", "clear_unpinned", "purge_expired", "search"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "query": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["text", "url", "otp", "code", "image", "secret"] },
+                    "pinned_only": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "ec0_handoff_url",
-            "description": "Hand off an http:// or https:// URL or active browser tab (with optional title and media timestamp) so it opens or appears as a 1-tap Handoff banner on paired devices.",
+            "description": "Hand off an http:// or https:// URL or active browser tab with reading scroll position, selected text fragment, or media timestamp so it resumes seamlessly on paired devices.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Safe http:// or https:// URL to hand off." },
                     "title": { "type": "string", "default": "", "description": "Optional page or video title." },
+                    "scroll_pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+                    "scroll_y_px": { "type": "integer", "minimum": 0, "default": 0 },
                     "media_position_sec": { "type": "integer", "minimum": 0, "default": 0 },
+                    "selected_text": { "type": "string", "maxLength": 1024, "description": "Optional highlighted text snippet for W3C Text Fragment resume." },
                     "target": { "type": "string", "default": "all", "description": "'all' or a specific paired device_id." }
                 },
                 "required": ["url"],
@@ -229,10 +402,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "ec0_get_active_tabs",
-            "description": "Get the latest browser tab or URL handed off from paired mobile devices.",
+            "description": "Get recent browser tabs handed off between devices along with synthesized reading/timestamp resume URLs.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+                },
                 "additionalProperties": false
             }
         },
@@ -243,7 +418,8 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string", "description": "Absolute local path to an existing regular file." },
-                    "device_id": { "type": "string", "description": "Optional target paired device_id. Omit to send to the currently active paired device, or pass 'all' to fan out to all connected devices." }
+                    "device_id": { "type": "string", "description": "Optional target paired device_id. Omit to send to the currently active paired device, or pass 'all' to fan out to all connected devices." },
+                    "approval_id": { "type": "string", "description": "Optional user approval token if confirmation policy gates file sends." }
                 },
                 "required": ["file_path"],
                 "additionalProperties": false
@@ -274,11 +450,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "ec0_list_notifications",
-            "description": "List recent notifications relayed from paired Android devices (including app name, title, body, reply capability, and extracted 2FA OTP codes).",
+            "description": "List recent notifications relayed from paired Android devices (flat or grouped by conversation thread, with quick actions and extracted 2FA OTP codes).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
+                    "grouped": { "type": "boolean", "default": false, "description": "Group notifications into per-app conversation thread summaries." }
                 },
                 "additionalProperties": false
             }
@@ -302,9 +479,43 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "notification_id": { "type": "string" },
-                    "reply_text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                    "reply_text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["notification_id", "reply_text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_notification_action",
+            "description": "[Requires Full Control tier] Trigger an inline quick action (mark_read, archive, delete, reply, open, custom) on a relayed phone notification.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "notification_id": { "type": "string" },
+                    "action": { "type": "string", "enum": ["mark_read", "archive", "delete", "reply", "open", "custom"] },
+                    "action_id": { "type": "string" },
+                    "reply_text": { "type": "string", "maxLength": 2000 },
+                    "approval_id": { "type": "string" }
+                },
+                "required": ["notification_id", "action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_notification_rule",
+            "description": "Configure smart per-app notification routing rules (mute noisy apps, allow urgent apps during Focus Mode, toggle OTP extraction).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["set", "remove", "list"] },
+                    "package_name": { "type": "string", "minLength": 3, "maxLength": 160 },
+                    "muted": { "type": "boolean", "default": false },
+                    "allow_during_focus": { "type": "boolean", "default": false },
+                    "auto_extract_otp": { "type": "boolean", "default": true },
+                    "priority": { "type": "string", "enum": ["low", "default", "high", "urgent"], "default": "default" }
+                },
+                "required": ["action"],
                 "additionalProperties": false
             }
         },
@@ -326,7 +537,8 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "address": { "type": "string", "minLength": 3, "maxLength": 32, "description": "Recipient phone number." },
-                    "body": { "type": "string", "minLength": 1, "maxLength": 1600, "description": "SMS message text." }
+                    "body": { "type": "string", "minLength": 1, "maxLength": 1600, "description": "SMS message text." },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["address", "body"],
                 "additionalProperties": false
@@ -338,7 +550,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "mode": { "type": "string", "enum": ["off", "dnd", "work", "meeting"] }
+                    "mode": { "type": "string", "enum": ["off", "dnd", "work", "meeting", "sleep"] }
                 },
                 "required": ["mode"],
                 "additionalProperties": false
@@ -370,17 +582,30 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "ec0_camera_control",
-            "description": "Control Continuity Camera (use phone as virtual webcam/mic on Linux).",
+            "description": "Control Adaptive Phone Webcam Studio (lens switching, exposure EV, zoom, torch, auto-framing, portrait blur, PiP preview, FPS, orientation).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["start", "stop", "switch_lens", "toggle_mic", "flash_on", "flash_off", "zoom"] },
-                    "zoom_x100": { "type": "integer", "minimum": 100, "maximum": 500, "description": "Used when action is 'zoom' (100 = 1x, 200 = 2x)." }
+                    "action": { "type": "string", "enum": ["start", "stop", "switch_lens", "toggle_mic", "flash_on", "flash_off", "zoom", "studio_patch", "set_preset"] },
+                    "lens": { "type": "string", "enum": ["back", "front", "ultra_wide"] },
+                    "preset": { "type": "string", "enum": ["balanced", "low_light", "presentation", "portrait"] },
+                    "zoom_x100": { "type": "integer", "minimum": 100, "maximum": 500 },
+                    "exposure_ev_x10": { "type": "integer", "minimum": -20, "maximum": 20 },
+                    "auto_framing": { "type": "boolean" },
+                    "portrait_blur_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "target_fps": { "type": "integer", "enum": [15, 24, 30, 60] },
+                    "pip_preview": { "type": "boolean" },
+                    "orientation_deg": { "type": "integer", "enum": [0, 90, 180, 270] }
                 },
                 "required": ["action"],
                 "additionalProperties": false
             }
-        },
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
+    let pro_tools = json!([
         {
             "name": "ec0_screen_mirror_control",
             "description": "Start or stop Zero-ADB encrypted screen mirroring for the active paired phone, or save a screenshot of the active mirror frame.",
@@ -453,7 +678,8 @@ pub fn tool_definitions() -> Value {
                     "end_x_permille": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 500 },
                     "end_y_permille": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 500 },
                     "duration_ms": { "type": "integer", "minimum": 10, "maximum": 2000, "default": 120 },
-                    "text": { "type": "string", "maxLength": 2048 }
+                    "text": { "type": "string", "maxLength": 2048 },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -465,7 +691,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "package_name": { "type": "string", "minLength": 3, "maxLength": 160 }
+                    "package_name": { "type": "string", "minLength": 3, "maxLength": 160 },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["package_name"],
                 "additionalProperties": false
@@ -486,13 +713,114 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "device_id": { "type": "string" }
+                    "device_id": { "type": "string" },
+                    "approval_id": { "type": "string" }
                 },
                 "required": ["device_id"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "ec0_pocket_shelf",
+            "description": "Manage the Wayland/Hyprland Drag-and-Drop Pocket Shelf AirDrop queue (enqueue local files, inspect live transfer progress, cancel, or clear finished items).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["enqueue", "list", "cancel", "clear_finished"] },
+                    "file_path": { "type": "string", "description": "Absolute local file path for 'enqueue'." },
+                    "target": { "type": "string", "default": "active" },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 64, "default": 20 }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_get_status_bar",
+            "description": "Fetch live Waybar / Noctalia / Hyprpanel JSON status pill containing active phone battery, charging state, signal dBm, transport, unread notifications, and pending approvals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_ocr_document",
+            "description": "Run local privacy-preserving OCR on a scanned document image, extracting clean text, URLs, and 2FA OTP codes with optional clipboard copy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image_path": { "type": "string", "description": "Absolute local path to scanned image file." },
+                    "lang": { "type": "string", "default": "eng", "description": "Tesseract language code (e.g. 'eng', 'eng+deu')." },
+                    "copy_to_clipboard": { "type": "boolean", "default": false }
+                },
+                "required": ["image_path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_usb_transport",
+            "description": "Inspect or trigger Zero-Config USB Tethering / ADB Auto-Boost fallback for high-bandwidth streams (Sidecar, Phone Drive, Webcam, Mirror).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "probe", "set_auto_boost", "select_stream", "setup_tunnel"] },
+                    "enabled": { "type": "boolean" },
+                    "stream": { "type": "string", "enum": ["control_plane", "clipboard", "file_transfer", "phone_drive", "webcam", "screen_mirror", "sidecar"] },
+                    "serial": { "type": "string", "maxLength": 128, "description": "Optional USB ADB serial for 'setup_tunnel'." },
+                    "remote_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 53318 },
+                    "local_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 53318 }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_mesh_switch",
+            "description": "Multi-device mesh Ctrl+K fuzzy target search, quick target switch, and peer registration across phones, tablets, and laptops.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "select", "register"] },
+                    "query": { "type": "string" },
+                    "target": { "type": "string" },
+                    "device_id": { "type": "string" },
+                    "alias": { "type": "string" },
+                    "device_type": { "type": "string", "enum": ["phone", "tablet", "laptop", "desktop"] },
+                    "online": { "type": "boolean" },
+                    "battery_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "charging": { "type": "boolean" },
+                    "signal_dbm": { "type": "integer", "minimum": -120, "maximum": 0 },
+                    "usb_serial": { "type": "string" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ec0_mcp_audit",
+            "description": "Inspect the auditable AI agent activity feed and pending user confirmation requests (mutating approve/reject/set_policy actions require Full Control tier).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "pending", "approve", "reject", "set_policy"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                    "approval_id": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "approval_ttl_ms": { "type": "integer", "minimum": 5000, "maximum": 600000 },
+                    "desktop_notifications": { "type": "boolean" },
+                    "tools": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
         }
-    ])
+    ]);
+    if let Some(extra) = pro_tools.as_array() {
+        tools.extend(extra.iter().cloned());
+    }
+    Value::Array(tools)
 }
 
 /// Read-only MCP Resources exposed to agents for ambient context loading.
@@ -505,6 +833,12 @@ pub fn resource_definitions() -> Value {
             "mimeType": "application/json"
         },
         {
+            "uri": "ec0://status-bar",
+            "name": "Waybar / Noctalia / Hyprpanel Status Pill",
+            "description": "Live phone battery, charging, signal strength, transport, unread count, and active transfers.",
+            "mimeType": "application/json"
+        },
+        {
             "uri": "ec0://devices",
             "name": "Paired & Nearby Devices",
             "description": "All paired phones/tablets with live online state, battery level, and transport.",
@@ -512,14 +846,26 @@ pub fn resource_definitions() -> Value {
         },
         {
             "uri": "ec0://clipboard",
-            "name": "Universal Clipboard Shelf",
-            "description": "Recent non-sensitive cross-device clipboard items.",
+            "name": "Universal Clipboard Vault",
+            "description": "Recent non-sensitive cross-device clipboard items with pinned entries and smart types.",
             "mimeType": "application/json"
         },
         {
             "uri": "ec0://notifications",
             "name": "Relayed Phone Notifications",
-            "description": "Recent Android notifications and extracted 2FA OTP codes.",
+            "description": "Recent Android notifications, thread summaries, and extracted 2FA OTP codes.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": "ec0://pocket-shelf",
+            "name": "Pocket Shelf Drop Queue",
+            "description": "Active and queued drag-and-drop AirDrop file transfers.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": "ec0://audit",
+            "name": "MCP Activity Feed & Pending Approvals",
+            "description": "Redacted timeline of AI agent actions and pending user confirmation prompts.",
             "mimeType": "application/json"
         },
         {
@@ -551,7 +897,7 @@ pub fn prompt_definitions() -> Value {
             "name": "focus_workspace",
             "description": "Enable Work or Meeting Focus mode across all paired devices and pause active media playback.",
             "arguments": [
-                { "name": "mode", "description": "dnd, work, meeting, or off", "required": true }
+                { "name": "mode", "description": "dnd, work, meeting, sleep, or off", "required": true }
             ]
         },
         {
@@ -639,7 +985,7 @@ You are connected to **ec0** — a private, post-quantum encrypted Linux + Andro
    - `read_only`: Inspection only (`ec0_get_status`, `ec0_list_devices`, `ec0_get_clipboard`, `ec0_list_notifications`, `ec0_list_remote_files`, `ec0_list_sms_threads`).
    - `standard` (default): Everyday continuity (`ec0_send_clipboard`, `ec0_handoff_url`, `ec0_send_file`, `ec0_read_remote_file`, `ec0_set_focus_mode`, `ec0_media_control`, `ec0_ring_device`, `ec0_camera_control`, `ec0_screen_mirror_control`).
    - `full_control` (opt-in): High-impact actions (`ec0_remote_input`, `ec0_reply_notification`, `ec0_send_sms`, `ec0_launch_phone_app`, `ec0_revoke_device`).
-   If a tool returns `PERMISSION_DENIED`, tell the user to open **ec0 -> Settings -> Power Mode -> AI Agents (MCP)** and switch Permission Tier to **Full Control**.
+   If a tool returns `PERMISSION_DENIED`, tell the user to open **ec0 -> Settings -> Power User Mode -> AI Agents & MCP (Rust ec0-mcp)** and switch Permission Tier to **Full Control**.
 3. **Multi-device fan-out**: Passing `"target": "all"` to `ec0_send_clipboard`, `ec0_handoff_url`, or `"device_id": "all"` to `ec0_send_file` fans out simultaneously across every connected phone and tablet.
 4. **Confirm outbound messages**: Always ask the user before calling `ec0_send_sms`, `ec0_reply_notification`, or `ec0_revoke_device`.
 "#;

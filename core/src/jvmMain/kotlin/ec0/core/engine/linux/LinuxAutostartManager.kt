@@ -84,6 +84,8 @@ class LinuxAutostartManager(
             }
             val installed = File("/usr/bin/ec0")
             if (installed.isFile) return installed.absolutePath
+            val optInstalled = File("/opt/ec0/bin/ec0")
+            if (optInstalled.isFile) return optInstalled.absolutePath
             val localBin = File(System.getProperty("user.home", "."), ".local/bin/ec0")
             if (localBin.isFile) return localBin.absolutePath
             return "ec0"

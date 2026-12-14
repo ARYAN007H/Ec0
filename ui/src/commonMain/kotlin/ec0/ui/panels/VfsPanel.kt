@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -111,6 +112,7 @@ fun VfsPanel(
 ) {
     val browseState by bridge.vfsBrowseState.collectAsState()
     val webDavMountUrl by bridge.webDavMountUrl.collectAsState()
+    val phoneDriveSymlinkPath by bridge.phoneDriveSymlinkPath.collectAsState()
     var pathInput by remember { mutableStateOf("/") }
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(VfsSortMode.NAME) }
@@ -164,38 +166,99 @@ fun VfsPanel(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("Phone storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Browse, preview photos & pull files over your encrypted link",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (bridge.hasDesktopIntegration) {
-                    FilledTonalButton(
-                        onClick = bridge::toggleWebDavPhoneMount,
-                        shape = Ec0Shapes.pill,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackHeader = maxWidth < 460.dp
+                if (stackHeader) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (webDavMountUrl != null) "Unmount ~/Phone" else "Mount ~/Phone", maxLines = 1, softWrap = false)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("Phone storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Browse, preview photos & pull files over your encrypted link",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (bridge.hasDesktopIntegration) {
+                                FilledTonalButton(
+                                    onClick = bridge::toggleWebDavPhoneMount,
+                                    shape = Ec0Shapes.pill,
+                                ) {
+                                    Text(
+                                        when {
+                                            phoneDriveSymlinkPath != null -> "Unmount ~/Ec0-Phone"
+                                            webDavMountUrl != null -> "Stop WebDAV"
+                                            else -> "Mount ~/Ec0-Phone"
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            browseState?.entries?.let { entries ->
+                                Surface(shape = Ec0Shapes.pill, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    Text(
+                                        "${visibleEntries.size} / ${entries.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                }
-                browseState?.entries?.let { entries ->
-                    Surface(shape = Ec0Shapes.pill, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Text(
-                            "${visibleEntries.size} / ${entries.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Phone storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Browse, preview photos & pull files over your encrypted link",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (bridge.hasDesktopIntegration) {
+                            FilledTonalButton(
+                                onClick = bridge::toggleWebDavPhoneMount,
+                                shape = Ec0Shapes.pill,
+                            ) {
+                                Text(
+                                    when {
+                                        phoneDriveSymlinkPath != null -> "Unmount ~/Ec0-Phone"
+                                        webDavMountUrl != null -> "Stop WebDAV"
+                                        else -> "Mount ~/Ec0-Phone"
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        browseState?.entries?.let { entries ->
+                            Surface(shape = Ec0Shapes.pill, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Text(
+                                    "${visibleEntries.size} / ${entries.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             webDavMountUrl?.let { mountUrl ->
+                val activeSymlink = phoneDriveSymlinkPath
                 Surface(
                     shape = Ec0Shapes.chip,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -203,7 +266,11 @@ fun VfsPanel(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "WebDAV mounted (auth-protected): $mountUrl",
+                        if (activeSymlink != null) {
+                            "Phone Drive mounted: $activeSymlink ($mountUrl)"
+                        } else {
+                            "WebDAV loopback ready (auth-protected): $mountUrl — GVFS mount unavailable, browse in-app below"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -285,38 +352,61 @@ fun VfsPanel(
 
             // Search & Sort controls once a directory is loaded
             if ((browseState?.entries?.size ?: 0) > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Filter files in folder…", style = MaterialTheme.typography.bodySmall) },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        singleLine = true,
-                        shape = Ec0Shapes.chip,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        VfsSortMode.entries.forEach { mode ->
-                            val selected = sortMode == mode
-                            Surface(
-                                onClick = { sortMode = mode },
-                                shape = Ec0Shapes.chip,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ) {
-                                Text(
-                                    mode.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackControls = maxWidth < 460.dp
+                    val sortChips: @Composable () -> Unit = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            VfsSortMode.entries.forEach { mode ->
+                                val selected = sortMode == mode
+                                Surface(
+                                    onClick = { sortMode = mode },
+                                    shape = Ec0Shapes.chip,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
+                        }
+                    }
+                    if (stackControls) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Filter files in folder…", style = MaterialTheme.typography.bodySmall) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                singleLine = true,
+                                shape = Ec0Shapes.chip,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            sortChips()
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Filter files in folder…", style = MaterialTheme.typography.bodySmall) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                singleLine = true,
+                                shape = Ec0Shapes.chip,
+                                modifier = Modifier.weight(1f),
+                            )
+                            sortChips()
                         }
                     }
                 }

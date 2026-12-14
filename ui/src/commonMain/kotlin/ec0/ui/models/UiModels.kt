@@ -119,7 +119,7 @@ data class McpBridgeStatusUi(
     val port: Int = 0,
     val permissionTier: String = "standard",
     val bridgeFilePath: String = "~/.config/ec0/agent-bridge.json",
-    val toolCount: Int = 25,
+    val toolCount: Int = 39,
     val lastActionSummary: String = "No AI agent calls yet",
 )
 

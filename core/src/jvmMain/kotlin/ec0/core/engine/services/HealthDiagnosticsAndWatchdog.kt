@@ -117,13 +117,7 @@ class DiagnosticRingBuffer(
  * Read-only system probe runner powering the "Diagnose & Auto-Fix" Health Center.
  */
 class SystemHealthDiagnosticsRunner(
-    private val commandRunner: (List<String>) -> Int = { argv ->
-        runCatching {
-            val proc = ProcessBuilder(argv).redirectErrorStream(true).start()
-            proc.inputStream.close()
-            if (proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) proc.exitValue() else -1
-        }.getOrDefault(-1)
-    },
+    private val commandRunner: (List<String>) -> Int = { argv -> defaultCommandRunner(argv) },
     private val uinputFile: File = File("/dev/uinput"),
     private val v4l2ModuleDir: File = File("/sys/module/v4l2loopback"),
     private val keystoreBackendProvider: () -> KeySealerBackend = { KeySealerBackend.FILE_0600 },
@@ -174,12 +168,14 @@ class SystemHealthDiagnosticsRunner(
     }
 
     private fun checkGvfsPhoneDrive(): DiagnosticCheckResult {
-        val gioOk = commandRunner(listOf("gio", "version")) == 0
+        val gioBin = VfsLoopbackWebDavServer.resolveSystemGioExecutable()
+        val gioOk = commandRunner(listOf(gioBin, "version")) == 0 ||
+            (gioBin != "gio" && commandRunner(listOf("gio", "version")) == 0)
         return DiagnosticCheckResult(
             id = "gvfs_mount",
             title = "Phone Drive Mounting (GVFS / WebDAV)",
             severity = if (gioOk) DiagnosticSeverity.OK else DiagnosticSeverity.WARN,
-            summary = if (gioOk) "`gio` is available for rootless ~/Ec0-Phone mounting." else "`gio` not found; Dolphin/Nautilus WebDAV fallback still works.",
+            summary = if (gioOk) "`$gioBin` is available for rootless ~/Ec0-Phone mounting." else "`gio` not found; Dolphin/Nautilus WebDAV fallback still works.",
             fixHint = if (gioOk) "" else "Install `gvfs` and `gvfs-dav` (or `gvfs-backends` on Debian/Ubuntu) for native ~/Ec0-Phone mounting.",
         )
     }
@@ -277,6 +273,20 @@ class SystemHealthDiagnosticsRunner(
     }
 
     companion object {
+        fun defaultCommandRunner(argv: List<String>): Int = runCatching {
+            val proc = ProcessBuilder(argv)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            runCatching { proc.outputStream.close() }
+            if (proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.exitValue()
+            } else {
+                proc.destroyForcibly()
+                -1
+            }
+        }.getOrDefault(-1)
+
         private fun defaultMulticastProbe(): Boolean {
             return runCatching {
                 MulticastSocket().use { sock ->

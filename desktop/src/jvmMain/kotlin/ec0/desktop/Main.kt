@@ -72,7 +72,8 @@ fun main(args: Array<String>) {
                   --send <file...>              Send files via running ec0 daemon
                   --sync-clipboard              Push current Linux clipboard to paired phone immediately
                   --ring-phone                  Ring paired phone via Find My
-                  --focus <off|dnd|work|sleep>  Sync bidirectional Focus / Do Not Disturb mode
+                  --toggle-dnd                  Toggle Do Not Disturb focus mode across paired devices
+                  --focus <off|dnd|work|meeting|sleep>  Sync bidirectional Focus / Do Not Disturb mode
                   --handoff-tab <url> [--title T] [--pos S]  Hand off browser tab to phone
                   --auto-type-otp               Auto-type the latest extracted 2FA OTP code
                   --mount-vfs [--unmount]       Mount/unmount phone storage via WebDAV
@@ -86,6 +87,7 @@ fun main(args: Array<String>) {
         }
         is Ec0CliCommand.Doctor -> Ec0HeadlessDaemon.runDoctorCli(json = cmd.json)
         Ec0CliCommand.DaemonStatus -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("status"))
+        Ec0CliCommand.ToggleDnd -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("toggle_dnd"))
         Ec0CliCommand.AutoTypeOtp -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("auto_type_otp"))
         Ec0CliCommand.OpenCommandPalette -> {
             val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("open_command_palette")

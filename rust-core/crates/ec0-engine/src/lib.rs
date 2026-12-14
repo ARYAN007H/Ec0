@@ -4,15 +4,33 @@
 //! - Single-instance Unix Domain Socket IPC (`PING`, `STATUS`, `TOGGLE_DND`, `CLIP:...`)
 //! - Thread-safe `ContinuityHub` clipboard shelf and Focus/DND state
 
-use ec0_protocol::{vfs_is_inside_root, ClipboardEntry, ClipboardShelf, WireEnvelope};
+pub mod agent_bridge;
+pub mod mcp_audit;
+pub mod mesh;
+pub mod ocr_runner;
+pub mod pocket_shelf;
+pub mod status_bar;
+pub mod usb_transport;
+
+pub use agent_bridge::run_loopback_agent_bridge;
+
+use ec0_protocol::{
+    vfs_is_inside_root, ClipboardEntry, ClipboardShelf, ClipboardVault, ClipboardVaultItem,
+    NotificationRouter, TabHandoffHistory, WebcamStudioState, WireEnvelope,
+};
+use mcp_audit::McpAuditManager;
+use mesh::DeviceMesh;
+use pocket_shelf::PocketShelfQueue;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use status_bar::{build_status_bar_payload, StatusBarPayload};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use usb_transport::probe_usb_adb_devices;
 
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
@@ -26,6 +44,28 @@ pub struct DaemonConfig {
     pub device_name: String,
 }
 
+/// Resolves a Linux `SUN_LEN`-safe Unix domain socket path for `ec0d.sock`.
+/// Linux limits `sockaddr_un.sun_path` to 108 bytes including NUL; if `$XDG_RUNTIME_DIR/ec0d.sock`
+/// exceeds 100 bytes, transparently falls back to `/tmp/ec0-<uid>/ec0d.sock`.
+pub fn resolve_ipc_socket_path(runtime_dir: &str) -> PathBuf {
+    let candidate = PathBuf::from(runtime_dir).join("ec0d.sock");
+    if candidate.as_os_str().len() <= 100 {
+        return candidate;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self")
+            .map(|m| m.uid())
+            .unwrap_or_else(|_| std::process::id());
+        PathBuf::from(format!("/tmp/ec0-{uid}/ec0d.sock"))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from("/tmp/ec0d.sock")
+    }
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         let runtime_dir =
@@ -34,7 +74,7 @@ impl Default for DaemonConfig {
         Self {
             webdav_port: 53320,
             vfs_root: PathBuf::from(&home_dir).join("Ec0-Phone-Root"),
-            ipc_socket_path: PathBuf::from(&runtime_dir).join("ec0d.sock"),
+            ipc_socket_path: resolve_ipc_socket_path(&runtime_dir),
             token_file_path: PathBuf::from(&runtime_dir).join("ec0d-webdav.token"),
             device_name: std::env::var("HOSTNAME").unwrap_or_else(|_| "Linux-Desktop".to_string()),
         }
@@ -53,7 +93,7 @@ pub fn generate_session_token_hex() -> String {
 }
 
 /// Constant-time byte slice equality to avoid timing leaks on Bearer/Basic tokens.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -90,7 +130,7 @@ fn decode_basic_base64(input: &str) -> Option<String> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     fn val(b: u8) -> Option<u8> {
@@ -104,7 +144,7 @@ fn decode_basic_base64(input: &str) -> Option<String> {
         }
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -222,39 +262,151 @@ fn resolve_contained_path(canonical_root: &Path, uri_path: &str) -> Result<PathB
 
 pub struct ContinuityHub {
     pub shelf: Mutex<ClipboardShelf>,
+    pub vault: Mutex<ClipboardVault>,
     pub dnd_enabled: Mutex<bool>,
+    pub focus_mode: Mutex<String>,
     pub last_envelope: Mutex<Option<WireEnvelope>>,
+    pub mesh: Mutex<DeviceMesh>,
+    pub notifications: Mutex<NotificationRouter>,
+    pub tab_handoffs: Mutex<TabHandoffHistory>,
+    pub webcam: Mutex<WebcamStudioState>,
+    pub pocket_shelf: Mutex<PocketShelfQueue>,
+    pub mcp_audit: Mutex<McpAuditManager>,
 }
 
 impl ContinuityHub {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             shelf: Mutex::new(ClipboardShelf::new(20)),
+            vault: Mutex::new(ClipboardVault::new(50)),
             dnd_enabled: Mutex::new(false),
+            focus_mode: Mutex::new("off".to_string()),
             last_envelope: Mutex::new(None),
+            mesh: Mutex::new(DeviceMesh::new()),
+            notifications: Mutex::new(NotificationRouter::default()),
+            tab_handoffs: Mutex::new(TabHandoffHistory::new(20)),
+            webcam: Mutex::new(WebcamStudioState::default()),
+            pocket_shelf: Mutex::new(PocketShelfQueue::new()),
+            mcp_audit: Mutex::new(McpAuditManager::new()),
+        })
+    }
+
+    /// Spawns a lightweight background sweeper that purges expired sensitive clipboard items
+    /// (zeroizing memory) and expired MCP approval requests every 10 seconds.
+    pub fn spawn_background_maintenance(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(10));
+            loop {
+                interval.tick().await;
+                let ts = now_ms();
+                let _ = hub.vault.lock().await.purge_expired(ts);
+                let _ = hub.mcp_audit.lock().await.prune_expired(ts);
+            }
         })
     }
 
     pub async fn push_clipboard(&self, text: String, origin: String, sensitive: bool) {
-        let mut shelf = self.shelf.lock().await;
-        shelf.push(ClipboardEntry {
+        let ts = now_ms();
+        {
+            let mut shelf = self.shelf.lock().await;
+            shelf.push(ClipboardEntry {
+                text: text.clone(),
+                origin_device: origin.clone(),
+                timestamp_ms: ts,
+                sensitive,
+            });
+        }
+        let mut vault = self.vault.lock().await;
+        let _ = vault.push(
             text,
-            origin_device: origin,
-            timestamp_ms: now_ms(),
-            sensitive,
-        });
+            "text/plain",
+            origin,
+            ts,
+            if sensitive { Some(true) } else { None },
+            None,
+        );
+    }
+
+    pub async fn push_clipboard_vault(
+        &self,
+        text: String,
+        mime: &str,
+        origin: &str,
+        explicit_sensitive: Option<bool>,
+        custom_ttl_ms: Option<u64>,
+    ) -> Option<ClipboardVaultItem> {
+        let ts = now_ms();
+        let item = {
+            let mut vault = self.vault.lock().await;
+            vault.push(
+                text.clone(),
+                mime,
+                origin,
+                ts,
+                explicit_sensitive,
+                custom_ttl_ms,
+            )?
+        };
+        {
+            let mut shelf = self.shelf.lock().await;
+            shelf.push(ClipboardEntry {
+                text,
+                origin_device: origin.to_string(),
+                timestamp_ms: ts,
+                sensitive: item.sensitive,
+            });
+        }
+        Some(item)
+    }
+
+    pub async fn status_bar_payload(&self, ts: u64) -> StatusBarPayload {
+        let focus_mode = self.focus_mode.lock().await.clone();
+        let unread = self.notifications.lock().await.unread_count();
+        let pocket_active = self.pocket_shelf.lock().await.active_count();
+        let pending_approvals = self.mcp_audit.lock().await.pending_count(ts);
+        let webcam_active = self.webcam.lock().await.active;
+        let mesh = self.mesh.lock().await;
+        build_status_bar_payload(
+            &mesh,
+            &focus_mode,
+            unread,
+            pocket_active,
+            pending_approvals,
+            webcam_active,
+        )
     }
 
     pub async fn status_json(&self) -> String {
-        let shelf_len = self.shelf.lock().await.len();
+        let ts = now_ms();
+        let (shelf_len, pinned_len) = {
+            let mut vault = self.vault.lock().await;
+            vault.purge_expired(ts);
+            (vault.len(), vault.pinned_count())
+        };
         let dnd = *self.dnd_enabled.lock().await;
-        format!(
-            "{{\"engine\":\"ec0d-rust\",\"webdav\":\"authenticated-loopback\",\"clipboard_items\":{shelf_len},\"dnd\":{dnd}}}"
-        )
+        let focus_mode = self.focus_mode.lock().await.clone();
+        let connected_devices = self.mesh.lock().await.connected_count();
+        let unread_notifications = self.notifications.lock().await.unread_count();
+        let pocket_active = self.pocket_shelf.lock().await.active_count();
+        let pending_approvals = self.mcp_audit.lock().await.pending_count(ts);
+        serde_json::json!({
+            "engine": "ec0d-rust",
+            "webdav": "authenticated-loopback",
+            "clipboard_items": shelf_len,
+            "clipboard_pinned": pinned_len,
+            "dnd": dnd,
+            "focus_mode": focus_mode,
+            "connected_devices": connected_devices,
+            "unread_notifications": unread_notifications,
+            "pocket_active_transfers": pocket_active,
+            "pending_mcp_approvals": pending_approvals
+        })
+        .to_string()
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -267,6 +419,17 @@ pub async fn run_loopback_webdav(
     port: u16,
     root_dir: PathBuf,
     auth_token: String,
+) -> std::io::Result<std::net::SocketAddr> {
+    run_loopback_webdav_with_hub(port, root_dir, auth_token, None).await
+}
+
+/// Runs the authenticated loopback WebDAV server and also exposes `GET /_ec0/status-bar.json`
+/// for Waybar / Noctalia / Hyprpanel status polling when `hub` is attached.
+pub async fn run_loopback_webdav_with_hub(
+    port: u16,
+    root_dir: PathBuf,
+    auth_token: String,
+    hub: Option<Arc<ContinuityHub>>,
 ) -> std::io::Result<std::net::SocketAddr> {
     std::fs::create_dir_all(&root_dir)?;
     let canonical_root = Arc::new(std::fs::canonicalize(&root_dir)?);
@@ -282,8 +445,9 @@ pub async fn run_loopback_webdav(
             };
             let root = Arc::clone(&canonical_root);
             let tok = Arc::clone(&token);
+            let hub_ref = hub.clone();
             tokio::spawn(async move {
-                let _ = handle_webdav_conn(&mut stream, &root, &tok).await;
+                let _ = handle_webdav_conn(&mut stream, &root, &tok, hub_ref.as_deref()).await;
             });
         }
     });
@@ -311,7 +475,7 @@ async fn write_simple_resp(
 
 /// Reads a single `\n`-terminated UTF-8 line with a hard byte cap (`max_bytes`)
 /// so a hostile peer can never exhaust memory with an unterminated stream.
-async fn read_line_bounded<R: AsyncRead + Unpin>(
+pub(crate) async fn read_line_bounded<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
 ) -> std::io::Result<Option<String>> {
@@ -355,13 +519,14 @@ async fn handle_webdav_conn(
     stream: &mut tokio::net::TcpStream,
     canonical_root: &Path,
     expected_token: &str,
+    hub: Option<&ContinuityHub>,
 ) -> std::io::Result<()> {
     let parsed_headers = tokio::time::timeout(Duration::from_secs(10), async {
         let mut reader = BufReader::new(&mut *stream);
         let Some(req_line) = read_line_bounded(&mut reader, 4096).await? else {
             return Ok::<Option<(String, String, Option<String>, Option<String>, String)>, std::io::Error>(None);
         };
-        let mut parts = req_line.trim().split_whitespace();
+        let mut parts = req_line.split_whitespace();
         let method = parts.next().unwrap_or("").to_ascii_uppercase();
         let raw_target = parts.next().unwrap_or("/").to_string();
 
@@ -420,6 +585,25 @@ async fn handle_webdav_conn(
             false,
         )
         .await;
+    }
+
+    // Authenticated status-bar JSON endpoint for Waybar / Noctalia / Hyprpanel.
+    if (method == "GET" || method == "HEAD")
+        && raw_target.split('?').next() == Some("/_ec0/status-bar.json")
+    {
+        if let Some(h) = hub {
+            let payload = h.status_bar_payload(now_ms()).await;
+            let body = serde_json::to_vec(&payload).unwrap_or_default();
+            return write_simple_resp(
+                stream,
+                "200 OK",
+                "Cache-Control: no-store\r\n",
+                "application/json; charset=utf-8",
+                &body,
+                method == "HEAD",
+            )
+            .await;
+        }
     }
 
     let target = match resolve_contained_path(canonical_root, &raw_target) {
@@ -628,6 +812,15 @@ pub async fn run_ipc_server(
     }
     if let Some(parent) = socket_path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        if parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.starts_with("ec0-"))
+            .unwrap_or(false)
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     let listener = UnixListener::bind(socket_path)?;
     {
@@ -648,18 +841,110 @@ pub async fn run_ipc_server(
                 .await;
                 if let Ok(Ok(Some(line))) = line_res {
                     let cmd = line.trim();
+                    let ts = now_ms();
                     let reply = match cmd {
                         "STATUS" => hub.status_json().await,
                         "PING" => "PONG".to_string(),
+                        "WAYBAR" | "STATUS_BAR" => {
+                            let payload = hub.status_bar_payload(ts).await;
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+                        }
+                        "POCKET" => {
+                            let snap = hub.pocket_shelf.lock().await.snapshot(32);
+                            serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
+                        }
+                        "AUDIT" => {
+                            let mut audit = hub.mcp_audit.lock().await;
+                            let pending = audit.pending_approvals(ts);
+                            let entries = audit.recent_entries(50);
+                            serde_json::json!({
+                                "policy": audit.policy,
+                                "pending": pending,
+                                "entries": entries
+                            })
+                            .to_string()
+                        }
+                        "USB_PROBE" => {
+                            let usb = probe_usb_adb_devices().await;
+                            let upgraded = hub.mesh.lock().await.reconcile_usb_probes(&usb);
+                            serde_json::json!({
+                                "ok": true,
+                                "usb_devices": usb,
+                                "upgraded_device_ids": upgraded
+                            })
+                            .to_string()
+                        }
                         "TOGGLE_DND" => {
                             let mut dnd = hub.dnd_enabled.lock().await;
                             *dnd = !*dnd;
-                            format!("{{\"dnd\":{}}}", *dnd)
+                            let new_mode = if *dnd { "dnd" } else { "off" };
+                            *hub.focus_mode.lock().await = new_mode.to_string();
+                            let receipt = hub.mesh.lock().await.broadcast_focus(new_mode);
+                            serde_json::json!({
+                                "dnd": *dnd,
+                                "focus_mode": new_mode,
+                                "synced_devices": receipt.synced_device_ids
+                            })
+                            .to_string()
                         }
                         other if other.starts_with("CLIP:") => {
                             let text = other.trim_start_matches("CLIP:").to_string();
-                            hub.push_clipboard(text, "local-ipc".to_string(), false).await;
-                            "{\"ok\":true}".to_string()
+                            let stored = hub
+                                .push_clipboard_vault(text, "text/plain", "local-ipc", None, None)
+                                .await;
+                            match stored {
+                                Some(item) => serde_json::json!({
+                                    "ok": true,
+                                    "id": item.id,
+                                    "kind": item.kind,
+                                    "sensitive": item.sensitive,
+                                    "expires_at_ms": item.expires_at_ms
+                                })
+                                .to_string(),
+                                None => "{\"ok\":false,\"error\":\"Invalid clipboard payload\"}"
+                                    .to_string(),
+                            }
+                        }
+                        other if other.starts_with("DROP:") => {
+                            let raw = other.trim_start_matches("DROP:");
+                            let (target, path) = match raw.split_once('|') {
+                                Some((t, p)) => (t.trim(), p.trim()),
+                                None => ("active", raw.trim()),
+                            };
+                            let mut pocket = hub.pocket_shelf.lock().await;
+                            match pocket.enqueue_file(path, target, ts) {
+                                Ok(item) => serde_json::json!({"ok": true, "item": item}).to_string(),
+                                Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                            }
+                        }
+                        other if other.starts_with("SWITCH:") => {
+                            let target = other.trim_start_matches("SWITCH:").trim();
+                            let mut mesh = hub.mesh.lock().await;
+                            match mesh.select_active(target) {
+                                Ok(dev) => serde_json::json!({"ok": true, "active_device": dev})
+                                    .to_string(),
+                                Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                            }
+                        }
+                        other if other.starts_with("APPROVE:") => {
+                            let id = other.trim_start_matches("APPROVE:").trim();
+                            let mut audit = hub.mcp_audit.lock().await;
+                            match audit.approve(id, ts) {
+                                Ok(req) => {
+                                    serde_json::json!({"ok": true, "approval": req}).to_string()
+                                }
+                                Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                            }
+                        }
+                        other if other.starts_with("REJECT:") => {
+                            let id = other.trim_start_matches("REJECT:").trim();
+                            let mut audit = hub.mcp_audit.lock().await;
+                            match audit.reject(id, ts) {
+                                Ok(req) => {
+                                    serde_json::json!({"ok": true, "approval": req}).to_string()
+                                }
+                                Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+                            }
                         }
                         _ => "{\"ok\":true,\"ack\":true}".to_string(),
                     };
@@ -724,192 +1009,21 @@ pub fn write_agent_bridge_descriptor_0600(
     Ok(())
 }
 
-/// Runs an authenticated loopback JSON-line Agent Bridge (`127.0.0.1:0`) wire-compatible
-/// with `ec0-mcp`, enabling headless AI agent continuity at ~5 MB RAM even when the GUI is closed.
-pub async fn run_loopback_agent_bridge(
-    hub: Arc<ContinuityHub>,
-    token: String,
-    device_name: String,
-    permission_tier: String,
-) -> std::io::Result<std::net::SocketAddr> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let hub = Arc::clone(&hub);
-            let token = token.clone();
-            let device_name = device_name.clone();
-            let permission_tier = permission_tier.clone();
-            tokio::spawn(async move {
-                let line_res = tokio::time::timeout(Duration::from_secs(10), async {
-                    let mut reader = BufReader::new(&mut stream);
-                    read_line_bounded(&mut reader, 512 * 1024).await
-                })
-                .await;
-                let Ok(Ok(Some(line))) = line_res else {
-                    return;
-                };
-                if line.trim().is_empty() {
-                    return;
-                }
-                let resp = handle_agent_bridge_line(
-                    line.trim(),
-                    &hub,
-                    &token,
-                    &device_name,
-                    &permission_tier,
-                )
-                .await;
-                let serialized = format!("{}\n", serde_json::to_string(&resp).unwrap_or_default());
-                let _ = stream.write_all(serialized.as_bytes()).await;
-            });
-        }
-    });
-    Ok(addr)
-}
-
-async fn handle_agent_bridge_line(
-    raw_line: &str,
-    hub: &ContinuityHub,
-    expected_token: &str,
-    device_name: &str,
-    permission_tier: &str,
-) -> serde_json::Value {
-    let Ok(req) = serde_json::from_str::<serde_json::Value>(raw_line) else {
-        return serde_json::json!({"ok": false, "error": "Malformed JSON request"});
-    };
-    let supplied_token = req.get("token").and_then(|v| v.as_str()).unwrap_or("");
-    if !constant_time_eq(supplied_token.as_bytes(), expected_token.as_bytes()) {
-        return serde_json::json!({"ok": false, "error": "Unauthorized bearer token"});
-    }
-    let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    let params = req
-        .get("params")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
-
-    match action {
-        "ec0_get_status" | "ec0_status" => {
-            let clip_len = hub.shelf.lock().await.len();
-            let dnd = *hub.dnd_enabled.lock().await;
-            serde_json::json!({
-                "ok": true,
-                "data": {
-                    "engine": "ec0d-rust-headless",
-                    "deviceName": device_name,
-                    "permissionTier": permission_tier,
-                    "clipboardCount": clip_len,
-                    "focusMode": if dnd { "dnd" } else { "off" },
-                    "connectedDevices": 0
-                }
-            })
-        }
-        "ec0_list_devices" => serde_json::json!({
-            "ok": true,
-            "data": {
-                "devices": [],
-                "daemonMode": "headless",
-                "hint": "Open ec0 desktop for live Android WebSocket pairing or control local ec0d shelf/focus."
-            }
-        }),
-        "ec0_get_clipboard" => {
-            let shelf = hub.shelf.lock().await;
-            let entries: Vec<serde_json::Value> = shelf
-                .items()
-                .iter()
-                .map(|e| {
-                    serde_json::json!({
-                        "text": if e.sensitive { "[REDACTED_SENSITIVE]" } else { e.text.as_str() },
-                        "origin": e.origin_device,
-                        "timestampMs": e.timestamp_ms,
-                        "sensitive": e.sensitive
-                    })
-                })
-                .collect();
-            let latest = shelf
-                .latest()
-                .map(|e| if e.sensitive { "[REDACTED_SENSITIVE]" } else { e.text.as_str() })
-                .unwrap_or("");
-            serde_json::json!({
-                "ok": true,
-                "data": {
-                    "latest": latest,
-                    "items": entries
-                }
-            })
-        }
-        "ec0_send_clipboard" => {
-            let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            if text.is_empty() || text.len() > 262_144 {
-                return serde_json::json!({"ok": false, "error": "Clipboard text must be 1..262144 bytes"});
-            }
-            let sensitive = params
-                .get("sensitive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            hub.push_clipboard(text.to_string(), "mcp-agent".to_string(), sensitive)
-                .await;
-            serde_json::json!({
-                "ok": true,
-                "data": {
-                    "stored": true,
-                    "bytes": text.len(),
-                    "sensitive": sensitive
-                }
-            })
-        }
-        "ec0_set_focus_mode" => {
-            let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
-            if !matches!(mode, "off" | "dnd" | "work" | "meeting") {
-                return serde_json::json!({"ok": false, "error": format!("Invalid focus mode '{mode}'")});
-            }
-            let mut dnd = hub.dnd_enabled.lock().await;
-            *dnd = mode != "off";
-            serde_json::json!({
-                "ok": true,
-                "data": {
-                    "mode": mode,
-                    "dnd": *dnd
-                }
-            })
-        }
-        "ec0_get_focus_mode" => {
-            let dnd = *hub.dnd_enabled.lock().await;
-            serde_json::json!({
-                "ok": true,
-                "data": {
-                    "mode": if dnd { "dnd" } else { "off" },
-                    "dnd": dnd
-                }
-            })
-        }
-        "ec0_list_notifications" => serde_json::json!({
-            "ok": true,
-            "data": { "notifications": [] }
-        }),
-        "ec0_get_diagnostics" => serde_json::json!({
-            "ok": true,
-            "data": {
-                "daemon": "ec0d-rust",
-                "webdav": "authenticated-loopback",
-                "agentBridge": "authenticated-loopback",
-                "permissionTier": permission_tier
-            }
-        }),
-        other => serde_json::json!({
-            "ok": false,
-            "error": format!("Action '{other}' requires an active paired Android session in ec0 desktop.")
-        }),
-    }
-}
+// Agent bridge server & dispatcher live in `crate::agent_bridge` (re-exported above).
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::{MeshDevice, MeshDeviceType};
+    use crate::usb_transport::TransportLinkKind;
     use tokio::io::AsyncReadExt;
+
+    fn now_epoch_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
 
     async fn raw_http(addr: std::net::SocketAddr, req: &str) -> String {
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -1071,5 +1185,596 @@ mod tests {
         .await;
         assert_eq!(focus["ok"], serde_json::json!(true));
         assert_eq!(focus["data"]["dnd"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn resolve_ipc_socket_path_falls_back_when_runtime_dir_exceeds_sun_len() {
+        let short_path = resolve_ipc_socket_path("/run/user/1000");
+        assert_eq!(short_path, PathBuf::from("/run/user/1000/ec0d.sock"));
+
+        let long_runtime = format!("/tmp/{}", "a".repeat(120));
+        let fallback = resolve_ipc_socket_path(&long_runtime);
+        assert!(
+            fallback.as_os_str().len() <= 100,
+            "Fallback socket path must fit inside SUN_LEN: {:?}",
+            fallback
+        );
+        assert!(fallback.ends_with("ec0d.sock"));
+    }
+
+    #[tokio::test]
+    async fn webdav_status_bar_endpoint_requires_auth_and_reflects_live_hub_state() {
+        let dir = std::env::temp_dir().join(format!("ec0d-bar-dav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let hub = ContinuityHub::new();
+        {
+            let mut mesh = hub.mesh.lock().await;
+            mesh.upsert_device(MeshDevice {
+                device_id: "pixel-9".into(),
+                alias: "Pixel 9 Pro".into(),
+                device_type: MeshDeviceType::Phone,
+                online: true,
+                battery_pct: 88,
+                charging: true,
+                signal_dbm: Some(-54),
+                transport: TransportLinkKind::UsbAdbBoost,
+                usb_serial: Some("38091FDH200ABC".into()),
+                usb_forward_port: Some(18443),
+                lan_wifi_online: true,
+                relay_online: false,
+                capabilities: vec!["clip".into(), "webcam".into()],
+                focus_mode: "off".into(),
+                last_seen_ms: now_epoch_ms(),
+            });
+        }
+        {
+            let mut router = hub.notifications.lock().await;
+            router.ingest(
+                ec0_protocol::RelayedNotification {
+                    id: "notif-1".into(),
+                    app_package: "com.google.android.apps.messaging".into(),
+                    app_name: "Messages".into(),
+                    thread_key: "Alice".into(),
+                    title: "Alice".into(),
+                    body: "Your login code is 482-910".into(),
+                    timestamp_ms: now_epoch_ms(),
+                    can_reply: true,
+                    otp_code: None,
+                    avatar_sha256: None,
+                    has_inline_image: false,
+                    actions: vec![],
+                    source_device: "pixel-9".into(),
+                    dismissed: false,
+                    read: false,
+                },
+                "off",
+            );
+        }
+
+        let token = generate_session_token_hex();
+        let addr = run_loopback_webdav_with_hub(0, dir.clone(), token.clone(), Some(Arc::clone(&hub)))
+            .await
+            .expect("bind");
+
+        let unauth = raw_http(
+            addr,
+            "GET /_ec0/status-bar.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await;
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"), "{unauth}");
+
+        let evil = raw_http(
+            addr,
+            &format!("GET /_ec0/status-bar.json HTTP/1.1\r\nHost: attacker.tld\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(evil.starts_with("HTTP/1.1 403 Forbidden"), "{evil}");
+
+        let ok = raw_http(
+            addr,
+            &format!("GET /_ec0/status-bar.json HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"),
+        )
+        .await;
+        assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
+        let (_, body) = ok.split_once("\r\n\r\n").unwrap();
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["percentage"], serde_json::json!(88));
+        assert_eq!(payload["metrics"]["active_device"], serde_json::json!("Pixel 9 Pro"));
+        assert_eq!(payload["metrics"]["unread_notifications"], serde_json::json!(1));
+        assert_eq!(payload["metrics"]["transport"], serde_json::json!("usb_adb_boost"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_ipc_supports_waybar_pocket_mesh_switch_and_mcp_approval_commands() {
+        let hub = ContinuityHub::new();
+        {
+            let mut mesh = hub.mesh.lock().await;
+            mesh.upsert_device(MeshDevice {
+                device_id: "phone-1".into(),
+                alias: "Pixel 9".into(),
+                device_type: MeshDeviceType::Phone,
+                online: true,
+                battery_pct: 74,
+                charging: false,
+                signal_dbm: Some(-61),
+                transport: TransportLinkKind::LanWifiPq,
+                usb_serial: None,
+                usb_forward_port: None,
+                lan_wifi_online: true,
+                relay_online: false,
+                capabilities: vec!["clip".into()],
+                focus_mode: "off".into(),
+                last_seen_ms: now_epoch_ms(),
+            });
+            mesh.upsert_device(MeshDevice {
+                device_id: "tab-1".into(),
+                alias: "Galaxy Tab S9".into(),
+                device_type: MeshDeviceType::Tablet,
+                online: true,
+                battery_pct: 92,
+                charging: false,
+                signal_dbm: Some(-52),
+                transport: TransportLinkKind::LanWifiPq,
+                usb_serial: None,
+                usb_forward_port: None,
+                lan_wifi_online: true,
+                relay_online: false,
+                capabilities: vec!["clip".into(), "sidecar".into()],
+                focus_mode: "off".into(),
+                last_seen_ms: now_epoch_ms(),
+            });
+        }
+
+        let sock = std::env::temp_dir().join(format!("ec0d-ipc-pro-{}.sock", std::process::id()));
+        run_ipc_server(&sock, Arc::clone(&hub)).await.unwrap();
+
+        let waybar = send_ipc_command(&sock, "WAYBAR").await.unwrap();
+        let wb_json: serde_json::Value = serde_json::from_str(&waybar).unwrap();
+        assert_eq!(wb_json["percentage"], serde_json::json!(74));
+
+        // Switch active target by alias
+        let switched = send_ipc_command(&sock, "SWITCH:Galaxy Tab S9").await.unwrap();
+        let sw_json: serde_json::Value = serde_json::from_str(&switched).unwrap();
+        assert_eq!(sw_json["ok"], serde_json::json!(true));
+        assert_eq!(sw_json["active_device"]["device_id"], serde_json::json!("tab-1"));
+
+        // Enqueue a real file into Pocket Shelf
+        let drop_file = std::env::temp_dir().join(format!("ec0d-drop-{}.txt", std::process::id()));
+        std::fs::write(&drop_file, b"pocket-shelf-e2e-payload").unwrap();
+        let drop_resp = send_ipc_command(&sock, &format!("DROP:tab-1|{}", drop_file.display()))
+            .await
+            .unwrap();
+        let drop_json: serde_json::Value = serde_json::from_str(&drop_resp).unwrap();
+        assert_eq!(drop_json["ok"], serde_json::json!(true));
+        assert_eq!(drop_json["item"]["target_device"], serde_json::json!("tab-1"));
+
+        let pocket = send_ipc_command(&sock, "POCKET").await.unwrap();
+        let pocket_json: serde_json::Value = serde_json::from_str(&pocket).unwrap();
+        assert_eq!(pocket_json["queued_count"], serde_json::json!(1));
+
+        // Create a pending MCP approval and approve it via Unix IPC
+        let approval_id = {
+            let mut audit = hub.mcp_audit.lock().await;
+            let req = audit.create_confirmation_request(
+                "ec0_send_clipboard",
+                &serde_json::json!({"text": "hello"}),
+                now_epoch_ms(),
+            );
+            req.approval_id
+        };
+        let approve_resp = send_ipc_command(&sock, &format!("APPROVE:{approval_id}"))
+            .await
+            .unwrap();
+        let approve_json: serde_json::Value = serde_json::from_str(&approve_resp).unwrap();
+        assert_eq!(approve_json["ok"], serde_json::json!(true));
+        assert_eq!(approve_json["approval"]["status"], serde_json::json!("approved"));
+
+        let audit_resp = send_ipc_command(&sock, "AUDIT").await.unwrap();
+        let audit_json: serde_json::Value = serde_json::from_str(&audit_resp).unwrap();
+        assert!(audit_json["entries"].is_array());
+
+        let _ = std::fs::remove_file(&drop_file);
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[tokio::test]
+    async fn agent_bridge_end_to_end_covers_all_ten_features_and_approval_gating() {
+        let hub = ContinuityHub::new();
+        let token = generate_session_token_hex();
+        let addr = run_loopback_agent_bridge(
+            Arc::clone(&hub),
+            token.clone(),
+            "Arch-Hyprland-Host".to_string(),
+            "full_control".to_string(),
+        )
+        .await
+        .expect("bind bridge");
+
+        async fn call(
+            addr: std::net::SocketAddr,
+            token: &str,
+            action: &str,
+            params: serde_json::Value,
+        ) -> serde_json::Value {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = serde_json::json!({ "token": token, "action": action, "params": params });
+            s.write_all(format!("{}\n", serde_json::to_string(&req).unwrap()).as_bytes())
+                .await
+                .unwrap();
+            let mut reader = BufReader::new(s);
+            let mut out = String::new();
+            reader.read_line(&mut out).await.unwrap();
+            serde_json::from_str(&out).unwrap()
+        }
+
+        // Feature 9: Mesh device register + Ctrl+K fuzzy search + quick switch + Focus broadcast
+        let reg1 = call(
+            addr,
+            &token,
+            "ec0_mesh_switch",
+            serde_json::json!({
+                "action": "register",
+                "device_id": "oppo-cph",
+                "alias": "OPPO CPH2733",
+                "device_type": "phone",
+                "online": true,
+                "battery_pct": 81,
+                "signal_dbm": -58,
+                "usb_serial": "OPPO123456"
+            }),
+        )
+        .await;
+        assert_eq!(reg1["ok"], serde_json::json!(true), "{reg1}");
+
+        let reg2 = call(
+            addr,
+            &token,
+            "ec0_mesh_switch",
+            serde_json::json!({
+                "action": "register",
+                "device_id": "tab-pro",
+                "alias": "Lenovo Tab Pro",
+                "device_type": "tablet",
+                "online": true,
+                "battery_pct": 65,
+                "signal_dbm": -64
+            }),
+        )
+        .await;
+        assert_eq!(reg2["ok"], serde_json::json!(true), "{reg2}");
+
+        let fuzzy = call(
+            addr,
+            &token,
+            "ec0_mesh_switch",
+            serde_json::json!({ "action": "search", "query": "ltp" }),
+        )
+        .await;
+        assert_eq!(fuzzy["ok"], serde_json::json!(true));
+        assert_eq!(fuzzy["data"]["matches"][0]["device_id"], serde_json::json!("tab-pro"));
+
+        let sw = call(
+            addr,
+            &token,
+            "ec0_mesh_switch",
+            serde_json::json!({ "action": "select", "target": "tab-pro" }),
+        )
+        .await;
+        assert_eq!(sw["ok"], serde_json::json!(true));
+        assert_eq!(sw["data"]["activeDevice"]["device_id"], serde_json::json!("tab-pro"));
+
+        let focus_bcast = call(
+            addr,
+            &token,
+            "ec0_set_focus_mode",
+            serde_json::json!({ "mode": "meeting" }),
+        )
+        .await;
+        assert_eq!(focus_bcast["ok"], serde_json::json!(true));
+        assert_eq!(
+            focus_bcast["data"]["meshBroadcast"]["synced_device_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Feature 1: Clipboard Vault push (regular + sensitive) + pin + search
+        let c1 = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "https://ec0.dev/docs" }),
+        )
+        .await;
+        assert_eq!(c1["ok"], serde_json::json!(true), "{c1}");
+        let clip_id = c1["data"]["id"].as_u64().unwrap();
+
+        let pin = call(
+            addr,
+            &token,
+            "ec0_clipboard_vault",
+            serde_json::json!({ "action": "pin", "id": clip_id }),
+        )
+        .await;
+        assert_eq!(pin["ok"], serde_json::json!(true), "{pin}");
+
+        let secret_push = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "ghp_1234567890abcdefghijklmnop1234567890" }),
+        )
+        .await;
+        assert_eq!(secret_push["ok"], serde_json::json!(true));
+        assert_eq!(secret_push["data"]["sensitive"], serde_json::json!(true));
+
+        let search = call(
+            addr,
+            &token,
+            "ec0_clipboard_vault",
+            serde_json::json!({ "action": "search", "query": "ghp_" }),
+        )
+        .await;
+        assert_eq!(search["ok"], serde_json::json!(true));
+        // Sensitive items must never be oracle-searchable by secret substring
+        assert_eq!(search["data"]["items"].as_array().unwrap().len(), 0);
+
+        // Feature 2: Pocket Shelf enqueue + pseudo-FS rejection + list
+        let tmp_doc = std::env::temp_dir().join(format!("ec0-e2e-shelf-{}.bin", std::process::id()));
+        std::fs::write(&tmp_doc, b"0123456789abcdef").unwrap();
+        let enqueue = call(
+            addr,
+            &token,
+            "ec0_pocket_shelf",
+            serde_json::json!({
+                "action": "enqueue",
+                "file_path": tmp_doc.to_string_lossy(),
+                "target": "tab-pro"
+            }),
+        )
+        .await;
+        assert_eq!(enqueue["ok"], serde_json::json!(true), "{enqueue}");
+        assert_eq!(enqueue["data"]["item"]["target_device"], serde_json::json!("tab-pro"));
+
+        let bad_drop = call(
+            addr,
+            &token,
+            "ec0_pocket_shelf",
+            serde_json::json!({ "action": "enqueue", "file_path": "/proc/self/environ" }),
+        )
+        .await;
+        assert_eq!(bad_drop["ok"], serde_json::json!(false));
+
+        // Feature 3: Live Status Bar payload
+        let bar = call(addr, &token, "ec0_get_status_bar", serde_json::json!({})).await;
+        assert_eq!(bar["ok"], serde_json::json!(true), "{bar}");
+        assert_eq!(bar["data"]["metrics"]["pocket_active_transfers"], serde_json::json!(1));
+        assert_eq!(bar["data"]["metrics"]["active_device"], serde_json::json!("Lenovo Tab Pro"));
+
+        // Feature 4: Document OCR blocks pseudo-FS cleanly
+        let ocr_bad = call(
+            addr,
+            &token,
+            "ec0_ocr_document",
+            serde_json::json!({ "image_path": "/proc/cpuinfo", "lang": "eng" }),
+        )
+        .await;
+        assert_eq!(ocr_bad["ok"], serde_json::json!(false));
+
+        // Feature 5: Bidirectional Tab Handoff with YouTube reading position
+        let handoff = call(
+            addr,
+            &token,
+            "ec0_handoff_url",
+            serde_json::json!({
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "title": "Demo Talk",
+                "media_position_sec": 185,
+                "scroll_pct": 42.0
+            }),
+        )
+        .await;
+        assert_eq!(handoff["ok"], serde_json::json!(true), "{handoff}");
+        let resume_url = handoff["data"]["resumeUrl"].as_str().unwrap();
+        assert!(resume_url.contains("t=185s"), "{resume_url}");
+
+        // Feature 6: Smart Notification Routing + Thread Grouping + Inline Quick Action
+        let rule = call(
+            addr,
+            &token,
+            "ec0_notification_rule",
+            serde_json::json!({
+                "action": "set",
+                "package_name": "com.whatsapp",
+                "muted": false,
+                "allow_during_focus": true,
+                "auto_extract_otp": true,
+                "priority": "high"
+            }),
+        )
+        .await;
+        assert_eq!(rule["ok"], serde_json::json!(true), "{rule}");
+
+        {
+            let focus = hub.focus_mode.lock().await.clone();
+            let mut router = hub.notifications.lock().await;
+            let disp = router.ingest(
+                ec0_protocol::RelayedNotification {
+                    id: "wa-99".into(),
+                    app_package: "com.whatsapp".into(),
+                    app_name: "WhatsApp".into(),
+                    thread_key: "Team".into(),
+                    title: "Team".into(),
+                    body: "Security code: 913-402".into(),
+                    timestamp_ms: now_epoch_ms(),
+                    can_reply: true,
+                    otp_code: None,
+                    avatar_sha256: None,
+                    has_inline_image: false,
+                    actions: vec![],
+                    source_device: "oppo-cph".into(),
+                    dismissed: false,
+                    read: false,
+                },
+                &focus,
+            );
+            assert_eq!(disp, ec0_protocol::RouteDisposition::Delivered);
+        }
+
+        let threads = call(
+            addr,
+            &token,
+            "ec0_list_notifications",
+            serde_json::json!({ "grouped": true }),
+        )
+        .await;
+        assert_eq!(threads["ok"], serde_json::json!(true), "{threads}");
+        assert_eq!(threads["data"]["threads"][0]["latest_otp"], serde_json::json!("913402"));
+
+        let act = call(
+            addr,
+            &token,
+            "ec0_notification_action",
+            serde_json::json!({
+                "notification_id": "wa-99",
+                "action": "mark_read"
+            }),
+        )
+        .await;
+        assert_eq!(act["ok"], serde_json::json!(true), "{act}");
+        assert_eq!(hub.notifications.lock().await.unread_count(), 0);
+
+        // Feature 7: Webcam Studio Controls + Front-Lens Torch Interlock
+        let cam_torch = call(
+            addr,
+            &token,
+            "ec0_camera_control",
+            serde_json::json!({ "action": "flash_on" }),
+        )
+        .await;
+        assert_eq!(cam_torch["data"]["studioState"]["torch"], serde_json::json!(true), "{cam_torch}");
+
+        let cam_front = call(
+            addr,
+            &token,
+            "ec0_camera_control",
+            serde_json::json!({ "action": "studio_patch", "lens": "front", "portrait_blur_pct": 65, "zoom_x100": 200 }),
+        )
+        .await;
+        assert_eq!(cam_front["ok"], serde_json::json!(true), "{cam_front}");
+        assert_eq!(cam_front["data"]["studioState"]["torch"], serde_json::json!(false));
+        assert_eq!(cam_front["data"]["studioState"]["portrait_blur_pct"], serde_json::json!(65));
+
+        // Feature 8: USB Transport Stream Link Selector (with USB device active + auto-boost enabled)
+        let _ = call(
+            addr,
+            &token,
+            "ec0_mesh_switch",
+            serde_json::json!({ "action": "select", "target": "oppo-cph" }),
+        )
+        .await;
+        let _ = call(
+            addr,
+            &token,
+            "ec0_usb_transport",
+            serde_json::json!({ "action": "set_auto_boost", "enabled": true }),
+        )
+        .await;
+        let usb_sel = call(
+            addr,
+            &token,
+            "ec0_usb_transport",
+            serde_json::json!({ "action": "select_stream", "stream": "sidecar" }),
+        )
+        .await;
+        assert_eq!(usb_sel["ok"], serde_json::json!(true), "{usb_sel}");
+        assert_eq!(usb_sel["data"]["selected"], serde_json::json!("usb_adb_boost"));
+
+        // Feature 10: Auditable MCP Activity Feed + Single-Use Argument-Bound Approval Gating
+        let set_pol = call(
+            addr,
+            &token,
+            "ec0_mcp_audit",
+            serde_json::json!({
+                "action": "set_policy",
+                "enabled": true,
+                "desktop_notifications": false,
+                "tools": ["ec0_send_clipboard"]
+            }),
+        )
+        .await;
+        assert_eq!(set_pol["ok"], serde_json::json!(true), "{set_pol}");
+
+        // Calling gated tool without approval_id returns approvalRequired + approvalId
+        let gated = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "approved-message" }),
+        )
+        .await;
+        assert_eq!(gated["ok"], serde_json::json!(false));
+        assert_eq!(gated["approvalRequired"], serde_json::json!(true), "{gated}");
+        let aid = gated["approvalId"].as_str().unwrap().to_string();
+
+        // Approve the request
+        let approved = call(
+            addr,
+            &token,
+            "ec0_mcp_audit",
+            serde_json::json!({ "action": "approve", "approval_id": aid }),
+        )
+        .await;
+        assert_eq!(approved["ok"], serde_json::json!(true), "{approved}");
+
+        // Attempting to reuse approval_id with DIFFERENT arguments MUST FAIL
+        let swapped = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "tampered-evil-payload", "approval_id": aid }),
+        )
+        .await;
+        assert_eq!(swapped["ok"], serde_json::json!(false), "{swapped}");
+
+        // Calling with the exact approved arguments succeeds
+        let ok_after = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "approved-message", "approval_id": aid }),
+        )
+        .await;
+        assert_eq!(ok_after["ok"], serde_json::json!(true), "{ok_after}");
+
+        // Replaying the same single-use approval_id again MUST FAIL
+        let replay = call(
+            addr,
+            &token,
+            "ec0_send_clipboard",
+            serde_json::json!({ "text": "approved-message", "approval_id": aid }),
+        )
+        .await;
+        assert_eq!(replay["ok"], serde_json::json!(false), "{replay}");
+
+        // Audit feed captured entries and never leaked the earlier ghp_ secret
+        let audit_list = call(
+            addr,
+            &token,
+            "ec0_mcp_audit",
+            serde_json::json!({ "action": "list", "limit": 100 }),
+        )
+        .await;
+        assert_eq!(audit_list["ok"], serde_json::json!(true), "{audit_list}");
+        let audit_str = serde_json::to_string(&audit_list["data"]["entries"]).unwrap();
+        assert!(!audit_str.contains("ghp_1234567890"), "Audit log leaked secret!");
+
+        let _ = std::fs::remove_file(&tmp_doc);
     }
 }

@@ -144,6 +144,9 @@ class AndroidAppState(
     private val _cameraStateText = MutableStateFlow<String?>(null)
     override val cameraStateText: StateFlow<String?> = _cameraStateText.asStateFlow()
 
+    private val _cameraControls = MutableStateFlow<ec0.ui.models.CameraControlsState?>(null)
+    override val cameraControls: StateFlow<ec0.ui.models.CameraControlsState?> = _cameraControls.asStateFlow()
+
     override fun stopCamera() {
         Ec0CompanionService.stopActiveCameraFromPhone()
         _statusBanner.value = "Stopped Continuity Camera stream"
@@ -156,7 +159,7 @@ class AndroidAppState(
     init {
         appScope.launch {
             Ec0CompanionService.activeCameraStatusFlow()?.collect { st ->
-                _cameraStateText.value = when (st.state) {
+                val text = when (st.state) {
                     ec0.core.engine.protocol.CameraStreamState.STREAMING ->
                         "streaming · ${st.resolution} @ ${st.fps} fps"
                     ec0.core.engine.protocol.CameraStreamState.STARTING -> "starting…"
@@ -164,6 +167,13 @@ class AndroidAppState(
                         st.reason?.let { "error: $it" } ?: "error"
                     else -> null
                 }
+                _cameraStateText.value = text
+                _cameraControls.value = ec0.ui.models.CameraControlsState(
+                    streaming = st.state == ec0.core.engine.protocol.CameraStreamState.STREAMING,
+                    stateLine = text ?: "idle",
+                    resolution = st.resolution.ifBlank { _settings.value.cameraResolution },
+                    fps = st.fps.takeIf { it > 0 } ?: _settings.value.cameraFps,
+                )
             }
         }
         // Clear any stale disconnect/unpair status toast as soon as a peer connects.
@@ -501,7 +511,11 @@ class AndroidAppState(
             .map { entries ->
                 entries.map { e ->
                     val smart = if (!e.isSensitive) {
-                        ec0.core.engine.protocol.ClipboardSmartDetector.detect(e.fullText ?: e.previewText)
+                        ec0.core.engine.protocol.ClipboardSmartDetector.detect(
+                            rawText = e.fullText ?: e.previewText,
+                            isSensitive = false,
+                            mime = e.mime,
+                        )
                     } else {
                         null
                     }

@@ -565,13 +565,15 @@ pub fn compute_identity_safety_number(
     Ok(groups.join(" · "))
 }
 
+pub type HybridSessionKeys = ([u8; 32], [u8; 32], [u8; 32]);
+
 /// Hybrid X25519 + ML-KEM-768 HKDF-SHA256 session key derivation for the standalone daemon.
 pub fn derive_hybrid_session_keys(
     x25519_ss: &[u8; 32],
     pqc_ss: &[u8; 32],
     salt: &[u8],
     info: &[u8],
-) -> Result<([u8; 32], [u8; 32], [u8; 32]), CryptoError> {
+) -> Result<HybridSessionKeys, CryptoError> {
     let mut ikm = [0u8; 64];
     ikm[..32].copy_from_slice(x25519_ss);
     ikm[32..].copy_from_slice(pqc_ss);

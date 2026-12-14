@@ -6,6 +6,28 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+pub mod clipboard_vault;
+pub mod document_ocr;
+pub mod handoff;
+pub mod notifications;
+pub mod webcam;
+
+pub use clipboard_vault::{
+    classify_clipboard, is_sensitive_clipboard, ClipboardKind, ClipboardVault, ClipboardVaultItem,
+    DEFAULT_SENSITIVE_TTL_MS,
+};
+pub use document_ocr::{
+    build_ocr_result, detect_document_bounds, enhance_document_contrast, DocumentBounds,
+    DocumentOcrResult, GrayscaleImage,
+};
+pub use handoff::{TabHandoffHistory, TabHandoffPayload};
+pub use notifications::{
+    ActionDispatchReceipt, NotificationAction, NotificationActionKind, NotificationPriority,
+    NotificationRouter, NotificationRoutingRule, NotificationThreadSummary, RelayedNotification,
+    RouteDisposition,
+};
+pub use webcam::{WebcamControlPatch, WebcamLens, WebcamStudioPreset, WebcamStudioState};
+
 pub const MAX_VFS_PATH_CHARS: usize = 4096;
 pub const MAX_WIRE_ENVELOPE_BYTES: usize = 64 * 1024;
 
@@ -424,15 +446,13 @@ pub fn ws_xor_mask_in_place(data: &mut [u8], mask: [u8; 4]) {
     let mask8 = u64::from_ne_bytes([
         mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3],
     ]);
-    let mut chunks = data.chunks_exact_mut(8);
-    for chunk in chunks.by_ref() {
-        let mut word = u64::from_ne_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
+    let (chunks, remainder) = data.as_chunks_mut::<8>();
+    for chunk in chunks {
+        let mut word = u64::from_ne_bytes(*chunk);
         word ^= mask8;
-        chunk.copy_from_slice(&word.to_ne_bytes());
+        *chunk = word.to_ne_bytes();
     }
-    for (idx, b) in chunks.into_remainder().iter_mut().enumerate() {
+    for (idx, b) in remainder.iter_mut().enumerate() {
         *b ^= mask[idx & 3];
     }
 }
@@ -624,6 +644,7 @@ pub fn universal_control_opposite_edge(edge: u8) -> u8 {
 
 /// Deterministic Universal Control remote pointer step.
 /// Returns `(clamped_x, clamped_y, crossed_return_edge)`.
+#[allow(clippy::too_many_arguments)]
 pub fn universal_control_step(
     x: i32,
     y: i32,

@@ -703,17 +703,29 @@ class DesktopBridge(
     override val clipboardShelf: StateFlow<List<ClipboardShelfItemUi>> =
         hub?.clipboardShelfEntries?.map { entries ->
             entries.map { e ->
-                val detected = ClipboardSmartDetector.detect(rawText = e.fullText ?: e.previewText, isSensitive = e.isSensitive)
+                val rawText = e.fullText ?: e.previewText
+                val nativeClass = ec0.core.engine.nativebridge.RustCoreBridge.classifyClipboard(rawText, e.mime)
+                val effectiveSensitive = e.isSensitive || (nativeClass?.second == true)
+                val detected = ClipboardSmartDetector.detect(
+                    rawText = rawText,
+                    isSensitive = effectiveSensitive,
+                    mime = e.mime,
+                )
+                val effectiveKind = if (detected.kind.name == "PLAIN_TEXT" && nativeClass != null && nativeClass.first != "text") {
+                    nativeClass.first.uppercase()
+                } else {
+                    detected.kind.name
+                }
                 ClipboardShelfItemUi(
                     id = e.id,
                     preview = e.previewText,
                     mime = e.mime,
                     sourceDevice = e.sourceAlias,
                     pinned = e.pinned,
-                    sensitive = e.isSensitive,
+                    sensitive = effectiveSensitive,
                     timestampMs = e.createdAtMs,
                     imageBytesB64 = e.imageBytesB64,
-                    smartKind = detected.kind.name,
+                    smartKind = effectiveKind,
                     smartValue = detected.extractedValue.takeIf { it.isNotBlank() },
                 )
             }

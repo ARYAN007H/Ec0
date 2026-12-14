@@ -587,14 +587,10 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeAe
     ) else {
         return 0;
     };
-    let (Ok(mut sk), Ok(mut rk), Ok(sid)): (
-        Result<[u8; 32], _>,
-        Result<[u8; 32], _>,
-        Result<[u8; 32], _>,
-    ) = (
-        sk_vec.as_slice().try_into(),
-        rk_vec.as_slice().try_into(),
-        sid_vec.as_slice().try_into(),
+    let (Ok(mut sk), Ok(mut rk), Ok(sid)) = (
+        <[u8; 32]>::try_from(sk_vec.as_slice()),
+        <[u8; 32]>::try_from(rk_vec.as_slice()),
+        <[u8; 32]>::try_from(sid_vec.as_slice()),
     ) else {
         sk_vec.zeroize();
         rk_vec.zeroize();
@@ -920,3 +916,134 @@ pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeNo
         Err(_) => ptr::null_mut(),
     }
 }
+
+/// Smart clipboard classifier returning `"<kind>:<sensitive>"` (e.g., `"otp:true"`, `"image:false"`).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeClassifyClipboard<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    text_j: JString<'local>,
+    mime_j: JString<'local>,
+) -> jstring {
+    let Ok(text) = env.get_string(&text_j) else {
+        return ptr::null_mut();
+    };
+    let Ok(mime) = env.get_string(&mime_j) else {
+        return ptr::null_mut();
+    };
+    let text_s: String = text.into();
+    let mime_s: String = mime.into();
+    let (kind, sensitive) = ec0_protocol::classify_clipboard(&text_s, &mime_s);
+    let formatted = format!("{}:{sensitive}", kind.as_str());
+    match env.new_string(formatted) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Builds a browser-ready resume URL with YouTube timestamp (`&t=Ns`) or W3C Text Fragment (`#:~:text=...`).
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeBuildResumeHandoffUrl<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw_url_j: JString<'local>,
+    media_pos_sec: jlong,
+    selected_text_j: JString<'local>,
+) -> jstring {
+    let Ok(raw_url) = env.get_string(&raw_url_j) else {
+        return ptr::null_mut();
+    };
+    let url_s: String = raw_url.into();
+    let selected_s: Option<String> = if selected_text_j.is_null() {
+        None
+    } else {
+        env.get_string(&selected_text_j).ok().map(Into::into)
+    };
+    let Some(payload) = ec0_protocol::TabHandoffPayload::new(
+        &url_s,
+        "",
+        0.0,
+        0,
+        media_pos_sec.max(0) as u64,
+        selected_s.as_deref(),
+        "jni",
+        0,
+    ) else {
+        return ptr::null_mut();
+    };
+    match env.new_string(payload.to_resume_url()) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Detects tight document crop bounds on a grayscale image buffer.
+/// Returns `int[4] = [left, top, right, bottom]` or `null` on invalid dimensions.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeDetectDocumentBounds<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+    gray_arr: JByteArray<'local>,
+) -> jni::sys::jintArray {
+    if width <= 0 || height <= 0 {
+        return ptr::null_mut();
+    }
+    let Ok(pixels) = env.convert_byte_array(&gray_arr) else {
+        return ptr::null_mut();
+    };
+    let Some(img) = ec0_protocol::GrayscaleImage::new(width as usize, height as usize, pixels) else {
+        return ptr::null_mut();
+    };
+    let Some(bounds) = ec0_protocol::detect_document_bounds(&img) else {
+        return ptr::null_mut();
+    };
+    let Ok(out) = env.new_int_array(4) else {
+        return ptr::null_mut();
+    };
+    let vals = [
+        bounds.left as jint,
+        bounds.top as jint,
+        bounds.right as jint,
+        bounds.bottom as jint,
+    ];
+    if env.set_int_array_region(&out, 0, &vals).is_err() {
+        return ptr::null_mut();
+    }
+    out.into_raw()
+}
+
+/// Enhances scanned document contrast and white-paper balance in native Rust.
+#[no_mangle]
+pub extern "system" fn Java_ec0_core_engine_nativebridge_RustCoreBridge_nativeEnhanceDocumentContrast<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+    gray_arr: JByteArray<'local>,
+) -> jbyteArray {
+    if width <= 0 || height <= 0 {
+        return ptr::null_mut();
+    }
+    let Ok(pixels) = env.convert_byte_array(&gray_arr) else {
+        return ptr::null_mut();
+    };
+    let Some(img) = ec0_protocol::GrayscaleImage::new(width as usize, height as usize, pixels) else {
+        return ptr::null_mut();
+    };
+    let enhanced = ec0_protocol::enhance_document_contrast(&img);
+    match env.byte_array_from_slice(&enhanced.pixels) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+

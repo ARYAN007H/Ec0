@@ -386,6 +386,12 @@ class BrowserTabHandoffService(
         fun buildResumeUrl(info: BrowserTabHandoffInfo): String {
             val safe = HandoffProtocol.validateSafeHandoffUrl(info.url)
             if (info.mediaPositionSec <= 0) return safe
+            ec0.core.engine.nativebridge.RustCoreBridge
+                .buildResumeHandoffUrl(safe, info.mediaPositionSec.toLong(), null)
+                ?.let { nativeUrl ->
+                    runCatching { HandoffProtocol.validateSafeHandoffUrl(nativeUrl) }.getOrNull()
+                }
+                ?.let { return it }
             val lower = safe.lowercase()
             val isYoutube = lower.contains("://www.youtube.com/watch") ||
                 lower.contains("://m.youtube.com/watch") ||

@@ -13,14 +13,18 @@
 package ec0.android
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
+import android.media.ExifInterface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,13 +73,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import ec0.core.engine.EngineEncoding.toBase64UrlUnpadded
 import ec0.core.engine.EngineEncoding.toHex
 import ec0.core.engine.protocol.CaptureRequestCommand
@@ -84,6 +92,7 @@ import ec0.core.engine.protocol.ContinuityCaptureProtocol
 import ec0.core.kdeconnect.Sha256
 import ec0.ui.theme.Ec0Shapes
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 private data class DrawnStroke(
     val color: Color,
@@ -100,19 +109,31 @@ fun ContinuityCaptureSheet(
     val isSketch = request.mode == ContinuityCaptureProtocol.MODE_SKETCH
     val isDocScan = request.mode == ContinuityCaptureProtocol.MODE_DOCUMENT_SCAN
 
+    val context = LocalContext.current
     var capturedBitmap by remember(request.requestId) { mutableStateOf<Bitmap?>(null) }
+    var pendingCaptureFile by remember(request.requestId) { mutableStateOf<File?>(null) }
     var sending by remember(request.requestId) { mutableStateOf(false) }
     var deliveryError by remember(request.requestId) { mutableStateOf<String?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview(),
-    ) { bmp ->
-        if (bmp != null) {
-            deliveryError = null
-            capturedBitmap = if (isDocScan && request.enhanceContrast) {
-                enhanceDocumentScanBitmap(bmp)
+        contract = ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val file = pendingCaptureFile
+        pendingCaptureFile = null
+        if (saved && file != null && file.isFile && file.length() > 0L) {
+            val decoded = decodeFullResCaptureFile(file, maxDimensionPx = 1600)
+            runCatching { file.delete() }
+            if (decoded != null) {
+                deliveryError = null
+                capturedBitmap = if (isDocScan && request.enhanceContrast) {
+                    enhanceDocumentScanBitmap(decoded)
+                } else {
+                    decoded
+                }
             } else {
-                bmp
+                deliveryError = "Could not decode captured photo — please retake."
             }
+        } else {
+            runCatching { file?.delete() }
         }
     }
 
@@ -321,20 +342,59 @@ fun ContinuityCaptureSheet(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        val previewBmp = capturedBitmap
+                        if (previewBmp != null) {
+                            Surface(
+                                shape = Ec0Shapes.card,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false)
+                                    .height(320.dp),
+                            ) {
+                                Image(
+                                    bitmap = previewBmp.asImageBitmap(),
+                                    contentDescription = "Captured preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                         Text(
-                            if (capturedBitmap != null) {
-                                "Capture ready (${capturedBitmap!!.width} × ${capturedBitmap!!.height})"
+                            if (previewBmp != null) {
+                                "Capture ready (${previewBmp.width} × ${previewBmp.height})"
                             } else if (isDocScan) {
-                                "Tap below to scan a document — contrast is automatically enhanced for clean readability."
+                                "Tap below to scan a document — full HD resolution with automatic contrast enhancement."
                             } else {
-                                "Tap below to snap a photo and insert it directly into your Linux desktop."
+                                "Tap below to snap a full-resolution photo and insert it directly into your Linux desktop."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         FilledTonalButton(
-                            onClick = { cameraLauncher.launch(null) },
+                            onClick = {
+                                val captureDir = File(context.cacheDir, "continuity_captures").apply { mkdirs() }
+                                val outFile = File(
+                                    captureDir,
+                                    "cap_${request.requestId.take(12)}_${System.currentTimeMillis()}.jpg",
+                                )
+                                val uri = runCatching {
+                                    FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        outFile,
+                                    )
+                                }.getOrNull()
+                                if (uri == null) {
+                                    deliveryError = "Could not prepare camera capture file."
+                                } else {
+                                    pendingCaptureFile = outFile
+                                    deliveryError = null
+                                    cameraLauncher.launch(uri)
+                                }
+                            },
                             shape = Ec0Shapes.pill,
                         ) {
                             Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -492,4 +552,55 @@ private fun encodeBitmapToCaptureResult(
         sha256Hex = Sha256.digest(rawBytes).toHex(),
         inlineBase64Url = b64u,
     )
+}
+
+/**
+ * Decodes a full-resolution camera file captured via [ActivityResultContracts.TakePicture],
+ * downsampling safely to [maxDimensionPx] (preventing OOM on 50MP+ sensors while delivering
+ * crisp HD captures instead of 153×204 preview thumbnails) and normalizing EXIF rotation.
+ */
+private fun decodeFullResCaptureFile(file: File, maxDimensionPx: Int = 1600): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    var longest = maxOf(bounds.outWidth, bounds.outHeight)
+    while (longest / (sampleSize * 2) >= maxDimensionPx) {
+        sampleSize *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    var bmp = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+
+    // Apply EXIF orientation so portrait photos/scans arrive upright on Linux.
+    val rotationDeg = runCatching {
+        when (ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+    }.getOrDefault(0f)
+
+    if (rotationDeg != 0f) {
+        val m = Matrix().apply { postRotate(rotationDeg) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        bmp = rotated
+    }
+
+    val finalLongest = maxOf(bmp.width, bmp.height)
+    if (finalLongest > maxDimensionPx) {
+        val scale = maxDimensionPx.toFloat() / finalLongest.toFloat()
+        val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+        if (scaled !== bmp) bmp.recycle()
+        bmp = scaled
+    }
+    return bmp
 }

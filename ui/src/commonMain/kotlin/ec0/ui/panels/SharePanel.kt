@@ -9,6 +9,7 @@ package ec0.ui.panels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,7 @@ fun SharePanel(
     val transfers by bridge.transfers.collectAsState()
     val scanning by bridge.scanning.collectAsState()
     val mountUrl by bridge.webDavMountUrl.collectAsState()
+    val symlinkPath by bridge.phoneDriveSymlinkPath.collectAsState()
 
     val livePaired = remember(connectedPeers) { connectedPeers.filter { it.connected } }
     val primaryPeer = livePaired.firstOrNull()
@@ -91,59 +93,93 @@ fun SharePanel(
             .padding(horizontal = if (compact) 16.dp else 28.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Clean header with 1 primary Send action
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                "Files",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (!compact && bridge.hasDesktopIntegration) {
-                val mounted = mountUrl != null
-                FilledTonalButton(
-                    onClick = {
-                        if (mounted) bridge.openPhoneDriveInFileManager()
-                        else bridge.toggleWebDavPhoneMount()
-                    },
-                    shape = Ec0Shapes.tile,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        // Responsive header: stacks actions below title on narrow tiled windows
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackHeader = maxWidth < 460.dp
+            val sendTargetDevice = devices.firstOrNull()
+            val headerActions: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        if (mounted) Icons.AutoMirrored.Filled.OpenInNew else Icons.Filled.FolderShared,
-                        contentDescription = null,
-                        tint = if (mounted) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (mounted) "Open Drive" else "Mount Drive", maxLines = 1, softWrap = false)
-                }
-                if (mounted) {
-                    TextButton(onClick = bridge::toggleWebDavPhoneMount) {
-                        Text("Unmount", maxLines = 1, softWrap = false)
+                    if (!compact && bridge.hasDesktopIntegration) {
+                        val hasSymlinkMount = symlinkPath != null
+                        val hasWebDavOnly = mountUrl != null && !hasSymlinkMount
+                        FilledTonalButton(
+                            onClick = {
+                                if (hasSymlinkMount) bridge.openPhoneDriveInFileManager()
+                                else bridge.toggleWebDavPhoneMount()
+                            },
+                            shape = Ec0Shapes.tile,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                if (hasSymlinkMount) Icons.AutoMirrored.Filled.OpenInNew else Icons.Filled.FolderShared,
+                                contentDescription = null,
+                                tint = if (hasSymlinkMount || hasWebDavOnly) ec0Colors().success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    hasSymlinkMount -> "Open Drive"
+                                    hasWebDavOnly -> "Stop WebDAV"
+                                    else -> "Mount Drive"
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (hasSymlinkMount) {
+                            TextButton(onClick = bridge::toggleWebDavPhoneMount) {
+                                Text("Unmount", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (primaryPeer != null) {
+                                pickFile { ref -> ref?.let { bridge.sendFileToPairedPeer(it, primaryPeer.deviceId) } }
+                            } else if (sendTargetDevice != null) {
+                                pickFile { ref -> ref?.let { bridge.sendFile(it, sendTargetDevice) } }
+                            }
+                        },
+                        enabled = primaryPeer != null || sendTargetDevice != null,
+                        shape = Ec0Shapes.tile,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send", maxLines = 1, softWrap = false)
                     }
                 }
             }
-            val sendTargetDevice = devices.firstOrNull()
-            Button(
-                onClick = {
-                    if (primaryPeer != null) {
-                        pickFile { ref -> ref?.let { bridge.sendFileToPairedPeer(it, primaryPeer.deviceId) } }
-                    } else if (sendTargetDevice != null) {
-                        pickFile { ref -> ref?.let { bridge.sendFile(it, sendTargetDevice) } }
-                    }
-                },
-                enabled = primaryPeer != null || sendTargetDevice != null,
-                shape = Ec0Shapes.tile,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Send", maxLines = 1, softWrap = false)
+            if (stackHeader) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Files",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    headerActions()
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Files",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    headerActions()
+                }
             }
         }
 

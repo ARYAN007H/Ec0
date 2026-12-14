@@ -125,7 +125,17 @@ internal fun DesktopBridge.buildConnectedPeersFlow(): StateFlow<List<ConnectedPe
 
 internal fun DesktopBridge.buildDesktopSetupChecksFlow(): StateFlow<List<SetupCheckItem>> {
     val h = hubRef ?: return MutableStateFlow(emptyList())
-    return combine(h.linuxCapabilities, h.pinnedPeers, appStateRef.settings) { caps, pinned, s ->
+    return combine(
+        h.linuxCapabilities,
+        h.pinnedPeers,
+        appStateRef.settings,
+        h.desktopIntegrationRefreshTick,
+    ) { caps, pinned, s, _ ->
+        val dataHome = ec0.core.engine.linux.LinuxDesktopIntegrationGenerator.defaultXdgDataHome()
+        val menusReady = File(dataHome, "kio/servicemenus/ec0-airdrop.desktop").isFile ||
+            File(dataHome, "nautilus/scripts/Send via ec0 AirDrop").isFile ||
+            File(dataHome, "kio/servicemenus/ec0-send.desktop").isFile ||
+            File(dataHome, "nautilus/scripts/Send via ec0").isFile
         listOf(
             SetupCheckItem(
                 id = "paired",
@@ -173,10 +183,13 @@ internal fun DesktopBridge.buildDesktopSetupChecksFlow(): StateFlow<List<SetupCh
             SetupCheckItem(
                 id = "menus",
                 title = "File manager right-click integration",
-                subtitle = "Adds \"Send via ec0\" to Dolphin & Nautilus",
-                ready = File(System.getProperty("user.home", "."), ".local/share/kio/servicemenus/ec0-send.desktop").isFile ||
-                    File(System.getProperty("user.home", "."), ".local/share/nautilus/scripts/Send via ec0").isFile,
-                actionLabel = "Install",
+                subtitle = if (menusReady) {
+                    "\"Send via ec0 AirDrop\" installed for Dolphin, Nautilus & Nemo"
+                } else {
+                    "Adds \"Send via ec0 AirDrop\" to Dolphin, Nautilus & Nemo"
+                },
+                ready = menusReady,
+                actionLabel = if (menusReady) null else "Install",
             ),
         )
     }.stateIn(bridgeScope, SharingStarted.Eagerly, emptyList())

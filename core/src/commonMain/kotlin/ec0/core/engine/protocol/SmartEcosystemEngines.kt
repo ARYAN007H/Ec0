@@ -209,6 +209,7 @@ class BatteryAlertTracker(
 // ---------------------------------------------------------------------------
 
 enum class ClipboardContentKind(val badge: String) {
+    IMAGE("Image"),
     URL("Link"),
     OTP("2FA Code"),
     EMAIL("Email"),
@@ -229,7 +230,14 @@ object ClipboardSmartDetector {
     private val OTP_CONTEXT_REGEX = Regex("""(?i)\b(?:otp|code|verification|passcode|pin|2fa|login|security)\b""")
     private val OTP_DIGITS_REGEX = Regex("""\b(\d{4,8})\b""")
 
-    fun detect(rawText: String?, isSensitive: Boolean = false): ClipboardSmartDetection {
+    fun detect(
+        rawText: String?,
+        isSensitive: Boolean = false,
+        mime: String = "text/plain",
+    ): ClipboardSmartDetection {
+        if (mime.trim().startsWith("image/", ignoreCase = true)) {
+            return ClipboardSmartDetection(ClipboardContentKind.IMAGE, mime.trim().lowercase())
+        }
         val trimmed = rawText?.trim().orEmpty()
         if (trimmed.isEmpty()) return ClipboardSmartDetection(ClipboardContentKind.TEXT, "")
 

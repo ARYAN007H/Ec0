@@ -190,7 +190,7 @@ async fn handle_client(
         return;
     };
 
-    let parts: Vec<&str> = header_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = header_line.split_whitespace().collect();
     if parts.len() < 3 || parts[0] != "EC0-RELAY-V1" {
         let _ = stream.write_all(b"ERR BAD_PROTOCOL\r\n").await;
         return;
@@ -296,42 +296,67 @@ async fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--bind" => {
-                if let Some(v) = args.get(i + 1) {
-                    cfg.bind_addr = v.clone();
-                    i += 1;
-                }
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("Error: --bind requires a host:port value");
+                    return ExitCode::from(2);
+                };
+                cfg.bind_addr = v.clone();
+                i += 1;
             }
             "--auth-token" => {
-                if let Some(v) = args.get(i + 1) {
-                    cfg.auth_token = Some(v.clone());
-                    i += 1;
-                }
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("Error: --auth-token requires a non-empty token value");
+                    return ExitCode::from(2);
+                };
+                cfg.auth_token = Some(v.clone());
+                i += 1;
             }
             "--max-rooms" => {
-                if let Some(v) = args.get(i + 1) {
-                    if let Ok(n) = v.parse() {
-                        cfg.max_rooms = n;
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("Error: --max-rooms requires a positive integer");
+                    return ExitCode::from(2);
+                };
+                match v.parse::<usize>() {
+                    Ok(n) if n > 0 => cfg.max_rooms = n,
+                    _ => {
+                        eprintln!("Error: invalid --max-rooms value '{v}'");
+                        return ExitCode::from(2);
                     }
-                    i += 1;
                 }
+                i += 1;
             }
             "--max-per-ip" => {
-                if let Some(v) = args.get(i + 1) {
-                    if let Ok(n) = v.parse() {
-                        cfg.max_per_ip = n;
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("Error: --max-per-ip requires a positive integer");
+                    return ExitCode::from(2);
+                };
+                match v.parse::<usize>() {
+                    Ok(n) if n > 0 => cfg.max_per_ip = n,
+                    _ => {
+                        eprintln!("Error: invalid --max-per-ip value '{v}'");
+                        return ExitCode::from(2);
                     }
-                    i += 1;
                 }
+                i += 1;
             }
             "--pair-timeout" => {
-                if let Some(v) = args.get(i + 1) {
-                    if let Ok(secs) = v.parse::<u64>() {
-                        cfg.pair_timeout = Duration::from_secs(secs.max(5));
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("Error: --pair-timeout requires seconds (>= 5)");
+                    return ExitCode::from(2);
+                };
+                match v.parse::<u64>() {
+                    Ok(secs) => cfg.pair_timeout = Duration::from_secs(secs.max(5)),
+                    Err(_) => {
+                        eprintln!("Error: invalid --pair-timeout value '{v}'");
+                        return ExitCode::from(2);
                     }
-                    i += 1;
                 }
+                i += 1;
             }
-            _ => {}
+            other => {
+                eprintln!("Unknown option: {other}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
         }
         i += 1;
     }

@@ -350,13 +350,14 @@ internal fun ContinuityHubController.startWebDavPhoneMountBlockingImpl(dataSourc
         srv.start()
         webDavMountServer = srv
         _webDavMountUrl.value = srv.mountUrl
-        val gvfsDir = runCatching { srv.mountViaGio(timeoutMs = 2_500L) }.getOrNull()
+        val gvfsDir = runCatching { srv.mountViaGio(timeoutMs = 3_000L) }.getOrNull()
         val symlink = srv.syncPhoneDriveSymlink(targetDir = gvfsDir ?: srv.resolveGvfsMountDirectory())
         _phoneDriveSymlinkPath.value = symlink?.toString()
         _statusBanner.value = if (symlink != null) {
             "Phone Drive mounted at $symlink (${srv.mountUrl})"
         } else {
-            "Phone Drive WebDAV live at ${srv.mountUrl} (browse below or open in Files)"
+            val errDetail = srv.lastMountError?.let { " — $it" }.orEmpty()
+            "Phone Drive WebDAV live at ${srv.mountUrl} (~/Ec0-Phone GVFS mount unavailable$errDetail; browse in-app below)"
         }
         return srv.mountUrl
     } catch (e: Exception) {
@@ -377,7 +378,15 @@ internal fun ContinuityHubController.openPhoneDriveInFileManagerImpl() {
             _statusBanner.value = "Mount Phone Drive first to open it in Files / Dolphin"
             return@launch
         }
-        val commands = srv.buildOpenInFileManagerCommands()
+        var gvfsDir = srv.resolveGvfsMountDirectory()
+        if (gvfsDir == null) {
+            gvfsDir = runCatching { srv.mountViaGio(timeoutMs = 2_500L) }.getOrNull()
+        }
+        val commands = srv.buildOpenInFileManagerCommands().filter { argv ->
+            // When GVFS is not mounted, skip passwordless dav:// URI launches (which trigger
+            // a broken auth dialog in Nautilus/Thunar) while keeping authenticated dolphin webdav://.
+            gvfsDir != null || argv.none { arg -> arg.startsWith("dav://") }
+        }
         var launchedCmd: String? = null
         for (argv in commands) {
             val ok = runCatching {
@@ -393,11 +402,17 @@ internal fun ContinuityHubController.openPhoneDriveInFileManagerImpl() {
                 break
             }
         }
-        srv.syncPhoneDriveSymlink()?.let { _phoneDriveSymlinkPath.value = it.toString() }
-        _statusBanner.value = if (launchedCmd != null) {
-            "Opened Phone Drive in $launchedCmd (${srv.mountUrl})"
-        } else {
-            "Connect file manager to webdav://ec0@127.0.0.1:${srv.boundPort}/ (install dolphin or gvfs-dav)"
+        val symlink = srv.syncPhoneDriveSymlink(targetDir = gvfsDir)
+        _phoneDriveSymlinkPath.value = symlink?.toString()
+        _statusBanner.value = when {
+            launchedCmd != null && symlink != null ->
+                "Opened Phone Drive ($symlink) in $launchedCmd"
+            launchedCmd != null ->
+                "Opened Phone Drive in $launchedCmd (${srv.mountUrl})"
+            else -> {
+                val hint = srv.lastMountError ?: "install gvfs-dav / gvfs-backends or dolphin"
+                "Could not open Phone Drive in file manager ($hint) — browse files in-app below"
+            }
         }
     }
 }

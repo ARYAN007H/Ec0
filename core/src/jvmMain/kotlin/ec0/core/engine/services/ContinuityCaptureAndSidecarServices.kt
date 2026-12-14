@@ -308,6 +308,8 @@ internal class SidecarStreamServer(
             serverSocket = null
             throw e
         }
+        // Never allow interactive encoders (e.g. wf-recorder / ffmpeg) to block waiting for stdin.
+        runCatching { proc.outputStream.close() }
         encoderProcess = proc
 
         stderrThread = Thread({
@@ -645,6 +647,8 @@ class SidecarDisplayService(
             }
             else -> buildList {
                 add("wf-recorder")
+                add("-y")
+                add("-D")
                 if (safeOutput != null) {
                     add("-o"); add(safeOutput)
                 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 
-use crate::protocol::{required_tier_for_tool, PermissionTier};
+use crate::protocol::{allowed_params_for_tool, required_tier_for_tool, PermissionTier};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 1_500;
 const DEFAULT_IO_TIMEOUT_MS: u64 = 15_000;
@@ -22,13 +22,13 @@ const MAX_LOCAL_SEND_BYTES: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB sanity cap
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
-    #[error("ec0 desktop app is not running or its AI Agent Bridge is disabled (missing {0}). Open ec0 desktop -> Settings -> Power Mode -> AI Agents (MCP).")]
+    #[error("ec0 desktop app is not running or its AI Agent Bridge is disabled (missing {0}). Open ec0 -> Settings -> Power User Mode -> AI Agents & MCP (Rust ec0-mcp).")]
     NotRunning(String),
     #[error("Failed to read bridge metadata: {0}")]
     InvalidConfig(String),
     #[error("Security violation: {0}")]
     SecurityRejected(String),
-    #[error("PERMISSION_DENIED: Tool '{tool}' requires '{required}' permission tier (currently '{current}'). Enable Full Control in ec0 -> Settings -> Power Mode -> AI Agents (MCP).")]
+    #[error("PERMISSION_DENIED: Tool '{tool}' requires '{required}' permission tier (currently '{current}'). Enable Full Control in ec0 -> Settings -> Power User Mode -> AI Agents & MCP (Rust ec0-mcp).")]
     PermissionDenied {
         tool: String,
         required: String,
@@ -52,6 +52,8 @@ pub struct BridgeDescriptor {
     pub permission_tier: String,
     #[serde(default)]
     pub pid: u64,
+    #[serde(default)]
+    pub daemon: Option<String>,
 }
 
 fn default_tier() -> String {
@@ -61,6 +63,9 @@ fn default_tier() -> String {
 pub trait BridgeTransport: Send + Sync {
     fn invoke(&self, action: &str, params: Value) -> Result<Value, BridgeError>;
     fn current_tier(&self) -> Result<PermissionTier, BridgeError>;
+    fn is_headless_ec0d(&self) -> bool {
+        false
+    }
 }
 
 /// Live loopback TCP client backed by `~/.config/ec0/agent-bridge.json`.
@@ -85,6 +90,7 @@ impl LoopbackBridgeClient {
         }
     }
 
+    #[cfg(test)]
     pub fn with_path(descriptor_path: PathBuf, tier_override: Option<PermissionTier>) -> Self {
         Self {
             descriptor_path,
@@ -127,6 +133,14 @@ impl BridgeTransport for LoopbackBridgeClient {
     fn current_tier(&self) -> Result<PermissionTier, BridgeError> {
         let desc = self.load_descriptor()?;
         Ok(self.effective_tier(&desc))
+    }
+
+    fn is_headless_ec0d(&self) -> bool {
+        self.load_descriptor()
+            .ok()
+            .and_then(|d| d.daemon)
+            .map(|d| d.eq_ignore_ascii_case("ec0d-rust"))
+            .unwrap_or(false)
     }
 
     fn invoke(&self, action: &str, params: Value) -> Result<Value, BridgeError> {
@@ -214,6 +228,36 @@ pub fn enforce_tool_policy(
         });
     }
 
+    // Enforce JSON Schema `additionalProperties: false` so mistyped/injected keys
+    // (such as `{"path":"/../../etc/passwd"}` or `{"active":false}`) are rejected
+    // explicitly instead of silently falling back to defaults.
+    if let Some(allowed) = allowed_params_for_tool(tool_name) {
+        match params {
+            Value::Null => {}
+            Value::Object(map) => {
+                for key in map.keys() {
+                    if !allowed.contains(&key.as_str()) {
+                        let expected = if allowed.is_empty() {
+                            "none".to_string()
+                        } else {
+                            allowed.join(", ")
+                        };
+                        return Err(BridgeError::InvalidArgument(format!(
+                            "Unknown parameter '{}' for tool '{}' (allowed: {})",
+                            key, tool_name, expected
+                        )));
+                    }
+                }
+            }
+            _ => {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Arguments for tool '{}' must be a JSON object",
+                    tool_name
+                )));
+            }
+        }
+    }
+
     match tool_name {
         "ec0_handoff_url" => {
             let url = params
@@ -248,7 +292,7 @@ pub fn enforce_tool_policy(
                 .get("mode")
                 .and_then(Value::as_str)
                 .ok_or_else(|| BridgeError::InvalidArgument("Missing 'mode'".into()))?;
-            if !matches!(mode, "off" | "dnd" | "work" | "meeting") {
+            if !matches!(mode, "off" | "dnd" | "work" | "meeting" | "sleep") {
                 return Err(BridgeError::InvalidArgument(format!(
                     "Invalid focus mode '{}'",
                     mode
@@ -327,6 +371,177 @@ pub fn enforce_tool_policy(
                     "Invalid audio control action '{}'",
                     action
                 )));
+            }
+        }
+        "ec0_pocket_shelf" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(action, "enqueue" | "list" | "cancel" | "clear_finished") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid pocket shelf action '{}'",
+                    action
+                )));
+            }
+            if action == "enqueue" {
+                let fp = params
+                    .get("file_path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BridgeError::InvalidArgument("Missing 'file_path'".into()))?;
+                validate_local_send_file(fp)?;
+            }
+        }
+        "ec0_ocr_document" => {
+            let ip = params
+                .get("image_path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'image_path'".into()))?;
+            validate_local_send_file(ip)?;
+            if let Some(lang) = params.get("lang").and_then(Value::as_str) {
+                if lang.len() > 32
+                    || lang.starts_with('-')
+                    || !lang
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '+')
+                {
+                    return Err(BridgeError::SecurityRejected(format!(
+                        "Invalid OCR language code '{}'",
+                        lang
+                    )));
+                }
+            }
+        }
+        "ec0_clipboard_vault" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(
+                action,
+                "pin" | "unpin" | "remove" | "clear_unpinned" | "purge_expired" | "search"
+            ) {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid clipboard vault action '{}'",
+                    action
+                )));
+            }
+        }
+        "ec0_notification_rule" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(action, "set" | "remove" | "list") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid notification rule action '{}'",
+                    action
+                )));
+            }
+            if matches!(action, "set" | "remove") {
+                let pkg = params
+                    .get("package_name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BridgeError::InvalidArgument("Missing 'package_name'".into()))?;
+                if pkg.len() < 3
+                    || pkg.len() > 160
+                    || !pkg.contains('.')
+                    || !pkg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                {
+                    return Err(BridgeError::SecurityRejected(format!(
+                        "Invalid Android package name '{}'",
+                        pkg
+                    )));
+                }
+            }
+        }
+        "ec0_notification_action" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(
+                action,
+                "mark_read" | "archive" | "delete" | "reply" | "open" | "custom"
+            ) {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid notification quick action '{}'",
+                    action
+                )));
+            }
+        }
+        "ec0_usb_transport" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(
+                action,
+                "status" | "probe" | "set_auto_boost" | "select_stream" | "setup_tunnel"
+            ) {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid USB transport action '{}'",
+                    action
+                )));
+            }
+            if let Some(serial) = params.get("serial").and_then(Value::as_str) {
+                if serial.is_empty()
+                    || serial.len() > 128
+                    || serial.starts_with('-')
+                    || !serial
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                {
+                    return Err(BridgeError::SecurityRejected(format!(
+                        "Unsafe ADB serial '{}'",
+                        serial
+                    )));
+                }
+            }
+            for port_key in ["remote_port", "local_port"] {
+                if let Some(p) = params.get(port_key).and_then(Value::as_u64) {
+                    if p == 0 || p > 65535 {
+                        return Err(BridgeError::InvalidArgument(format!(
+                            "Invalid port '{p}' for '{port_key}'"
+                        )));
+                    }
+                }
+            }
+        }
+        "ec0_mesh_switch" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BridgeError::InvalidArgument("Missing 'action'".into()))?;
+            if !matches!(action, "search" | "select" | "register") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid mesh switch action '{}'",
+                    action
+                )));
+            }
+        }
+        "ec0_mcp_audit" => {
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            if !matches!(action, "list" | "pending" | "approve" | "reject" | "set_policy") {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "Invalid audit action '{}'",
+                    action
+                )));
+            }
+            // Prevent ReadOnly/Standard agents from self-approving or weakening confirmation policy.
+            if matches!(action, "approve" | "reject" | "set_policy")
+                && active_tier < PermissionTier::FullControl
+            {
+                return Err(BridgeError::PermissionDenied {
+                    tool: format!("ec0_mcp_audit:{action}"),
+                    required: PermissionTier::FullControl.as_str().to_string(),
+                    current: active_tier.as_str().to_string(),
+                });
             }
         }
         _ => {}

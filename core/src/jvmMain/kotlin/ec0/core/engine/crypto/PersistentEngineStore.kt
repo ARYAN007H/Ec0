@@ -344,7 +344,11 @@ class PersistentPinStore(
             val alias = (obj["alias"] as? JsonPrimitive)?.content ?: deviceId.take(8)
             val trustStr = (obj["trust_level"] as? JsonPrimitive)?.content ?: TrustLevel.TOFU_PINNED.name
             val pinnedAt = (obj["pinned_at_ms"] as? JsonPrimitive)?.longOrNull ?: 0L
-            val trust = runCatching { TrustLevel.valueOf(trustStr) }.getOrDefault(TrustLevel.TOFU_PINNED)
+            val trust = when (trustStr.trim().uppercase()) {
+                "TRUSTED_QR" -> TrustLevel.TRUSTED_QR
+                "TOFU_PINNED" -> TrustLevel.TOFU_PINNED
+                else -> runCatching { TrustLevel.valueOf(trustStr.trim()) }.getOrDefault(TrustLevel.TOFU_PINNED)
+            }
 
             runCatching {
                 delegate.verifyOrPin(

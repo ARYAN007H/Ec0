@@ -26,6 +26,7 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
 import android.util.Size
+import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -62,6 +63,25 @@ data class CameraCaptureProfile(
     val fps: Int,
     val label: String,
 )
+
+/**
+ * Maps physical accelerometer orientation degrees (from [OrientationEventListener])
+ * to a CameraX [Surface] rotation constant, honoring landscape phone mounting even
+ * when Android auto-rotate is locked or the service runs headless in the background.
+ */
+fun resolveCameraTargetRotation(
+    sensorOrientationDeg: Int,
+    fallbackDisplayRotation: Int = Surface.ROTATION_0,
+): Int {
+    if (sensorOrientationDeg < 0) return fallbackDisplayRotation
+    val norm = ((sensorOrientationDeg % 360) + 360) % 360
+    return when {
+        norm in 45 until 135 -> Surface.ROTATION_270
+        norm in 135 until 225 -> Surface.ROTATION_180
+        norm in 225 until 315 -> Surface.ROTATION_90
+        else -> Surface.ROTATION_0
+    }
+}
 
 /**
  * Resolves a wire resolution string (`"720p"`, `"1080p"`, `"1440p"`, `"2k"`, `"4k"`,
@@ -842,6 +862,11 @@ class CameraXFrameSource(
     @Volatile
     private var analysisUseCase: ImageAnalysis? = null
 
+    @Volatile
+    private var orientationListener: OrientationEventListener? = null
+
+    private val lastTargetRotation = java.util.concurrent.atomic.AtomicInteger(Surface.ROTATION_0)
+
     private val lastJpegSnapshot = AtomicReference<ByteArray?>(null)
 
     fun latestJpegSnapshot(): ByteArray? = lastJpegSnapshot.get()
@@ -869,11 +894,13 @@ class CameraXFrameSource(
                 ),
             )
             .build()
+        val initialRotation = currentDisplayRotation()
+        lastTargetRotation.set(initialRotation)
         val analysis = ImageAnalysis.Builder()
             .setResolutionSelector(resolutionSelector)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .setTargetRotation(Surface.ROTATION_0)
+            .setTargetRotation(initialRotation)
             .build()
         analysis.setAnalyzer(analyzerExecutor) { proxy ->
             pumpFrame(proxy, sink, onError)
@@ -888,6 +915,25 @@ class CameraXFrameSource(
             try {
                 lifecycleOwner.driveToResumed()
                 cameraRef.set(cameraProvider.bindToLifecycle(lifecycleOwner, selector, analysis))
+                runCatching {
+                    val listener = object : OrientationEventListener(appContext) {
+                        override fun onOrientationChanged(orientation: Int) {
+                            if (closed.get() || orientation == ORIENTATION_UNKNOWN) return
+                            val nextRot = resolveCameraTargetRotation(orientation, currentDisplayRotation())
+                            if (lastTargetRotation.getAndSet(nextRot) != nextRot) {
+                                mainHandler.post {
+                                    if (!closed.get()) {
+                                        analysisUseCase?.targetRotation = nextRot
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (listener.canDetectOrientation()) {
+                        listener.enable()
+                        orientationListener = listener
+                    }
+                }
                 android.util.Log.i("ec0.camera", "CameraX bound (${width}x${height}@$fps, back=$startBackCamera)")
             } catch (e: Exception) {
                 android.util.Log.w("ec0.camera", "bind failed: ${e.message}")
@@ -932,6 +978,16 @@ class CameraXFrameSource(
                         _measuredFps.set(((count * 1_000L) / elapsed).toInt().coerceIn(1, 120))
                         fpsWindowStartMs.set(now)
                         fpsWindowFrames.set(0)
+                        if (orientationListener == null) {
+                            val liveRot = currentDisplayRotation()
+                            if (lastTargetRotation.getAndSet(liveRot) != liveRot) {
+                                mainHandler.post {
+                                    if (!closed.get()) {
+                                        analysisUseCase?.targetRotation = liveRot
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 sink(encoded)
@@ -940,6 +996,12 @@ class CameraXFrameSource(
             proxy.close()
         }
     }
+
+    private fun currentDisplayRotation(): Int = runCatching {
+        appContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            ?.rotation
+    }.getOrNull() ?: Surface.ROTATION_0
 
     private fun imageProxyToRotatedJpeg(proxy: ImageProxy, rotationDegrees: Int): ByteArray? {
         val nv21 = imageProxyToNv21Fast(proxy)
@@ -1197,6 +1259,8 @@ class CameraXFrameSource(
         //   2. Transition Lifecycle cleanly (RESUMED -> STARTED -> CREATED -> DESTROYED).
         //   3. Await analyzerExecutor termination, THEN close HardwareH264Encoder.
         val teardownTask = {
+            runCatching { orientationListener?.disable() }
+            orientationListener = null
             runCatching { analysisUseCase?.clearAnalyzer() }
             runCatching { analysisUseCase?.let { provider?.unbind(it) } }
             runCatching { provider?.unbindAll() }

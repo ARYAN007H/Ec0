@@ -26,3 +26,37 @@ node_modules/
 /core/src/jvmMain/resources/native/
 /android-app/src/main/jniLibs/
 /desktop/resources/
+/native-handoff/
+
+# AI Studio workspace & uploaded evidence/screenshots/logs
+/.aistudio/
+/public/assets/aistudio/
+
+# packaged release artifacts & archives
+*.aab
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.zip
+
+# local test captures, contact sheets, and audit dumps
+capture-cap_*
+pc_sheet_*.jpg
+phone_sheet_*.jpg
+pc_00-*.png
+ph_00-*.png
+media_*.jpg
+media_*.png
+report_*.md
+pinned_peers_*.json
+settings_*.json
+
+# OS & crash junk
+.DS_Store
+Thumbs.db
+hs_err_pid*.log
+*.hprof
+*.swp
+*.swo
+

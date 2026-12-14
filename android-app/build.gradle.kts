@@ -157,6 +157,8 @@ dependencies {
     // Android receiver (LocalSend v2 over Ktor CIO)
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
+    // Quiet SLF4J 2.x NOP provider so Ktor doesn't emit stderr noise on Android logcat
+    implementation(libs.slf4j.nop)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.core)

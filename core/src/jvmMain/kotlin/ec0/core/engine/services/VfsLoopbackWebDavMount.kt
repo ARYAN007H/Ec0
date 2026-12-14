@@ -72,9 +72,13 @@ class VfsLoopbackWebDavServer(
 
     fun invalidateCache() = synchronized(fileCacheLock) { fileCache.clear() }
 
+    @Volatile
+    var lastMountError: String? = null
+        private set
+
     /** Builds a rootless GNOME `gio mount` argv list for mounting the authenticated loopback endpoint. */
     fun buildGioMountCommand(): List<String> = listOf(
-        "gio",
+        resolveSystemGioExecutable(),
         "mount",
         "dav://ec0@127.0.0.1:$boundPort/",
     )
@@ -182,11 +186,14 @@ class VfsLoopbackWebDavServer(
     fun mountViaGio(timeoutMs: Long = 4_000L): java.io.File? {
         if (!running.get() || boundPort <= 0 || authToken.isBlank()) return null
         resolveGvfsMountDirectory()?.let { existing ->
+            lastMountError = null
             syncPhoneDriveSymlink(targetDir = existing)
             return existing
         }
-        runCatching {
-            val proc = ProcessBuilder("gio", "mount", "dav://ec0@127.0.0.1:$boundPort/")
+        val gioBin = resolveSystemGioExecutable()
+        var capturedOut = ""
+        val exitCode = runCatching {
+            val proc = ProcessBuilder(gioBin, "mount", "dav://ec0@127.0.0.1:$boundPort/")
                 .redirectErrorStream(true)
                 .start()
             proc.outputStream.use { out ->
@@ -194,12 +201,30 @@ class VfsLoopbackWebDavServer(
                 out.write("$authToken\n".toByteArray(StandardCharsets.UTF_8))
                 out.flush()
             }
-            proc.waitFor(timeoutMs.coerceIn(500L, 10_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
-            if (proc.isAlive) proc.destroyForcibly()
-        }
+            val readerThread = Thread({
+                capturedOut = runCatching {
+                    proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+                }.getOrDefault("")
+            }, "ec0-gio-mount-drain").apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(timeoutMs.coerceIn(500L, 10_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished && proc.isAlive) proc.destroyForcibly()
+            runCatching { readerThread.join(300L) }
+            if (finished) proc.exitValue() else -1
+        }.getOrDefault(-1)
         val mounted = resolveGvfsMountDirectory()
         if (mounted != null) {
+            lastMountError = null
             syncPhoneDriveSymlink(targetDir = mounted)
+        } else {
+            val cleanErr = capturedOut.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.lastOrNull().orEmpty()
+            lastMountError = when {
+                cleanErr.isNotBlank() -> cleanErr.take(160)
+                exitCode != 0 -> "$gioBin mount exited with code $exitCode (ensure gvfs-dav / gvfs-backends is installed)"
+                else -> "GVFS mount directory not found under \$XDG_RUNTIME_DIR/gvfs"
+            }
         }
         return mounted
     }
@@ -211,6 +236,7 @@ class VfsLoopbackWebDavServer(
     fun buildOpenInFileManagerCommands(): List<List<String>> {
         val gvfsDir = resolveGvfsMountDirectory()
         val symlink = defaultPhoneDriveLinkPath().toFile()
+        val gioBin = resolveSystemGioExecutable()
         return buildList {
             if (gvfsDir != null && gvfsDir.exists()) {
                 val target = if (symlink.exists()) symlink.absolutePath else gvfsDir.absolutePath
@@ -220,7 +246,7 @@ class VfsLoopbackWebDavServer(
                 add(listOf("kioclient", "exec", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
                 add(listOf("dolphin", "webdav://ec0:$authToken@127.0.0.1:$boundPort/"))
             }
-            add(listOf("gio", "open", "dav://ec0@127.0.0.1:$boundPort/"))
+            add(listOf(gioBin, "open", "dav://ec0@127.0.0.1:$boundPort/"))
             add(listOf("kioclient", "exec", "webdav://ec0@127.0.0.1:$boundPort/"))
             add(listOf("xdg-open", "dav://ec0@127.0.0.1:$boundPort/"))
         }
@@ -312,6 +338,21 @@ class VfsLoopbackWebDavServer(
                 trimmed.substringBefore(':')
             }
             return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "[::1]"
+        }
+
+        /**
+         * Resolves the distro's system `gio` binary (`/usr/bin/gio` or `/bin/gio`) before
+         * falling back to PATH `"gio"`. Prevents Homebrew's `/home/linuxbrew/.linuxbrew/bin/gio`
+         * (which lacks `/usr/lib/gvfsd-dav` backends) from breaking `dav://` mounting (BUG-05).
+         */
+        fun resolveSystemGioExecutable(
+            candidates: List<String> = listOf("/usr/bin/gio", "/bin/gio"),
+        ): String {
+            for (path in candidates) {
+                val f = java.io.File(path)
+                if (f.isFile && f.canExecute()) return path
+            }
+            return "gio"
         }
 
         fun defaultPhoneDriveLinkPath(): java.nio.file.Path =

@@ -1056,9 +1056,14 @@ class ContinuityHubController(
         }
     }
 
+    internal val _desktopIntegrationRefreshTick = MutableStateFlow(0)
+    val desktopIntegrationRefreshTick: StateFlow<Int> = _desktopIntegrationRefreshTick.asStateFlow()
+
     fun installLinuxAirDropIntegration(): InstalledDesktopFiles? = try {
-        val installed = LinuxDesktopIntegrationGenerator.install()
-        _statusBanner.value = "Installed file manager menus: ${installed.dolphinServiceMenu.name}, ${installed.nautilusScript.name}"
+        val resolvedExec = ec0.core.engine.linux.LinuxAutostartManager.detectCurrentExecPath()
+        val installed = LinuxDesktopIntegrationGenerator.install(binaryExecPath = resolvedExec)
+        _desktopIntegrationRefreshTick.value += 1
+        _statusBanner.value = "Installed file manager menus ($resolvedExec): ${installed.dolphinServiceMenu.name}, ${installed.nautilusScript.name}"
         installed
     } catch (e: Exception) {
         _statusBanner.value = "Failed to install desktop integration: ${e.message}"
