@@ -182,8 +182,8 @@ jobs:
                       "ec0.core.engine.crypto.TrustLevel",
                       "ec0.core.engine.protocol.ClipboardContentKind",
                       "ec0.core.engine.services.DiagnosticSeverity",
-                      "ec0.ui.models.DeviceType",
-                      "ec0.ui.models.ProtocolType"
+                      "ec0.core.localsend.DeviceType",
+                      "ec0.core.localsend.ProtocolType"
                   };
                   for (String name : enums) {
                       Class<?> cls = Class.forName(name);
