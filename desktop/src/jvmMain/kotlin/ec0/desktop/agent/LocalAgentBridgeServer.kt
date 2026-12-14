@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
+import kotlin.math.roundToInt
 
 enum class AgentPermissionTier(val wireName: String, val rank: Int) {
     READ_ONLY("read_only", 0),
@@ -138,6 +139,7 @@ class LocalAgentBridgeServer(
     private val usbStreamPreference = AtomicReference("sidecar")
     private val usbForwardPorts = ConcurrentHashMap<String, Int>()
     private val cameraPreset = AtomicReference("balanced")
+    private val cameraLens = AtomicReference("back")
     private val cameraExposureEvX10 = AtomicReference(0)
     private val cameraOrientationDeg = AtomicReference(0)
     private val cameraPipPreview = AtomicBoolean(false)
@@ -763,11 +765,16 @@ class LocalAgentBridgeServer(
                     }
                 }
                 "clear_unpinned", "purge_expired" -> {
-                    if (vaultAction == "clear_unpinned") {
+                    val purged = if (vaultAction == "clear_unpinned") {
+                        val before = uiBridge.clipboardShelf.value.size
                         uiBridge.clearUnpinnedClipboard()
+                        (before - uiBridge.clipboardShelf.value.size).coerceAtLeast(0)
+                    } else {
+                        uiBridge.purgeExpiredClipboard()
                     }
                     buildJsonObject {
                         put("action", vaultAction)
+                        put("purged", purged)
                         put("remainingCount", uiBridge.clipboardShelf.value.size)
                     }
                 }
@@ -775,13 +782,17 @@ class LocalAgentBridgeServer(
                     val idParam = params["id"]?.jsonPrimitive?.content ?: error("Missing 'id'")
                     val matched = shelf.firstOrNull { it.id == idParam }
                         ?: idParam.toIntOrNull()?.let { idx -> shelf.getOrNull(idx - 1) }
-                    if (matched != null && matched.pinned) {
-                        uiBridge.toggleClipboardPin(matched.id)
+                    val removed = if (matched != null) {
+                        uiBridge.removeClipboardEntry(matched.id)
+                    } else {
+                        false
                     }
                     buildJsonObject {
                         put("action", "remove")
                         put("id", matched?.id ?: idParam)
                         put("found", matched != null)
+                        put("removed", removed)
+                        put("remainingCount", uiBridge.clipboardShelf.value.size)
                     }
                 }
                 "search" -> {
@@ -1301,6 +1312,8 @@ class LocalAgentBridgeServer(
                 "switch_lens" -> {
                     requireConnectedPeer()
                     uiBridge.switchCameraLens()
+                    val nowFront = uiBridge.cameraControls.value?.frontCamera ?: (cameraLens.get() != "front")
+                    cameraLens.set(if (nowFront) "front" else "back")
                 }
                 "toggle_mic" -> uiBridge.toggleVirtualMic()
                 "flash_on" -> {
@@ -1316,12 +1329,36 @@ class LocalAgentBridgeServer(
                     uiBridge.setCameraZoom((params.int("zoom_x100") ?: 100).coerceIn(100, 500))
                 }
                 "studio_patch" -> {
+                    params.str("lens")?.lowercase()?.let { requestedLens ->
+                        require(requestedLens in setOf("back", "front", "ultra_wide")) {
+                            "Invalid camera lens '$requestedLens'"
+                        }
+                        cameraLens.set(requestedLens)
+                        val wantFront = requestedLens == "front"
+                        val currentFront = uiBridge.cameraControls.value?.frontCamera
+                        if (uiBridge.connectedPeers.value.any { it.connected } && currentFront != null && currentFront != wantFront) {
+                            uiBridge.switchCameraLens()
+                        }
+                    }
+                    params.int("target_fps")?.let { fps ->
+                        require(fps in setOf(15, 24, 30, 60)) {
+                            "Invalid target_fps '$fps' (expected 15, 24, 30, or 60)"
+                        }
+                        uiBridge.setCameraTargetFps(fps)
+                    }
                     params.int("zoom_x100")?.let { zoom ->
                         if (uiBridge.connectedPeers.value.any { it.connected }) {
                             uiBridge.setCameraZoom(zoom.coerceIn(100, 500))
                         }
                     }
-                    params.int("exposure_ev_x10")?.let { cameraExposureEvX10.set(it.coerceIn(-20, 20)) }
+                    params.int("exposure_ev_x10")?.let { rawEv ->
+                        val clamped = rawEv.coerceIn(-20, 20)
+                        cameraExposureEvX10.set(clamped)
+                        if (uiBridge.connectedPeers.value.any { it.connected }) {
+                            val evStep = (clamped / 5.0).roundToInt().coerceIn(-4, 4)
+                            uiBridge.setCameraExposure(evStep)
+                        }
+                    }
                     params.bool("auto_framing")?.let { want ->
                         if (uiBridge.cameraEffects.value.centerStage != want) uiBridge.toggleCameraCenterStage()
                     }
@@ -1344,12 +1381,19 @@ class LocalAgentBridgeServer(
                     val wantCenterStage = preset == "presentation"
                     if (uiBridge.cameraEffects.value.portraitBlur != wantPortrait) uiBridge.toggleCameraPortraitBlur()
                     if (uiBridge.cameraEffects.value.centerStage != wantCenterStage) uiBridge.toggleCameraCenterStage()
+                    val targetEvX10 = if (preset == "low_light") 10 else 0
+                    cameraExposureEvX10.set(targetEvX10)
+                    if (uiBridge.connectedPeers.value.any { it.connected }) {
+                        uiBridge.setCameraExposure((targetEvX10 / 5.0).roundToInt())
+                    }
                 }
                 else -> error("Invalid camera action '$camAction'")
             }
             buildJsonObject {
                 put("action", camAction)
                 put("cameraState", uiBridge.cameraStateText.value ?: "idle")
+                put("lens", cameraLens.get())
+                put("targetFps", uiBridge.settings.value.cameraFps)
                 put("preset", cameraPreset.get())
                 put("centerStage", uiBridge.cameraEffects.value.centerStage)
                 put("portraitBlur", uiBridge.cameraEffects.value.portraitBlur)
@@ -1521,7 +1565,11 @@ class LocalAgentBridgeServer(
                 "setup_tunnel" -> {
                     val serial = params.str("serial")?.trim()?.takeIf { it.isNotEmpty() }
                     if (serial != null) {
-                        require(serial.length <= 128 && serial.all { it.isLetterOrDigit() || it in "._-:" }) {
+                        require(
+                            serial.length <= 128 &&
+                                !serial.startsWith('-') &&
+                                serial.all { it.isLetterOrDigit() || it in "._-" },
+                        ) {
                             "Invalid ADB serial '$serial'"
                         }
                     }
@@ -1780,13 +1828,21 @@ class LocalAgentBridgeServer(
             put("text", extractedText)
             put("copiedToClipboard", copied)
             if (bounds != null && bounds.size == 4) {
+                val left = bounds[0]
+                val top = bounds[1]
+                val right = bounds[2]
+                val bottom = bounds[3]
                 put(
                     "documentBounds",
                     buildJsonObject {
-                        put("x", bounds[0])
-                        put("y", bounds[1])
-                        put("width", bounds[2])
-                        put("height", bounds[3])
+                        put("x", left)
+                        put("y", top)
+                        put("left", left)
+                        put("top", top)
+                        put("right", right)
+                        put("bottom", bottom)
+                        put("width", (right - left).coerceAtLeast(0))
+                        put("height", (bottom - top).coerceAtLeast(0))
                     },
                 )
             }
@@ -1816,13 +1872,22 @@ class LocalAgentBridgeServer(
         val proc = ProcessBuilder(argv)
             .redirectErrorStream(true)
             .start()
+        runCatching { proc.outputStream.close() }
+        var captured = ""
+        val reader = Thread({
+            captured = runCatching { proc.inputStream.bufferedReader().readText().trim() }.getOrDefault("")
+        }, "ec0-agent-cmd-drain").apply {
+            isDaemon = true
+            start()
+        }
         val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) {
             proc.destroyForcibly()
+            runCatching { reader.join(250L) }
             return -1 to "Command timed out after ${timeoutMs}ms"
         }
-        val text = proc.inputStream.bufferedReader().readText().trim()
-        proc.exitValue() to text
+        runCatching { reader.join(500L) }
+        proc.exitValue() to captured
     }.getOrElse { e ->
         -1 to (e.message ?: "Command failed")
     }

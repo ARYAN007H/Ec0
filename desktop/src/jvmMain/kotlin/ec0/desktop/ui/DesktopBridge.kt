@@ -11,6 +11,7 @@ import ec0.core.engine.EngineConnectionState
 import ec0.core.engine.protocol.CallActionCommand
 import ec0.core.engine.protocol.CamDroidControlCommand
 import ec0.core.engine.protocol.CameraStreamState
+import ec0.core.engine.protocol.ClipboardContentKind
 import ec0.core.engine.protocol.ClipboardSmartDetector
 import ec0.core.engine.protocol.MediaPlaybackState
 import ec0.core.engine.protocol.OtpCodeExtractor
@@ -457,6 +458,15 @@ class DesktopBridge(
         hub?.sendCameraControl(CamDroidControlCommand.SetFlash(enabled))
     }
 
+    override fun setCameraExposure(ev: Int) {
+        hub?.sendCameraControl(CamDroidControlCommand.SetExposure(ev.coerceIn(-4, 4)))
+    }
+
+    override fun setCameraTargetFps(fps: Int) {
+        val clamped = if (fps in setOf(15, 24, 30, 60)) fps else appState.settings.value.cameraFps
+        updateSettings { it.copy(cameraFps = clamped) }
+    }
+
     override fun toggleVirtualMic() { hub?.toggleVirtualMic() }
     override fun setAutoSyncClipboard(enabled: Boolean) { hub?.setAutoSyncClipboard(enabled) }
     override fun pushClipboardNow() { hub?.syncLocalClipboardNow() }
@@ -711,11 +721,7 @@ class DesktopBridge(
                     isSensitive = effectiveSensitive,
                     mime = e.mime,
                 )
-                val effectiveKind = if (detected.kind.name == "PLAIN_TEXT" && nativeClass != null && nativeClass.first != "text") {
-                    nativeClass.first.uppercase()
-                } else {
-                    detected.kind.name
-                }
+                val effectiveKind = resolveClipboardSmartKind(detected.kind, nativeClass)
                 ClipboardShelfItemUi(
                     id = e.id,
                     preview = e.previewText,
@@ -736,6 +742,8 @@ class DesktopBridge(
             ?.stateIn(bridgeScope, SharingStarted.Eagerly, null) ?: MutableStateFlow(null)
 
     override fun toggleClipboardPin(entryId: String) { hub?.toggleClipboardShelfPin(entryId) }
+    override fun removeClipboardEntry(entryId: String): Boolean = hub?.removeClipboardShelfEntry(entryId) ?: false
+    override fun purgeExpiredClipboard(): Int = hub?.purgeExpiredClipboardEntries() ?: 0
     override fun copyClipboardShelfEntry(entryId: String) { hub?.copyClipboardShelfEntry(entryId) }
     override fun undoLastRemoteClipboard() { hub?.undoLastRemoteClipboard() }
     override fun dismissClipboardToast() { hub?.dismissClipboardToast() }
@@ -999,4 +1007,17 @@ class DesktopBridge(
     fun closeAgentBridge() {
         runCatching { agentBridgeServer?.close() }
     }
+}
+
+/**
+ * Resolves the display smart-kind badge using Kotlin detection with Rust classification refinement
+ * whenever Kotlin falls back to generic [ClipboardContentKind.TEXT].
+ */
+internal fun resolveClipboardSmartKind(
+    detectedKind: ClipboardContentKind,
+    nativeClass: Pair<String, Boolean>?,
+): String = if (detectedKind == ClipboardContentKind.TEXT && nativeClass != null && nativeClass.first != "text") {
+    nativeClass.first.uppercase()
+} else {
+    detectedKind.name
 }

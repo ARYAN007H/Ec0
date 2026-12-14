@@ -323,6 +323,12 @@ class ClipboardShelfManager(
         if (pruneExpiredLocked()) publishLocked()
     }
 
+    fun pruneExpiredCount(): Int = lock.withLock {
+        val before = items.size
+        if (pruneExpiredLocked()) publishLocked()
+        (before - items.size).coerceAtLeast(0)
+    }
+
     private fun pruneExpiredLocked(): Boolean {
         val now = clockMs()
         return items.removeAll { it.expiresAtMs != null && now >= it.expiresAtMs }

@@ -3,6 +3,8 @@
  */
 package ec0.desktop.agent
 
+import ec0.core.engine.protocol.ClipboardContentKind
+import ec0.desktop.ui.resolveClipboardSmartKind
 import ec0.ui.models.Capabilities
 import ec0.ui.models.ClipboardShelfItemUi
 import ec0.ui.models.ConnectedPeerSummary
@@ -110,6 +112,8 @@ class LocalAgentBridgeServerTest {
         val lastNotifAction = AtomicReference<String?>(null)
         val lastSentFile = AtomicReference<String?>(null)
         val cancelledTransferId = AtomicReference<String?>(null)
+        val lastCameraExposure = AtomicReference<Int?>(null)
+        var purgedClipboardCount = 0
 
         override fun startScan() {}
         override fun cancelTransfer(id: String) {
@@ -146,11 +150,23 @@ class LocalAgentBridgeServerTest {
         override fun toggleCallAudioHandoff() {
             audioToggles.set("call_audio")
         }
+        override fun setCameraExposure(ev: Int) {
+            lastCameraExposure.set(ev)
+        }
+        override fun setCameraTargetFps(fps: Int) {
+            settings.value = settings.value.copy(cameraFps = fps)
+        }
         override fun toggleClipboardPin(entryId: String) {
             clipboardShelf.value = clipboardShelf.value.map {
                 if (it.id == entryId) it.copy(pinned = !it.pinned) else it
             }
         }
+        override fun removeClipboardEntry(entryId: String): Boolean {
+            val before = clipboardShelf.value.size
+            clipboardShelf.value = clipboardShelf.value.filterNot { it.id == entryId }
+            return clipboardShelf.value.size < before
+        }
+        override fun purgeExpiredClipboard(): Int = purgedClipboardCount
         override fun muteNotificationApp(packageName: String) {
             mutedNotificationApps.value = mutedNotificationApps.value + packageName
         }
@@ -182,6 +198,11 @@ class LocalAgentBridgeServerTest {
         val sampleFile = File(tmpDir, "sample.txt").apply { writeText("hello ec0") }
         val sampleImg = File(tmpDir, "doc.png").apply {
             val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB)
+            for (y in 8..23) {
+                for (x in 8..23) {
+                    img.setRGB(x, y, 0xFFFFFF)
+                }
+            }
             ImageIO.write(img, "png", this)
         }
 
@@ -253,6 +274,11 @@ class LocalAgentBridgeServerTest {
             assertTrue(vaultPin["ok"]!!.jsonPrimitive.boolean)
             assertTrue(fakeBridge.clipboardShelf.value.first().pinned)
 
+            fakeBridge.purgedClipboardCount = 1
+            val vaultPurge = rpc(token, "ec0_clipboard_vault", buildJsonObject { put("action", "purge_expired") })
+            assertTrue(vaultPurge["ok"]!!.jsonPrimitive.boolean)
+            assertEquals(1, vaultPurge["data"]!!.jsonObject["purged"]!!.jsonPrimitive.int)
+
             val pocketEnqueue = rpc(
                 token,
                 "ec0_pocket_shelf",
@@ -284,12 +310,53 @@ class LocalAgentBridgeServerTest {
             val usbStatus = rpc(token, "ec0_usb_transport", buildJsonObject { put("action", "status") })
             assertTrue(usbStatus["ok"]!!.jsonPrimitive.boolean)
 
+            val badSerialDash = rpc(
+                token,
+                "ec0_usb_transport",
+                buildJsonObject { put("action", "setup_tunnel"); put("serial", "-v") },
+            )
+            assertFalse(badSerialDash["ok"]!!.jsonPrimitive.boolean)
+
+            val badSerialColon = rpc(
+                token,
+                "ec0_usb_transport",
+                buildJsonObject { put("action", "setup_tunnel"); put("serial", "10.0.0.1:5555") },
+            )
+            assertFalse(badSerialColon["ok"]!!.jsonPrimitive.boolean)
+
             val ocrResp = rpc(
                 token,
                 "ec0_ocr_document",
                 buildJsonObject { put("image_path", sampleImg.absolutePath); put("lang", "eng") },
             )
             assertTrue(ocrResp["ok"]!!.jsonPrimitive.boolean)
+            ocrResp["data"]!!.jsonObject["documentBounds"]?.jsonObject?.let { db ->
+                val x = db["x"]!!.jsonPrimitive.int
+                val y = db["y"]!!.jsonPrimitive.int
+                val right = db["right"]!!.jsonPrimitive.int
+                val bottom = db["bottom"]!!.jsonPrimitive.int
+                assertEquals(right - x, db["width"]!!.jsonPrimitive.int)
+                assertEquals(bottom - y, db["height"]!!.jsonPrimitive.int)
+            }
+
+            val camPatch = rpc(
+                token,
+                "ec0_camera_control",
+                buildJsonObject {
+                    put("action", "studio_patch")
+                    put("target_fps", 60)
+                    put("exposure_ev_x10", 10)
+                    put("lens", "front")
+                },
+            )
+            assertTrue(camPatch["ok"]!!.jsonPrimitive.boolean)
+            assertEquals(60, fakeBridge.settings.value.cameraFps)
+            assertEquals(2, fakeBridge.lastCameraExposure.get())
+
+            val vaultRemove = rpc(token, "ec0_clipboard_vault", buildJsonObject { put("action", "remove"); put("id", 1) })
+            assertTrue(vaultRemove["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(vaultRemove["data"]!!.jsonObject["removed"]!!.jsonPrimitive.boolean)
+            assertEquals(0, fakeBridge.clipboardShelf.value.size)
 
             val focusResp = rpc(token, "ec0_set_focus_mode", buildJsonObject { put("mode", "work") })
             assertTrue(focusResp["ok"]!!.jsonPrimitive.boolean)
@@ -434,5 +501,13 @@ class LocalAgentBridgeServerTest {
             assertFalse(descriptorFile.exists(), "Bridge descriptor file must be removed on close")
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun resolveClipboardSmartKindAppliesNativeClassificationForGenericText() {
+        assertEquals("SECRET", resolveClipboardSmartKind(ClipboardContentKind.TEXT, "secret" to true))
+        assertEquals("CODE", resolveClipboardSmartKind(ClipboardContentKind.TEXT, "code" to false))
+        assertEquals("TEXT", resolveClipboardSmartKind(ClipboardContentKind.TEXT, "text" to false))
+        assertEquals("URL", resolveClipboardSmartKind(ClipboardContentKind.URL, "code" to false))
     }
 }

@@ -1074,6 +1074,8 @@ class ContinuityHubController(
     }
 
     fun toggleClipboardShelfPin(entryId: String) = node.clipboardShelfManager.togglePin(entryId)
+    fun removeClipboardShelfEntry(entryId: String): Boolean = node.clipboardShelfManager.removeEntry(entryId)
+    fun purgeExpiredClipboardEntries(): Int = node.clipboardShelfManager.pruneExpiredCount()
     fun copyClipboardShelfEntry(entryId: String) {
         val entry = node.clipboardShelfManager.entries.value.firstOrNull { it.id == entryId } ?: return
         pushTextClipboard(entry.fullText ?: entry.previewText, isSensitive = entry.isSensitive)

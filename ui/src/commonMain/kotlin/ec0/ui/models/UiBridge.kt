@@ -233,6 +233,10 @@ interface UiBridge {
     fun switchCameraLens() {}
     fun setCameraZoom(zoomX100: Int) {}
     fun setCameraFlash(enabled: Boolean) {}
+    fun setCameraExposure(ev: Int) {}
+    fun setCameraTargetFps(fps: Int) {
+        updateSettings { it.copy(cameraFps = fps) }
+    }
     fun toggleVirtualMic() {}
     fun setAutoSyncClipboard(enabled: Boolean) {}
     fun pushClipboardNow() {}
@@ -428,6 +432,12 @@ interface UiBridge {
 
     /** Clears all non-pinned items from the cross-device clipboard shelf. */
     fun clearUnpinnedClipboard() {}
+
+    /** Removes a single clipboard shelf item by ID; returns true if removed. */
+    fun removeClipboardEntry(entryId: String): Boolean = false
+
+    /** Purges expired sensitive clipboard shelf entries; returns number removed. */
+    fun purgeExpiredClipboard(): Int = 0
 
     // ---- Session Encryption & Verification ----
 
