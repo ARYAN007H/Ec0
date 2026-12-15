@@ -23,25 +23,31 @@ fun main(args: Array<String>) {
 
     when (cmd) {
         Ec0CliCommand.LaunchGui -> {
-            // Single-instance guard: if ec0 is already living silently in the system tray,
-            // wake its window cleanly via authenticated loopback IPC instead of spawning a duplicate.
+            // Single-instance guard: wake an already-running GUI/tray instance via authenticated
+            // loopback IPC. If only the headless daemon (`ec0 --daemon`) is running, it reports
+            // `has_window: false`, so we MUST proceed to open the GUI window instead of exiting.
             val existing = LocalDaemonIpcClient.sendCommandToRunningDaemon("show_window")
-            if (existing != null) {
+            if (didGuiInstanceAcceptWindowCommand(existing)) {
                 exitProcess(0)
             }
             runApp(startHiddenInTray = false)
         }
         Ec0CliCommand.LaunchTray -> {
-            // If already running in background, stay silent and exit 0 cleanly.
+            // If a GUI/tray instance is already running in background, stay silent and exit 0 cleanly.
             val existing = LocalDaemonIpcClient.sendCommandToRunningDaemon("status")
-            if (existing != null) {
+            if (didGuiInstanceAcceptWindowCommand(existing)) {
                 exitProcess(0)
             }
             runApp(startHiddenInTray = true)
         }
         Ec0CliCommand.ShowWindow -> {
-            val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("show_window")
-            if (code == 0) exitProcess(0) else runApp(startHiddenInTray = false)
+            val reply = LocalDaemonIpcClient.sendCommandToRunningDaemon("show_window")
+            if (didGuiInstanceAcceptWindowCommand(reply)) {
+                println(reply)
+                exitProcess(0)
+            } else {
+                runApp(startHiddenInTray = false)
+            }
         }
         Ec0CliCommand.HideWindow -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("hide_window"))
         Ec0CliCommand.SyncClipboard -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("sync_clipboard"))
@@ -51,7 +57,7 @@ fun main(args: Array<String>) {
                 cmd = "open_uri",
                 extraFields = mapOf("uri" to kotlinx.serialization.json.JsonPrimitive(cmd.uri)),
             )
-            if (reply != null) exitProcess(0) else runApp(startHiddenInTray = false)
+            if (didGuiInstanceAcceptWindowCommand(reply)) exitProcess(0) else runApp(startHiddenInTray = false)
         }
         Ec0CliCommand.RunDaemon -> Ec0HeadlessDaemon.runHeadless()
         Ec0CliCommand.Version -> {
@@ -90,8 +96,13 @@ fun main(args: Array<String>) {
         Ec0CliCommand.ToggleDnd -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("toggle_dnd"))
         Ec0CliCommand.AutoTypeOtp -> exitProcess(Ec0HeadlessDaemon.sendIpcCommandAndPrint("auto_type_otp"))
         Ec0CliCommand.OpenCommandPalette -> {
-            val code = Ec0HeadlessDaemon.sendIpcCommandAndPrint("open_command_palette")
-            if (code == 0) exitProcess(0) else runApp(startHiddenInTray = false)
+            val reply = LocalDaemonIpcClient.sendCommandToRunningDaemon("open_command_palette")
+            if (didGuiInstanceAcceptWindowCommand(reply)) {
+                println(reply)
+                exitProcess(0)
+            } else {
+                runApp(startHiddenInTray = false)
+            }
         }
         is Ec0CliCommand.MountVfs -> exitProcess(
             Ec0HeadlessDaemon.sendIpcCommandAndPrint(
@@ -143,4 +154,16 @@ fun main(args: Array<String>) {
             runApp(startHiddenInTray = false)
         }
     }
+}
+
+internal fun didGuiInstanceAcceptWindowCommand(reply: String?): Boolean {
+    if (reply.isNullOrBlank()) return false
+    return runCatching {
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(reply)
+            as? kotlinx.serialization.json.JsonObject ?: return false
+        val ok = (obj["ok"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+        val hasWindow = (obj["has_window"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        val headless = (obj["headless"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+        ok && !headless && (hasWindow != false)
+    }.getOrDefault(false)
 }

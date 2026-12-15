@@ -49,6 +49,7 @@ compose.desktop {
             modules(
                 "java.desktop",
                 "java.logging",
+                "java.management",
                 "java.naming",
                 "java.prefs",
                 "jdk.crypto.ec",

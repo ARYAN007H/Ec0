@@ -11,7 +11,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Android 11+ background camera capture from the companion service
          requires the `camera` FGS type, which requires this permission. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
@@ -117,7 +120,7 @@
             android:label="ec0 Companion Service"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|camera|mediaProjection" />
+            android:foregroundServiceType="connectedDevice|dataSync|camera|mediaProjection" />
 
         <!-- Quick Settings tiles (Control Center–grade invisible Continuity controls). -->
         <service

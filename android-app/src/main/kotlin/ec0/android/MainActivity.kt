@@ -48,6 +48,7 @@ import ec0.ui.theme.Ec0Seed
 import ec0.ui.theme.Ec0Theme
 import java.io.File
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,9 +99,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestPostNotificationsIfNeeded()
+        runCatching { requestPostNotificationsIfNeeded() }
 
-        val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("ec0.MainActivity", "Unhandled coroutine error", throwable)
+        }
+        val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
         scope = activityScope
         val settingsStore = AndroidSettingsStore(applicationContext.ec0SettingsDataStore)
         val ec0StoreDir = File(applicationContext.filesDir, "ec0")

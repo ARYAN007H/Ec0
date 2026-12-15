@@ -124,6 +124,8 @@ jobs:
           export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang"
           export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android28-clang++"
           export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          # Android 15/16 16KB page-size ELF LOAD segment alignment (required by Google Play & modern kernels)
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
             --target aarch64-linux-android -p ec0-ffi
           mkdir -p android-app/src/main/jniLibs/arm64-v8a native-handoff
@@ -135,6 +137,7 @@ jobs:
           export CC_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang"
           export CXX_x86_64_linux_android="$TOOLCHAIN/x86_64-linux-android28-clang++"
           export AR_x86_64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cargo build ${{ env.CARGO_LOCKED }} --release --manifest-path rust-core/Cargo.toml \
             --target x86_64-linux-android -p ec0-ffi
           mkdir -p android-app/src/main/jniLibs/x86_64
@@ -301,6 +304,34 @@ jobs:
           JAVA
           javac -cp "$DIST_APP_LIB/*" "$RUNNER_TEMP/VerifyProGuardEnums.java"
           java -cp "$RUNNER_TEMP:$DIST_APP_LIB/*" VerifyProGuardEnums
+          # Real Desktop GUI boot smoke test from extracted .deb under Xvfb
+          PACKAGED_EC0="$RUNNER_TEMP/deb-smoke/opt/ec0/bin/ec0"
+          test -x "$PACKAGED_EC0"
+          "$PACKAGED_EC0" --version
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          fi
+          rm -rf "$RUNNER_TEMP/ec0-gui-home"
+          mkdir -p "$RUNNER_TEMP/ec0-gui-home/.config"
+          HOME="$RUNNER_TEMP/ec0-gui-home" XDG_CONFIG_HOME="$RUNNER_TEMP/ec0-gui-home/.config" \
+            SKIKO_RENDER_API=SOFTWARE \
+            xvfb-run -a -s "-screen 0 1280x800x24" "$PACKAGED_EC0" \
+            >"$RUNNER_TEMP/ec0-gui.out" 2>"$RUNNER_TEMP/ec0-gui.err" &
+          GUI_PID=$!
+          sleep 6
+          if ! kill -0 "$GUI_PID" 2>/dev/null; then
+            echo "ERROR: Packaged ec0 desktop GUI exited prematurely during Xvfb startup!"
+            cat "$RUNNER_TEMP/ec0-gui.out" "$RUNNER_TEMP/ec0-gui.err" || true
+            exit 1
+          fi
+          kill "$GUI_PID" 2>/dev/null || true
+          wait "$GUI_PID" 2>/dev/null || true
+          if grep -E 'Exception in thread|NoClassDefFoundError|UnsatisfiedLinkError|ClassNotFoundException' "$RUNNER_TEMP/ec0-gui.err"; then
+            echo "ERROR: Packaged ec0 desktop GUI emitted fatal startup error!"
+            cat "$RUNNER_TEMP/ec0-gui.err"
+            exit 1
+          fi
+          echo "PASS: Packaged ec0 desktop GUI booted cleanly under Xvfb with zero fatal errors"
 
       - name: Build AppImage (ProGuard-shrunk Hybrid release + static musl ec0d, ec0-mcp & ec0-relay)
         run: |
@@ -350,6 +381,46 @@ jobs:
             exit 1
           fi
           echo "PASS: Play AAB manifest cleanly strips READ_SMS, SEND_SMS, and MANAGE_EXTERNAL_STORAGE"
+          DIRECT_MANIFEST=$(find android-app/build/intermediates/merged_manifest* -path '*directRelease*' -name AndroidManifest.xml | head -n 1)
+          test -n "$DIRECT_MANIFEST" && test -f "$DIRECT_MANIFEST"
+          grep -q 'FOREGROUND_SERVICE_DATA_SYNC' "$DIRECT_MANIFEST"
+          grep -q 'FOREGROUND_SERVICE_DATA_SYNC' "$PLAY_MANIFEST"
+          grep -q 'dataSync' "$DIRECT_MANIFEST"
+          grep -q 'dataSync' "$PLAY_MANIFEST"
+          python3 - "$DIRECT_APK" <<'PY'
+          import struct, sys, zipfile
+
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path) as zf:
+              # 1. Verify Android 15/16 16KB page-size ELF PT_LOAD alignment on native libs
+              for abi_lib in ("lib/arm64-v8a/libec0_core.so", "lib/x86_64/libec0_core.so"):
+                  data = zf.read(abi_lib)
+                  assert data[:4] == b"\x7fELF", f"{abi_lib} is not ELF"
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  load_aligns = []
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      p_type = struct.unpack_from("<I", data, off)[0]
+                      if p_type == 1:  # PT_LOAD
+                          p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                          load_aligns.append(p_align)
+                  assert load_aligns and all(a >= 0x4000 for a in load_aligns), (
+                      f"{abi_lib} PT_LOAD alignment {[hex(a) for a in load_aligns]} < 16KB (0x4000)"
+                  )
+                  print(f"PASS: {abi_lib} PT_LOAD aligned >= 16KB ({[hex(a) for a in load_aligns]})")
+
+              # 2. Verify R8 preserved ec0 enums and SLF4J SPI in classes*.dex
+              dex_blob = b"".join(zf.read(n) for n in zf.namelist() if n.startswith("classes") and n.endswith(".dex"))
+              for descriptor in (
+                  b"Lec0/core/localsend/DeviceType;",
+                  b"Lec0/core/localsend/ProtocolType;",
+                  b"Lec0/core/engine/crypto/TrustLevel;",
+                  b"Lorg/slf4j/spi/SLF4JServiceProvider;",
+              ):
+                  assert descriptor in dex_blob, f"Missing R8-preserved class descriptor in APK DEX: {descriptor!r}"
+              print("PASS: Android APK DEX preserves ec0 enums and SLF4JServiceProvider")
+          PY
 
       - name: Emit Raw Artifact Sizes JSON
         run: |

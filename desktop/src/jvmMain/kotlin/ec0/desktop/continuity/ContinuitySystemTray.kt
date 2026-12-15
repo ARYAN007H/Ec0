@@ -48,15 +48,15 @@ class ContinuitySystemTray(
      * platform has no tray or the icon resource is missing (never throws).
      */
     fun attach(): Boolean {
-        if (!SystemTray.isSupported()) {
-            logger.info("SystemTray not supported on this platform — tray skipped")
-            return false
-        }
-        val image = loadIcon() ?: run {
-            logger.warning("Tray icon resource $iconResourcePath missing — tray skipped")
-            return false
-        }
-        try {
+        return try {
+            if (!SystemTray.isSupported()) {
+                logger.info("SystemTray not supported on this platform — tray skipped")
+                return false
+            }
+            val image = loadIcon() ?: run {
+                logger.warning("Tray icon resource $iconResourcePath missing — tray skipped")
+                return false
+            }
             val statusItem = MenuItem("ec0 — waiting for paired phone").apply { isEnabled = false }
             val otpItem = MenuItem("Auto-Type Latest 2FA Code").apply {
                 isEnabled = false
@@ -133,10 +133,10 @@ class ContinuitySystemTray(
                 }.onFailure { logger.warning("Tray attach failed: ${it.message}") }
             }
             trayIcon = icon // set optimistically so remove() works even before the EDT runs
-            return true
-        } catch (e: Exception) {
-            logger.warning("Tray attach failed: ${e.message}")
-            return false
+            true
+        } catch (t: Throwable) {
+            logger.warning("Tray attach failed: ${t.message ?: t.javaClass.simpleName}")
+            false
         }
     }
 

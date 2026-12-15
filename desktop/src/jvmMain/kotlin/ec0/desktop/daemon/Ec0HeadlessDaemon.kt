@@ -14,6 +14,7 @@ import ec0.core.engine.services.LocalDaemonIpcClient
 import ec0.core.engine.services.ServiceCrashLoopWatchdog
 import ec0.core.engine.services.SystemHealthDiagnosticsRunner
 import ec0.desktop.continuity.ContinuityHubController
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,7 +26,11 @@ import java.util.concurrent.CountDownLatch
 object Ec0HeadlessDaemon {
     fun runHeadless() {
         val watchdog = ServiceCrashLoopWatchdog()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+                System.err.println("ec0d unhandled coroutine error: ${throwable.message ?: throwable.javaClass.simpleName}")
+            },
+        )
         val shutdownLatch = CountDownLatch(1)
         var hub: ContinuityHubController? = null
         var appState: ec0.desktop.state.AppState? = null
@@ -43,7 +48,7 @@ object Ec0HeadlessDaemon {
         try {
             val state = ec0.desktop.state.AppState(scope = scope)
             appState = state
-            hub = ContinuityHubController(scope = scope)
+            hub = ContinuityHubController(scope = scope, hasGuiWindow = false)
             hub.start(startMdns = true)
             val headlessBridge = ec0.desktop.ui.DesktopBridge(
                 appState = state,

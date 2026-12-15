@@ -156,6 +156,7 @@ class ContinuityHubController(
     internal val desktopNotifRelayEnabledProvider: () -> Boolean = { false },
     internal val desktopNotificationPolicyProvider: () -> NotificationRelayPolicy = { NotificationRelayPolicy.DEFAULT },
     private val peerGrantsFile: File? = File(EncryptedIdentityStore.defaultConfigDir(), "peer_grants.json"),
+    internal val hasGuiWindow: Boolean = true,
 ) : Closeable {
 
     companion object {

@@ -488,6 +488,8 @@ internal fun ContinuityHubController.handleDaemonIpcCommandImpl(
     return when (cmd) {
         "status" -> buildJsonObject {
             put("ok", true)
+            put("has_window", hasGuiWindow)
+            put("headless", !hasGuiWindow)
             put("alias", desktopAlias)
             put("port", node.boundServerPort)
             put("paired_count", node.pinnedPeers.value.size)
@@ -502,17 +504,34 @@ internal fun ContinuityHubController.handleDaemonIpcCommandImpl(
             buildJsonObject { put("ok", ok); put("message", _statusBanner.value) }
         }
         "open_command_palette" -> {
-            requestWindowVisibility(true)
-            triggerCommandPalette()
-            buildJsonObject { put("ok", true) }
+            if (hasGuiWindow) {
+                requestWindowVisibility(true)
+                triggerCommandPalette()
+            }
+            buildJsonObject {
+                put("ok", hasGuiWindow)
+                put("has_window", hasGuiWindow)
+                put("headless", !hasGuiWindow)
+            }
         }
         "show_window" -> {
-            requestWindowVisibility(true)
-            buildJsonObject { put("ok", true) }
+            if (hasGuiWindow) {
+                requestWindowVisibility(true)
+            }
+            buildJsonObject {
+                put("ok", hasGuiWindow)
+                put("has_window", hasGuiWindow)
+                put("headless", !hasGuiWindow)
+            }
         }
         "hide_window" -> {
-            requestWindowVisibility(false)
-            buildJsonObject { put("ok", true) }
+            if (hasGuiWindow) {
+                requestWindowVisibility(false)
+            }
+            buildJsonObject {
+                put("ok", hasGuiWindow)
+                put("has_window", hasGuiWindow)
+            }
         }
         "sync_clipboard" -> {
             syncLocalClipboardNow()
@@ -520,13 +539,20 @@ internal fun ContinuityHubController.handleDaemonIpcCommandImpl(
         }
         "open_uri" -> {
             val uri = (payload["uri"] as? JsonPrimitive)?.content?.trim().orEmpty()
-            requestWindowVisibility(true)
+            if (hasGuiWindow) {
+                requestWindowVisibility(true)
+            }
             if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
                 publishLocalBrowserTab(uri, title = "Handoff Link", mediaPositionSec = 0L)
             } else if (uri.isNotBlank()) {
                 _statusBanner.value = "Opened continuity link: ${uri.take(64)}"
             }
-            buildJsonObject { put("ok", true); put("uri", uri) }
+            buildJsonObject {
+                put("ok", true)
+                put("has_window", hasGuiWindow)
+                put("headless", !hasGuiWindow)
+                put("uri", uri)
+            }
         }
         "set_focus" -> {
             val mode = (payload["mode"] as? JsonPrimitive)?.content ?: FocusSyncProtocol.MODE_DND

@@ -48,6 +48,7 @@ import ec0.ui.models.SettingsState
 import ec0.ui.models.TransferItem
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,29 +66,54 @@ class Ec0CompanionService : Service() {
     }
 
     private val binder = LocalBinder()
-    private val serviceUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val serviceUiScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("ec0.CompanionService", "Unhandled serviceUiScope error", throwable)
+        },
+    )
     private var lastNotificationPeer: String? = null
     private var connectionObserverStarted = false
+    private var keepHostAliveOnSelfStop = false
 
     override fun onCreate() {
         super.onCreate()
         activeServiceInstance = this
-        promoteToForeground()
-        val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
-        host.start()
-        observeConnectionForQuietShade(host)
+        val promoted = promoteToForeground()
+        runCatching {
+            val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
+            host.start()
+            observeConnectionForQuietShade(host)
+        }.onFailure { err ->
+            android.util.Log.e("ec0.CompanionService", "Failed to start companion host in onCreate", err)
+        }
+        if (!promoted) {
+            android.util.Log.w("ec0.CompanionService", "Could not promote foreground service in onCreate; stopping service to avoid Android FGS timeout crash")
+            keepHostAliveOnSelfStop = true
+            runCatching { stopSelf() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeServiceInstance = this
-        promoteToForeground()
-        val host = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
-        host.start()
-        observeConnectionForQuietShade(host)
+        val promoted = promoteToForeground()
+        val host = runCatching {
+            val started = ensureHostStarted(applicationContext, promoteHook = { runCatching { promoteToForeground() } })
+            started.start()
+            observeConnectionForQuietShade(started)
+            started
+        }.onFailure { err ->
+            android.util.Log.e("ec0.CompanionService", "Failed to start companion host in onStartCommand", err)
+        }.getOrNull()
 
         val pairUri = intent?.getStringExtra(EXTRA_PAIR_URI)?.takeIf { it.isNotBlank() }
-        if (pairUri != null) {
-            host.pairWithUriAsync(pairUri)
+        if (pairUri != null && host != null) {
+            runCatching { host.pairWithUriAsync(pairUri) }
+        }
+        if (!promoted) {
+            android.util.Log.w("ec0.CompanionService", "Could not promote foreground service in onStartCommand; stopping service gracefully")
+            keepHostAliveOnSelfStop = true
+            runCatching { stopSelf(startId) }
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -99,7 +125,9 @@ class Ec0CompanionService : Service() {
             activeServiceInstance = null
         }
         serviceUiScope.cancel()
-        shutdownActiveHost()
+        if (!keepHostAliveOnSelfStop) {
+            shutdownActiveHost()
+        }
         super.onDestroy()
     }
 
@@ -168,8 +196,8 @@ class Ec0CompanionService : Service() {
             .build()
     }
 
-    private fun promoteToForeground() {
-        runCatching {
+    private fun promoteToForeground(): Boolean {
+        return runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (nm != null) {
                 val channel = NotificationChannel(
@@ -199,27 +227,30 @@ class Ec0CompanionService : Service() {
                 if (mediaProjectionActiveFlag && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 }
-                val promoted = runCatching {
-                    startForeground(NOTIFICATION_ID, notification, serviceType)
+                fun tryTypedStart(type: Int): Boolean = runCatching {
+                    startForeground(NOTIFICATION_ID, notification, type)
                     true
+                }.onFailure { err ->
+                    android.util.Log.w("ec0.CompanionService", "startForeground(type=$type) failed: ${err.message}")
                 }.getOrDefault(false)
-                if (!promoted && serviceType != ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) {
-                    runCatching {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                        )
-                    }.onFailure {
-                        runCatching { startForeground(NOTIFICATION_ID, notification) }
-                    }
-                } else if (!promoted) {
-                    runCatching { startForeground(NOTIFICATION_ID, notification) }
-                }
+
+                val promoted = tryTypedStart(serviceType) ||
+                    (serviceType != ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE &&
+                        tryTypedStart(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)) ||
+                    tryTypedStart(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) ||
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        runCatching {
+                            startForeground(NOTIFICATION_ID, notification)
+                            true
+                        }.getOrDefault(false))
+                promoted
             } else {
                 startForeground(NOTIFICATION_ID, notification)
+                true
             }
-        }
+        }.onFailure { err ->
+            android.util.Log.w("ec0.CompanionService", "promoteToForeground threw: ${err.message}")
+        }.getOrDefault(false)
     }
 
     companion object {
@@ -479,9 +510,12 @@ class Ec0CompanionService : Service() {
             }
             val appCtx = context.applicationContext
             val host = ensureHostStarted(appCtx, ec0StoreDir)
+            val intent = Intent(appCtx, Ec0CompanionService::class.java)
             runCatching {
-                val intent = Intent(appCtx, Ec0CompanionService::class.java)
                 appCtx.startForegroundService(intent)
+            }.onFailure { err ->
+                android.util.Log.w("ec0.CompanionService", "startForegroundService failed, host remains active in-process: ${err.message}")
+                runCatching { appCtx.startService(intent) }
             }
             return host
         }
@@ -501,7 +535,11 @@ class Ec0CompanionService : Service() {
                     return existing
                 }
 
-                val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val serviceScope = CoroutineScope(
+                    SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+                        android.util.Log.e("ec0.CompanionService", "Unhandled serviceScope error", throwable)
+                    },
+                )
                 activeServiceScope = serviceScope
                 crashLoopWatchdog.recordHealthyStart()
 

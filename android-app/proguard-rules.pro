@@ -75,3 +75,16 @@
 -dontwarn com.google.errorprone.**
 -dontwarn sun.misc.Unsafe
 -dontwarn java.lang.invoke.VarHandle
+
+# Preserve Kotlin/Java enum metadata (values()/valueOf()) for serialization, settings & JNI
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep enum ec0.** { *; }
+
+# SLF4J 2.x ServiceLoader provider (NOP logger used by Ktor CIO) & Ktor config loader SPI
+-keep class org.slf4j.spi.SLF4JServiceProvider { *; }
+-keep class * implements org.slf4j.spi.SLF4JServiceProvider { public <init>(); *; }
+-keep class io.ktor.server.config.** { *; }
+-keep class * implements io.ktor.server.config.ConfigLoader { public <init>(); *; }

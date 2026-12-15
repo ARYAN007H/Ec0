@@ -31,13 +31,17 @@ import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
 import java.awt.dnd.DropTargetEvent
 import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 fun runApp(startHiddenInTray: Boolean = false) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        writeStartupCrashLog("Unhandled coroutine error", throwable)
+    }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + exceptionHandler)
     val appState = AppState(scope)
     val hub = ContinuityHubController(
         scope = scope,
@@ -65,7 +69,7 @@ fun runApp(startHiddenInTray: Boolean = false) {
         writePrivateStatusFile("status=error\nerror=${err.message ?: err.javaClass.simpleName}\n")
         hub.node.smartConnectCoordinator.boundPort
     }
-    appState.startScan()
+    runCatching { appState.startScan() }
     runCatching { hub.start(startMdns = false) }
     // Restore persisted continuity policies on startup
     val initialSettings = appState.settings.value
@@ -149,7 +153,8 @@ fun runApp(startHiddenInTray: Boolean = false) {
             }
         }
     }
-    application {
+    launchComposeApplicationWithSoftwareFallback {
+        application {
         val windowState = rememberWindowState(width = 1120.dp, height = 760.dp)
         val bridge = remember { DesktopBridge(appState, hub, smartConnectPort, scope) }
         quitRef.set {
@@ -285,6 +290,65 @@ fun runApp(startHiddenInTray: Boolean = false) {
                 }
             }
         }
+        }
+    }
+}
+
+private fun launchComposeApplicationWithSoftwareFallback(launch: () -> Unit) {
+    try {
+        launch()
+    } catch (t: Throwable) {
+        writeStartupCrashLog("Desktop UI render/startup failure", t)
+        val currentApi = System.getProperty("skiko.renderApi")
+            ?: System.getenv("SKIKO_RENDER_API")
+        if (!currentApi.equals("SOFTWARE", ignoreCase = true) && isGraphicsOrSkikoFailure(t)) {
+            System.err.println("ec0: GPU renderer initialization failed (${t.javaClass.simpleName}); retrying with SOFTWARE renderer...")
+            System.setProperty("skiko.renderApi", "SOFTWARE")
+            try {
+                launch()
+                return
+            } catch (retryErr: Throwable) {
+                writeStartupCrashLog("Desktop UI SOFTWARE renderer fallback also failed", retryErr)
+                throw retryErr
+            }
+        }
+        throw t
+    }
+}
+
+internal fun isGraphicsOrSkikoFailure(t: Throwable): Boolean {
+    var cur: Throwable? = t
+    var depth = 0
+    while (cur != null && depth < 12) {
+        val name = cur.javaClass.name
+        val msg = cur.message.orEmpty()
+        if (name.contains("skiko", ignoreCase = true) ||
+            name.contains("RenderException", ignoreCase = true) ||
+            name.contains("AWTError", ignoreCase = true) ||
+            cur is UnsatisfiedLinkError ||
+            msg.contains("OpenGL", ignoreCase = true) ||
+            msg.contains("Vulkan", ignoreCase = true) ||
+            msg.contains("GLX", ignoreCase = true) ||
+            msg.contains("skia", ignoreCase = true)
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
+private fun writeStartupCrashLog(context: String, throwable: Throwable) {
+    runCatching {
+        val sw = java.io.StringWriter()
+        throwable.printStackTrace(java.io.PrintWriter(sw))
+        val entry = "[${java.time.Instant.now()}] $context: ${throwable.javaClass.name}: ${throwable.message}\n$sw\n"
+        System.err.println(entry)
+        val dir = EncryptedIdentityStore.defaultConfigDir()
+        EncryptedIdentityStore.ensureDirectoryPermissions(dir)
+        val logFile = File(dir, "crash.log")
+        EncryptedIdentityStore.atomicWriteText(logFile, entry)
     }
 }
 
