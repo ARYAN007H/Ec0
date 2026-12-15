@@ -19,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -29,25 +30,35 @@ class StartupResilienceTest {
     @Test
     fun headlessShowWindowReplyDoesNotSuppressGuiLaunch() {
         assertFalse(didGuiInstanceAcceptWindowCommand(null))
-        assertFalse(didGuiInstanceAcceptWindowCommand(""))
-        assertFalse(didGuiInstanceAcceptWindowCommand("not-json"))
         assertFalse(
             didGuiInstanceAcceptWindowCommand(
-                """{"ok":false,"has_window":false,"headless":true}""",
+                buildJsonObject {
+                    put("ok", false)
+                    put("has_window", false)
+                    put("headless", true)
+                },
             ),
         )
         assertFalse(
             didGuiInstanceAcceptWindowCommand(
-                """{"ok":true,"has_window":false,"headless":true}""",
+                buildJsonObject {
+                    put("ok", true)
+                    put("has_window", false)
+                    put("headless", true)
+                },
             ),
         )
         assertTrue(
             didGuiInstanceAcceptWindowCommand(
-                """{"ok":true,"has_window":true,"headless":false}""",
+                buildJsonObject {
+                    put("ok", true)
+                    put("has_window", true)
+                    put("headless", false)
+                },
             ),
         )
         // Legacy GUI replies without explicit has_window remain accepted
-        assertTrue(didGuiInstanceAcceptWindowCommand("""{"ok":true}"""))
+        assertTrue(didGuiInstanceAcceptWindowCommand(buildJsonObject { put("ok", true) }))
     }
 
     @Test

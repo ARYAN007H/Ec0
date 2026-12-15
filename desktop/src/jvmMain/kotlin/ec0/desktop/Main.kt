@@ -156,14 +156,10 @@ fun main(args: Array<String>) {
     }
 }
 
-internal fun didGuiInstanceAcceptWindowCommand(reply: String?): Boolean {
-    if (reply.isNullOrBlank()) return false
-    return runCatching {
-        val obj = kotlinx.serialization.json.Json.parseToJsonElement(reply)
-            as? kotlinx.serialization.json.JsonObject ?: return false
-        val ok = (obj["ok"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
-        val hasWindow = (obj["has_window"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
-        val headless = (obj["headless"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
-        ok && !headless && (hasWindow != false)
-    }.getOrDefault(false)
+internal fun didGuiInstanceAcceptWindowCommand(reply: kotlinx.serialization.json.JsonObject?): Boolean {
+    if (reply == null) return false
+    val ok = (reply["ok"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+    val hasWindow = (reply["has_window"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+    val headless = (reply["headless"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+    return ok && !headless && (hasWindow != false)
 }
